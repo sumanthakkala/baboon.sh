@@ -1,8 +1,6 @@
 # Baboon.sh, in Rust
 
-A rewrite of [Baboon.sh](https://github.com/sumanthakkala/baboon.sh) (the native macOS app, in
-Swift) in Rust. **Pods** are git worktrees across the repositories of a project, one per task;
-the app is where the coding agents working in them are run and watched.
+A native macOS app for running many coding agents across many repositories.
 
 One **pod** is one task: a git worktree in every repository the task touches. Agents run in real
 terminals inside those worktrees, and the app shows what each one is doing.

@@ -1,8 +1,7 @@
 # Working on Baboon.sh
 
-This repository is a rewrite of the Swift app at `sumanthakkala/baboon.sh`. The Swift app is the
-specification: read the Swift source for the behaviour before porting a part, and read its
-`AGENTS.md` for the product contracts and performance rules, which apply here too.
+Notes for people and coding agents changing this repository. The README says what the app is and
+how the crates fit together.
 
 ## Rules
 
