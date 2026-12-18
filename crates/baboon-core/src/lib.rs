@@ -2,6 +2,7 @@
 //! state file that remembers them. No window and no socket here; the server and the
 //! app are built on this.
 
+pub mod attention;
 pub mod board;
 pub mod branches;
 pub mod changes;

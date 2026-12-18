@@ -103,6 +103,32 @@ pub struct Session {
 }
 
 impl Session {
+    /// A session with nothing known of it but whose it is and where: what a caller fills in.
+    pub fn bare(provider: Provider, session_id: &str, cwd: &str) -> Session {
+        Session {
+            provider,
+            session_id: session_id.to_string(),
+            cwd: cwd.to_string(),
+            title: String::new(),
+            transcript: None,
+            started_at: None,
+            last_activity: 0.0,
+            state: State::Ended,
+            host: None,
+            last_prompt: None,
+            model: None,
+            turns: 0,
+            turn_in_progress: false,
+            exited: false,
+            effort: None,
+            compactions: 0,
+            last_compaction: None,
+            last_compaction_record: None,
+            context: None,
+            spend: SessionSpend::default(),
+        }
+    }
+
     pub fn key(provider: Provider, session_id: &str) -> String {
         format!("{}:{session_id}", provider.raw())
     }
