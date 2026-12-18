@@ -60,6 +60,7 @@ impl Fixture {
         let mut scanner = baboon_core::sessions::Scanner::new(home.clone(), Some(home.join("session-ties.json")));
         scanner.claude_config = None;
         scanner.codex_home = None;
+        scanner.crush_global = home.join(".local/share/crush");
         Fixture { root, home, api: Api::with_scanner(engine, scanner) }
     }
 

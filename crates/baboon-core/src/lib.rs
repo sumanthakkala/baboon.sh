@@ -2,6 +2,7 @@
 //! state file that remembers them. No window and no socket here; the server and the
 //! app are built on this.
 
+pub mod crush;
 pub mod engine;
 pub mod git;
 pub mod jsonbytes;

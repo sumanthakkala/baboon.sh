@@ -1,8 +1,8 @@
 //! Finds every coding-agent session that belongs to a worktree, from the logs the CLIs keep, and
 //! tells which ones are running right now from the process table.
 //!
-//! Nothing here starts or drives an agent: the app only reads what `claude`, `codex` and `droid`
-//! write for themselves, wherever they were launched. A session's state is the CLI's own process
+//! Nothing here starts or drives an agent: the app only reads what `claude`, `codex`, `droid` and
+//! `crush` write for themselves, wherever they were launched. A session's state is the CLI's own process
 //! plus the end of its log.
 //!
 //! Reads are bounded: a session's head (its first prompt and folder) is read once and cached by
@@ -14,11 +14,13 @@
 //! `forget_file` when the log is deleted. None holds a log's bytes: heads and tails keep a few
 //! strings, tallies a few numbers.
 //!
-//! Not yet here: Crush, whose sessions are rows of a SQLite database per project.
+//! Crush keeps no log: its sessions are rows of a SQLite database per project (`crush`), read
+//! again only when the database's stamp — the file and its write-ahead log — moves.
 
+use crate::crush;
 use crate::logreader::{self, Tally};
 use crate::process::{self, Provider, WorktreeActivity, WorktreeProcess};
-use crate::spend::{CompactionRecord, SessionContext, SessionSpend, SpendShare};
+use crate::spend::{CompactionRecord, ContextUsage, SessionContext, SessionSpend, SpendShare};
 use crate::time::{now_seconds, seconds_of};
 use crate::transcript::{self, Head};
 use serde_json::{json, Map, Value};
@@ -174,6 +176,16 @@ pub struct Scanner {
     /// `CLAUDE_CONFIG_DIR` and `CODEX_HOME` as the process was started with; tests set their own.
     pub claude_config: Option<String>,
     pub codex_home: Option<String>,
+    /// Crush's global data folder: `CRUSH_GLOBAL_DATA`, else `XDG_DATA_HOME/crush`, else the home's.
+    pub crush_global: PathBuf,
+    /// Crush's databases, read again only once one's stamp moves: the sessions each held at
+    /// that read. Keyed by the database's path; one no root asks for any more is dropped at the
+    /// next scan.
+    crush_reads: HashMap<String, (crush::Stamp, Vec<crush::SessionFacts>)>,
+    /// Crush's `projects.json`, re-read when it changes.
+    crush_registry: (Option<crush::FileStamp>, Vec<crush::Project>),
+    /// The model catalog Crush compacts against, for a session's context window.
+    crush_catalog: Option<crush::Catalog>,
     heads: HashMap<String, Head>,
     /// Files read for a first prompt that had none yet, by size: re-read only once they grow.
     promptless: HashMap<String, u64>,
@@ -272,10 +284,16 @@ impl Scanner {
     /// `ties_path`: where the process-to-log ties are kept between launches, if anywhere.
     pub fn new(home: PathBuf, ties_path: Option<PathBuf>) -> Scanner {
         let variable = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+        let crush_global =
+            crush::global_data_directory(&home, variable("CRUSH_GLOBAL_DATA").as_deref(), variable("XDG_DATA_HOME").as_deref());
         Scanner {
             home,
             claude_config: variable("CLAUDE_CONFIG_DIR"),
             codex_home: variable("CODEX_HOME"),
+            crush_global,
+            crush_reads: HashMap::new(),
+            crush_registry: (None, Vec::new()),
+            crush_catalog: None,
             heads: HashMap::new(),
             promptless: HashMap::new(),
             cwdless: HashMap::new(),
@@ -335,6 +353,9 @@ impl Scanner {
         }
         if providers.contains(&Provider::Droid) {
             found.extend(self.droid_sessions(&canonical_roots));
+        }
+        if providers.contains(&Provider::Crush) {
+            found.extend(self.crush_sessions(&canonical_roots));
         }
         let mut by_root: HashMap<String, Vec<Session>> = HashMap::new();
         for session in found {
@@ -877,6 +898,113 @@ impl Scanner {
         out
     }
 
+    // MARK: Crush
+
+    /// Crush keeps one SQLite database per project and no logs. Each is read when its stamp
+    /// moves — the file or its write-ahead log — which is every prompt and every reply while a
+    /// turn runs, and never while nothing does.
+    fn crush_sessions(&mut self, canonical_roots: &HashMap<String, String>) -> Vec<Session> {
+        let registry_stamp = crush::FileStamp::of(&self.crush_global.join("projects.json"));
+        if registry_stamp != self.crush_registry.0 {
+            self.crush_registry = (registry_stamp, crush::registered_projects(&self.crush_global));
+        }
+        // Each database once, with the worktree it belongs to: the registry's own entries (a
+        // project may keep its data elsewhere, or have been started in a subfolder), then each
+        // root's `.crush`. Keyed by the data folder's canonical path, so a registry entry
+        // written through a symlink and the root's own `.crush` are one database.
+        let key = |database: &Path| format!("{}/{}", canonical(&database.parent().map(text).unwrap_or_default()), crush::FILE_NAME);
+        let mut databases: HashMap<String, (String, PathBuf)> = HashMap::new();
+        for project in &self.crush_registry.1 {
+            if let Some(root) = match_root(&project.path, canonical_roots) {
+                databases.insert(key(&project.database()), (root, project.database()));
+            }
+        }
+        for canonical_root in canonical_roots.keys() {
+            let database = Path::new(canonical_root).join(crush::DATA_FOLDER_NAME).join(crush::FILE_NAME);
+            databases.entry(key(&database)).or_insert((canonical_root.clone(), database));
+        }
+
+        let mut out = Vec::new();
+        for (path, (root, database)) in &databases {
+            let Some(stamp) = crush::stamp(database) else {
+                self.crush_reads.remove(path);
+                continue;
+            };
+            if !self.crush_reads.get(path).is_some_and(|(read_at, _)| *read_at == stamp) {
+                // Busy for a moment: what it held at the last read stands until the next scan.
+                if let Some(read) = crush::facts(database) {
+                    self.crush_reads.insert(path.clone(), (stamp, read));
+                }
+            }
+            let facts = self.crush_reads.get(path).map(|(_, facts)| facts.clone()).unwrap_or_default();
+            for fact in &facts {
+                out.push(self.crush_session(fact, path, root));
+            }
+        }
+        // A database no root asks for any more is forgotten.
+        self.crush_reads.retain(|path, _| databases.contains_key(path));
+        out
+    }
+
+    fn crush_session(&mut self, fact: &crush::SessionFacts, database: &str, root: &str) -> Session {
+        let session = &fact.session;
+        // The latest call's prompt and reply, as Crush's own header adds them up against the
+        // window; nothing until the first reply has been counted.
+        let context = (session.prompt_tokens + session.completion_tokens > 0).then(|| {
+            let catalog = self.crush_catalog.get_or_insert_with(|| crush::Catalog::new(self.crush_global.clone()));
+            SessionContext {
+                usage: ContextUsage {
+                    used: session.prompt_tokens + session.completion_tokens,
+                    input: session.prompt_tokens,
+                    cached: 0,
+                    cache_creation: 0,
+                    output: session.completion_tokens,
+                    thinking: 0,
+                    at: Some(session.updated_at),
+                },
+                window: catalog.context_window(fact.provider.as_deref(), fact.model.as_deref()),
+                window_reported: true,
+                totals: None,
+            }
+        });
+        // Crush records what a session cost and how many calls it made, never the tokens.
+        let share = |requests: i64, cost_usd: f64| SpendShare { requests, cost_usd, tokens_unrecorded: true, ..SpendShare::default() };
+        let spend = SessionSpend {
+            own: share(fact.replies, (session.cost - fact.subagent_cost).max(0.0)),
+            subagents: if fact.subagent_sessions > 0 { share(fact.subagent_replies, fact.subagent_cost) } else { SpendShare::default() },
+            carried: SpendShare::default(),
+        };
+        Session {
+            provider: Provider::Crush,
+            session_id: session.id.clone(),
+            cwd: root.to_string(),
+            title: crush::title(&session.title).unwrap_or_else(|| transcript::title_from_prompt(fact.first_prompt.as_deref())),
+            // Rows of the project's database, not a file of its own: the database is the address.
+            transcript: Some(PathBuf::from(database)),
+            started_at: Some(session.created_at),
+            last_activity: fact.last_activity,
+            state: State::Ended,
+            host: None,
+            last_prompt: fact.last_prompt.clone().or(fact.first_prompt.clone()),
+            model: fact.model.clone(),
+            turns: fact.turns,
+            turn_in_progress: fact.turn_in_progress,
+            exited: false,
+            effort: None,
+            compactions: fact.compactions,
+            last_compaction: fact.last_compaction,
+            last_compaction_record: None,
+            context,
+            spend,
+        }
+    }
+
+    /// Crush's database changed by this app's own hand (a session deleted through `crush`): its
+    /// cached read is dropped so the next scan reads it again whatever its stamp says.
+    pub fn forget_crush_database(&mut self, database: &Path) {
+        self.crush_reads.remove(&format!("{}/{}", canonical(&database.parent().map(text).unwrap_or_default()), crush::FILE_NAME));
+    }
+
     // MARK: Cached reads
 
     /// A log's head, read once: where it ran, when it began, the first thing asked.
@@ -1094,6 +1222,7 @@ mod tests {
             let mut scanner = Scanner::new(self.home.clone(), Some(self.home.join("ties.json")));
             scanner.claude_config = None;
             scanner.codex_home = None;
+            scanner.crush_global = self.home.join(".local/share/crush");
             scanner
         }
 
@@ -1362,6 +1491,55 @@ mod tests {
         scanner.forget_file(&path);
         assert!(world.scan(&mut scanner, Vec::new()).is_empty());
         assert!(scanner.tallies.is_empty() && scanner.heads.is_empty() && scanner.tails.is_empty());
+    }
+
+    #[test]
+    fn crush_sessions_come_from_its_database_with_context_spend_and_compactions() {
+        const FINISHED: &str = "8474d852-1d0b-428f-b127-8f4bbe8460cf";
+        const WORKING: &str = "f236970e-f378-413a-95d6-e9eb9f0c6a1f";
+        let world = World::new("crush");
+        let database = Path::new(&world.root).join(".crush/crush.db");
+        assert!(crush::write_fixture(&database));
+        let global = world.home.join(".local/share/crush");
+        std::fs::create_dir_all(&global).unwrap();
+        std::fs::write(
+            global.join("providers.json"),
+            r#"[{"id":"anthropic","models":[{"id":"claude-fable-5-1","context_window":1000000}]}]"#,
+        )
+        .unwrap();
+
+        let mut scanner = world.scanner();
+        let sessions = world.scan(&mut scanner, Vec::new());
+        assert_eq!(sessions.len(), 2);
+        let done = sessions.iter().find(|s| s.session_id == FINISHED).unwrap();
+        assert_eq!((done.provider, done.title.as_str(), done.compactions, done.turns), (Provider::Crush, "Fix the login redirect", 1, 2));
+        assert_eq!(done.resume_command(), format!("crush --session {FINISHED}"));
+        let context = done.context.unwrap();
+        assert_eq!((context.usage.used, context.window), (42_200, Some(1_000_000)), "prompt and reply, against Crush's model catalog");
+        assert!((context.fraction().unwrap() - 0.0422).abs() < 1e-9);
+        assert!((done.spend.own.cost_usd - 0.42).abs() < 1e-9 && (done.spend.subagents.cost_usd - 0.05).abs() < 1e-9);
+        assert_eq!(done.spend.total().requests, 5);
+        assert!(done.spend.total().tokens.is_empty() && done.spend.total().tokens_unrecorded);
+        assert_eq!(done.transcript.as_deref(), Some(database.as_path()));
+        let open = sessions.iter().find(|s| s.session_id == WORKING).unwrap();
+        assert_eq!(open.title, "Add a dark mode toggle", "an unnamed session is called by its first prompt");
+        assert!(open.context.is_none(), "nothing is known of the context before the first reply");
+
+        // A live `crush` in the worktree: the session it last wrote is its.
+        let mut process = agent("crush", &[], 0.0);
+        process.started_at = 0.0;
+        let live = world.scan(&mut scanner, vec![process]);
+        assert_eq!(live.iter().filter(|s| s.state.is_live()).count(), 1);
+        assert_eq!(live[0].host, Some(Host::External { pid: std::process::id() as i32 }));
+
+        // A database kept outside the worktree is found through Crush's registry.
+        let elsewhere = world.home.join("elsewhere/.crush");
+        std::fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
+        std::fs::rename(database.parent().unwrap(), &elsewhere).unwrap();
+        assert!(world.scan(&mut scanner, Vec::new()).is_empty(), "gone from the worktree, and nothing says where to");
+        std::fs::write(global.join("projects.json"), json!({ "projects": [{ "path": world.root, "data_dir": elsewhere }] }).to_string())
+            .unwrap();
+        assert_eq!(world.scan(&mut scanner, Vec::new()).len(), 2);
     }
 
     #[test]

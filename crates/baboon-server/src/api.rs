@@ -563,7 +563,9 @@ pub fn session_json(session: &Session, worktree: &str) -> Value {
         out["started_at"] = json!(iso(started));
     }
     if let Some(file) = &session.transcript {
-        out["transcript"] = json!(file.to_string_lossy());
+        // A Crush session is rows in its project's database, not a file of its own.
+        let key = if session.provider == Provider::Crush { "database" } else { "transcript" };
+        out[key] = json!(file.to_string_lossy());
     }
     out
 }
