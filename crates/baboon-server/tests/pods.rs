@@ -157,8 +157,34 @@ fn deleting_a_pod_removes_its_folders_and_only_then_forgets_it() {
 
     assert_eq!(f.call("delete_pod", json!({ "pod": "gone-soon" })).unwrap_err(), "no pod matching gone-soon");
     // A choice this build cannot honour refuses before anything is deleted.
-    assert!(f.call("delete_pod", json!({ "pod": "stays", "delete_sessions": true })).unwrap_err().contains("nothing was deleted"));
+    assert!(f.call("delete_pod", json!({ "pod": "stays", "delete_nested_pods": true })).unwrap_err().contains("nothing was deleted"));
     assert!(f.path("api.worktrees/api.stays").is_dir());
+
+    // The transcripts an agent wrote in a pod's folders go with it when asked, and only then;
+    // what Claude keeps beside them that is not a session's stays.
+    let log_of = |f: &Fixture, slug: &str, id: &str| {
+        let worktree = f.path(&format!("api.worktrees/api.{slug}")).to_string_lossy().into_owned();
+        let folder = f
+            .home
+            .join(".claude/projects")
+            .join(baboon_core::sessions::claude_project_folder(&baboon_core::sessions::canonical(&worktree)));
+        std::fs::create_dir_all(folder.join("memory")).unwrap();
+        let log = folder.join(format!("{id}.jsonl"));
+        std::fs::write(
+            &log,
+            format!(r#"{{"type":"user","cwd":"{worktree}","timestamp":"2026-09-28T02:41:52Z","message":{{"content":"work"}}}}"#) + "\n",
+        )
+        .unwrap();
+        log
+    };
+    f.call("create_pod", json!({ "name": "Kept logs", "repos": ["api"] })).unwrap();
+    let kept = log_of(&f, "kept-logs", "0a0a0a0a-0000-4000-8000-000000000001");
+    let taken = log_of(&f, "stays", "0a0a0a0a-0000-4000-8000-000000000002");
+    f.call("delete_pod", json!({ "pod": "kept-logs", "stop_running": false })).unwrap();
+    assert!(kept.exists(), "not asked for, the history stays");
+    f.call("delete_pod", json!({ "pod": "stays", "delete_sessions": true, "stop_running": false })).unwrap();
+    assert!(!f.path("api.worktrees/api.stays").exists() && !taken.exists());
+    assert!(taken.with_file_name("memory").is_dir() && kept.exists());
 }
 
 #[test]

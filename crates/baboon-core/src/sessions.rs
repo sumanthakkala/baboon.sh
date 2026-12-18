@@ -17,6 +17,10 @@
 //! Crush keeps no log: its sessions are rows of a SQLite database per project (`crush`), read
 //! again only when the database's stamp — the file and its write-ahead log — moves.
 
+#[path = "sessionlogs.rs"]
+mod logs;
+pub use logs::{claude_sidecars, crush_item, short_byte_count, LogItem, SessionLogDeletion, SessionLogSet};
+
 use crate::crush;
 use crate::logreader::{self, Tally};
 use crate::process::{self, Provider, WorktreeActivity, WorktreeProcess};
@@ -178,6 +182,8 @@ pub struct Scanner {
     pub codex_home: Option<String>,
     /// Crush's global data folder: `CRUSH_GLOBAL_DATA`, else `XDG_DATA_HOME/crush`, else the home's.
     pub crush_global: PathBuf,
+    /// The `crush` to delete a session with, when not the one found on this Mac (tests).
+    pub crush_program: Option<PathBuf>,
     /// Crush's databases, read again only once one's stamp moves: the sessions each held at
     /// that read. Keyed by the database's path; one no root asks for any more is dropped at the
     /// next scan.
@@ -291,6 +297,7 @@ impl Scanner {
             claude_config: variable("CLAUDE_CONFIG_DIR"),
             codex_home: variable("CODEX_HOME"),
             crush_global,
+            crush_program: None,
             crush_reads: HashMap::new(),
             crush_registry: (None, Vec::new()),
             crush_catalog: None,
@@ -1540,6 +1547,142 @@ mod tests {
         std::fs::write(global.join("projects.json"), json!({ "projects": [{ "path": world.root, "data_dir": elsewhere }] }).to_string())
             .unwrap();
         assert_eq!(world.scan(&mut scanner, Vec::new()).len(), 2);
+    }
+
+    #[test]
+    fn a_worktrees_logs_are_found_by_what_they_record_and_deleted_with_their_sidecars_only() {
+        let world = World::new("logs");
+        let id = "0a0a0a0a-0000-4000-8000-00000000000a";
+        let log = world.claude_log(id, "delete me", 600, &[]);
+        let folder = world.claude_folder();
+        let config = world.home.join(".claude");
+        // What exists only for that session, and what does not.
+        for sidecar in [folder.join(id).join("subagents"), config.join("file-history").join(id), config.join("session-env").join(id)] {
+            std::fs::create_dir_all(&sidecar).unwrap();
+            std::fs::write(sidecar.join("part"), "12345").unwrap();
+        }
+        std::fs::create_dir_all(folder.join("memory")).unwrap();
+        std::fs::write(folder.join("memory/MEMORY.md"), "kept").unwrap();
+        std::fs::create_dir_all(config.join("tasks").join("session-0a0a0a0a")).unwrap();
+        // A sibling worktree whose name begins the same way: its folder matches by prefix, and
+        // its log says it ran somewhere else.
+        let sibling = PathBuf::from(format!("{}-2", folder.to_string_lossy()));
+        std::fs::create_dir_all(&sibling).unwrap();
+        let other = sibling.join("0b0b0b0b-0000-4000-8000-00000000000b.jsonl");
+        std::fs::write(&other, format!(r#"{{"type":"user","cwd":"{}-2","timestamp":"2026-09-28T02:41:52Z","message":{{"content":"someone else's work, padded out past the size a real log always is, with room to spare for the reader"}}}}"#, world.root) + "\n").unwrap();
+        // An agent started in a subfolder: another folder, the same worktree.
+        let nested = PathBuf::from(format!("{}-src", folder.to_string_lossy()));
+        std::fs::create_dir_all(&nested).unwrap();
+        let inner = nested.join("0c0c0c0c-0000-4000-8000-00000000000c.jsonl");
+        std::fs::write(
+            &inner,
+            format!(
+                r#"{{"type":"user","cwd":"{}/src","timestamp":"2026-09-28T02:41:52Z","message":{{"content":"in a subfolder"}}}}"#,
+                world.root
+            ) + "\n",
+        )
+        .unwrap();
+
+        // Codex, one in the day folders and one archived; Droid from its index.
+        let day = world.home.join(".codex/sessions/2026/09/28");
+        std::fs::create_dir_all(&day).unwrap();
+        let rollout = day.join("rollout-2026-09-28T02-41-52-0d0d0d0d-0000-4000-8000-00000000000d.jsonl");
+        let meta = |cwd: &str| {
+            format!(r#"{{"timestamp":"2026-09-28T02:41:52Z","type":"session_meta","payload":{{"id":"x","cwd":"{cwd}"}}}}"#) + "\n"
+        };
+        std::fs::write(&rollout, meta(&world.root)).unwrap();
+        let archive = world.home.join(".codex/archived_sessions");
+        std::fs::create_dir_all(&archive).unwrap();
+        let archived = archive.join("rollout-2026-09-01T00-00-00-0e0e0e0e-0000-4000-8000-00000000000e.jsonl");
+        std::fs::write(&archived, meta(&world.root)).unwrap();
+        let elsewhere = archive.join("rollout-2026-09-01T00-00-00-0f0f0f0f-0000-4000-8000-00000000000f.jsonl");
+        std::fs::write(&elsewhere, meta("/somewhere/else")).unwrap();
+        let droid_folder = world.home.join(".factory/sessions").join(world.root.replace('/', "-"));
+        std::fs::create_dir_all(&droid_folder).unwrap();
+        std::fs::write(droid_folder.join("d1.jsonl"), "{}\n").unwrap();
+        std::fs::write(
+            world.home.join(".factory/sessions-index.json"),
+            json!({ "entries": [{ "sessionId": "d1", "cwd": world.root }] }).to_string(),
+        )
+        .unwrap();
+
+        let mut scanner = world.scanner();
+        assert!(world.scan(&mut scanner, Vec::new()).iter().any(|s| s.session_id == id));
+        let set = scanner.session_logs(std::slice::from_ref(&world.root), &Provider::ALL);
+        let mut found: Vec<(Provider, &str)> = set.items.iter().map(|item| (item.provider, item.session_id.as_str())).collect();
+        found.sort_by_key(|(_, id)| id.to_string());
+        assert_eq!(
+            found,
+            [
+                (Provider::ClaudeCode, id),
+                (Provider::ClaudeCode, "0c0c0c0c-0000-4000-8000-00000000000c"),
+                (Provider::Codex, "0d0d0d0d-0000-4000-8000-00000000000d"),
+                (Provider::Codex, "0e0e0e0e-0000-4000-8000-00000000000e"),
+                (Provider::Droid, "d1"),
+            ]
+        );
+        assert_eq!(set.providers(), [Provider::Codex, Provider::ClaudeCode, Provider::Droid]);
+        let claude = set.items.iter().find(|item| item.session_id == id).unwrap();
+        assert_eq!(claude.paths.len(), 4, "the transcript and its three sidecars");
+        assert_eq!(claude.bytes, std::fs::metadata(&log).unwrap().len() + 15);
+        assert!(scanner.session_logs(&[], &Provider::ALL).is_empty());
+        assert!(scanner.session_logs(std::slice::from_ref(&world.root), &[Provider::Crush]).is_empty());
+
+        // One session on its own names the same files.
+        let listed = world.scan(&mut scanner, Vec::new());
+        let one = scanner.session_log(listed.iter().find(|s| s.session_id == id).unwrap()).unwrap();
+        assert_eq!((one.paths.len(), one.bytes), (claude.paths.len(), claude.bytes));
+
+        let done = scanner.delete_session_logs(&set);
+        assert_eq!((done.removed, done.bytes, done.failures.len()), (5, set.bytes(), 0));
+        assert!(!log.exists() && !folder.join(id).exists() && !config.join("file-history").join(id).exists() && !inner.exists());
+        assert!(folder.join("memory/MEMORY.md").exists(), "memory is not a session's");
+        assert!(folder.is_dir() && nested.is_dir(), "a project folder is never removed, even empty");
+        assert!(config.join("tasks/session-0a0a0a0a").exists(), "eight characters are not an id");
+        assert!(other.exists() && elsewhere.exists(), "another worktree's logs are left alone");
+        assert!(!day.exists() && !droid_folder.exists(), "a day's folder and Droid's folder go once empty");
+        assert!(archive.is_dir());
+        assert!(world.scan(&mut scanner, Vec::new()).is_empty(), "nothing cached still lists them");
+        assert_eq!(short_byte_count(999), "999 bytes");
+        assert_eq!((short_byte_count(1_500).as_str(), short_byte_count(12_400_000).as_str()), ("1.5 KB", "12 MB"));
+    }
+
+    #[test]
+    fn a_crush_session_is_deleted_by_crush_with_its_subagents_first() {
+        const FINISHED: &str = "8474d852-1d0b-428f-b127-8f4bbe8460cf";
+        let world = World::new("crushdelete");
+        let database = Path::new(&world.root).join(".crush/crush.db");
+        assert!(crush::write_fixture(&database));
+        let mut scanner = world.scanner();
+        let set = scanner.session_logs(std::slice::from_ref(&world.root), &[Provider::Crush]);
+        assert_eq!(set.count(), 2);
+        let item = set.items.iter().find(|item| item.session_id == FINISHED).unwrap();
+        assert_eq!(item.crush_sessions.len(), 2, "the session and its sub-agent's");
+        assert!(item.bytes > 1000);
+
+        // No Crush on this Mac (as far as the scanner is told): said, and nothing is touched.
+        scanner.crush_program = Some(world.home.join("no-such-crush"));
+        let refused = scanner.delete_session_logs(&SessionLogSet { items: vec![item.clone()] });
+        assert_eq!(refused.removed, 0);
+        assert!(refused.failures[0].contains("Crush is not installed"), "{:?}", refused.failures);
+        assert_eq!(world.scan(&mut scanner, Vec::new()).len(), 2);
+
+        // A stand-in `crush` that records what it was asked and deletes the way Crush does.
+        let program = world.home.join("crush");
+        std::fs::write(
+            &program,
+            "#!/bin/sh\n[ \"$1 $2 $4\" = \"session delete --data-dir\" ] || exit 2\necho \"$3\" >> \"$5/asked\"\n/usr/bin/sqlite3 \"$5/crush.db\" \"DELETE FROM messages WHERE session_id = '$3'; DELETE FROM sessions WHERE id = '$3';\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        scanner.crush_program = Some(program);
+        let done = scanner.delete_session_logs(&SessionLogSet { items: vec![item.clone()] });
+        assert_eq!((done.removed, done.failures.len()), (1, 0), "{:?}", done.failures);
+        let asked = std::fs::read_to_string(database.with_file_name("asked")).unwrap();
+        assert_eq!(asked.lines().collect::<Vec<_>>(), [item.crush_sessions[1].as_str(), FINISHED], "the sub-agent's first");
+        let left = world.scan(&mut scanner, Vec::new());
+        assert_eq!(left.len(), 1);
+        assert_ne!(left[0].session_id, FINISHED);
     }
 
     #[test]

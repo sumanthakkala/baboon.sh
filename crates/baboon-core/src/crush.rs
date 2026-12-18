@@ -294,6 +294,68 @@ pub fn messages(database: &Path, session_id: &str) -> Option<Vec<Message>> {
     Connection::open(database)?.messages(session_id)
 }
 
+/// What deleting one session takes: its sub-agents' sessions (Crush's own delete leaves them
+/// behind, orphaned) and what its messages occupy in the database. `None` when the database
+/// cannot be read or has no such session.
+pub fn footprint(database: &Path, session_id: &str) -> Option<(Vec<String>, u64)> {
+    let connection = Connection::open(database)?;
+    let sessions = connection.sessions()?;
+    if !sessions.iter().any(|session| session.id == session_id) {
+        return None;
+    }
+    let mut subagents: Vec<String> = Vec::new();
+    let mut stack: Vec<&Session> = sessions.iter().filter(|s| s.parent_id.as_deref() == Some(session_id)).collect();
+    while let Some(child) = stack.pop() {
+        subagents.push(child.id.clone());
+        stack.extend(sessions.iter().filter(|s| s.parent_id.as_deref() == Some(child.id.as_str())));
+    }
+    let mut bytes: u64 = 0;
+    for id in std::iter::once(session_id).chain(subagents.iter().map(String::as_str)) {
+        connection.each("SELECT COALESCE(SUM(LENGTH(parts)), 0) FROM messages WHERE session_id = ?", &[id], |row| {
+            bytes += row.int(0).max(0) as u64
+        });
+    }
+    Some((subagents, bytes))
+}
+
+/// Deletes sessions the way Crush does itself — `crush session delete <id>`, in a transaction
+/// of its own, with its messages and file history — so the app never writes into a database
+/// another program owns. Returns what could not be deleted, in words.
+pub fn delete(session_ids: &[&str], database: &Path, program: Option<&Path>, home: &Path) -> Vec<String> {
+    if !database.exists() {
+        return Vec::new(); // gone with its folder
+    }
+    let found = match program {
+        Some(given) => crate::shell::is_executable(given).then(|| given.to_path_buf()),
+        None => crate::shell::find_executable("crush", home),
+    };
+    let Some(crush) = found else {
+        return vec![format!(
+            "Crush is not installed on this Mac, so its session could not be deleted from {}",
+            database.to_string_lossy()
+        )];
+    };
+    let data_directory = database.parent().unwrap_or(Path::new("/"));
+    let project = data_directory.parent().unwrap_or(Path::new("/")).to_string_lossy().into_owned();
+    let mut failures = Vec::new();
+    for id in session_ids {
+        let short: String = id.chars().take(12).collect();
+        let arguments = ["session", "delete", id, "--data-dir", &data_directory.to_string_lossy()];
+        match crate::shell::run(&crush.to_string_lossy(), &arguments, Some(&project), std::time::Duration::from_secs(30)) {
+            Ok(result) if result.ok() => {}
+            Ok(result) => {
+                let reason = [result.stderr.trim(), result.stdout.trim()]
+                    .into_iter()
+                    .find(|text| !text.is_empty())
+                    .unwrap_or("crush session delete failed");
+                failures.push(format!("Crush session {short}: {}", reason.chars().take(300).collect::<String>()));
+            }
+            Err(error) => failures.push(format!("Crush session {short}: {error}")),
+        }
+    }
+    failures
+}
+
 /// Whether the model still owes the turn something, from the last message.
 pub fn turn_in_progress(role: &str, parts: &Parts) -> bool {
     match role {

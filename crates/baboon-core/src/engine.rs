@@ -138,6 +138,14 @@ pub struct Engine {
     statuses: HashMap<String, WorktreeStatus>,
 }
 
+/// What deleting a pod did: its folders, the ones that were really removed, and what failed.
+#[derive(Debug, Clone, Default)]
+pub struct PodDeletion {
+    pub worktrees: Vec<String>,
+    pub removed: Vec<String>,
+    pub errors: Vec<String>,
+}
+
 impl Engine {
     /// Opens the data folder. A state file that cannot be read is an error, never a fresh start.
     pub fn open(dir: &Path) -> Result<Engine, String> {
@@ -386,6 +394,17 @@ impl Engine {
     /// worktree, optionally the branches, and forgets the pod when all of them went. What was
     /// removed stays removed when something else fails; the failures come back together.
     pub fn delete_pod(&mut self, slug: &str, delete_branches: bool, stop_running: bool) -> Result<Vec<String>, String> {
+        let done = self.delete_pod_reporting(slug, delete_branches, stop_running)?;
+        if done.errors.is_empty() {
+            Ok(done.worktrees)
+        } else {
+            Err(done.errors.join("\n"))
+        }
+    }
+
+    /// The same, saying which folders really went: what is deleted along with a pod (its
+    /// agents' transcripts) is deleted only for a worktree that was removed.
+    pub fn delete_pod_reporting(&mut self, slug: &str, delete_branches: bool, stop_running: bool) -> Result<PodDeletion, String> {
         let pod = self.pod(slug).cloned().ok_or_else(|| format!("no pod matching {slug}"))?;
         let project =
             self.state.projects.iter().find(|p| p.id == pod.project_id).cloned().ok_or_else(|| "the pod's project is gone".to_string())?;
@@ -397,6 +416,7 @@ impl Engine {
             errors.extend(stopping::stop_running(&paths).failures);
         }
         let mut kept = false;
+        let mut removed: Vec<String> = Vec::new();
         for member in &pod.members {
             let repo_path = project.repo_path(&member.repo_name);
             if let Err(error) = git::remove_worktree(&repo_path, &member.worktree.path, true) {
@@ -404,6 +424,7 @@ impl Engine {
                 kept = true;
                 continue;
             }
+            removed.push(member.worktree.path.clone());
             if delete_branches {
                 if let Some(branch) = &member.worktree.branch {
                     if let Err(error) = git::delete_branch(&repo_path, branch) {
@@ -417,11 +438,7 @@ impl Engine {
         }
         self.save_quietly();
         self.refresh();
-        if errors.is_empty() {
-            Ok(paths)
-        } else {
-            Err(errors.join("\n"))
-        }
+        Ok(PodDeletion { worktrees: paths, removed, errors })
     }
 
     // MARK: Repositories

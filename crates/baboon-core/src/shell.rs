@@ -113,6 +113,22 @@ pub fn child_environment() -> HashMap<String, String> {
     env
 }
 
+pub fn is_executable(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).is_ok_and(|info| info.is_file() && info.permissions().mode() & 0o111 != 0)
+}
+
+/// A command-line tool by name, in the places a GUI app's short `PATH` misses, then `PATH`.
+pub fn find_executable(name: &str, home: &std::path::Path) -> Option<std::path::PathBuf> {
+    let home = home.to_string_lossy();
+    let mut places: Vec<String> =
+        [".local/bin", ".bun/bin", ".volta/bin", ".npm-global/bin", ".nvm/current/bin"].iter().map(|p| format!("{home}/{p}")).collect();
+    places.splice(1..1, ["/opt/homebrew/bin".to_string(), "/usr/local/bin".to_string()]);
+    places.extend(["/usr/bin".to_string(), "/bin".to_string()]);
+    places.extend(std::env::var("PATH").unwrap_or_default().split(':').map(str::to_string));
+    places.into_iter().map(|place| std::path::Path::new(&place).join(name)).find(|candidate| is_executable(candidate))
+}
+
 pub fn run(program: &str, args: &[&str], cwd: Option<&str>, timeout: Duration) -> std::io::Result<ShellResult> {
     let _permit = Permit::take();
     let mut command = Command::new(program);

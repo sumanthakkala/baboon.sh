@@ -5,7 +5,7 @@
 use baboon_core::engine::{PodRequest, RepoRequest, RepoTemplate, Step};
 use baboon_core::models::{upper_uuid, IssueRef, Pod, Project, RepoConfig};
 use baboon_core::process::Provider;
-use baboon_core::sessions::{Host, Scanner, Session};
+use baboon_core::sessions::{Host, Scanner, Session, SessionLogSet};
 use baboon_core::spend::{PodSpend, SessionSpend, SpendShare};
 use baboon_core::{naming, Engine};
 use serde_json::{json, Map, Value};
@@ -298,13 +298,39 @@ impl Api {
 
     fn delete_pod(&mut self, args: &Args) -> Result<Value, String> {
         self.engine.select_project_if_needed(text(args, "project"))?;
-        for unsupported in ["delete_sessions", "delete_nested_pods"] {
-            if flag(args, unsupported, false) {
-                return Err(format!("{unsupported} is not available in the Rust build yet; nothing was deleted"));
-            }
+        if flag(args, "delete_nested_pods", false) {
+            return Err("delete_nested_pods is not available in the Rust build yet; nothing was deleted".into());
         }
         let pod = self.require_pod(args)?.clone();
-        let worktrees = self.engine.delete_pod(&pod.slug, flag(args, "delete_branches", false), flag(args, "stop_running", true))?;
+        // Which transcripts go with it, read while the folders are still there — and read per
+        // worktree, so a folder that turns out not to be removable keeps its history.
+        let mut logs_by_root: Vec<(String, SessionLogSet)> = Vec::new();
+        if flag(args, "delete_sessions", false) {
+            let providers = self.enabled_providers();
+            for root in pod.member_paths() {
+                let logs = self.scanner.session_logs(std::slice::from_ref(&root), &providers);
+                logs_by_root.push((root, logs));
+            }
+        }
+        let done = self.engine.delete_pod_reporting(&pod.slug, flag(args, "delete_branches", false), flag(args, "stop_running", true))?;
+        let mut errors = done.errors;
+        // After the folders, not before: a session writing to its log up to the last moment
+        // still has that log taken, and nothing is deleted for a worktree that survived.
+        if flag(args, "delete_sessions", false) {
+            let mut logs = SessionLogSet::default();
+            for (root, set) in logs_by_root {
+                if done.removed.contains(&root) {
+                    logs.add(set);
+                }
+            }
+            errors.extend(self.scanner.delete_session_logs(&logs).failures);
+            // The sessions listed for those folders have gone with them.
+            self.refresh_activity(true);
+        }
+        if !errors.is_empty() {
+            return Err(errors.join("\n"));
+        }
+        let worktrees = done.worktrees;
         Ok(json!({ "deleted": pod.slug, "worktrees": worktrees }))
     }
 
