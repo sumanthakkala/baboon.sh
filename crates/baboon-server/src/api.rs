@@ -4,31 +4,32 @@
 
 use baboon_core::engine::{PodRequest, RepoRequest, RepoTemplate, Step};
 use baboon_core::models::{upper_uuid, IssueRef, Pod, Project, RepoConfig};
+use baboon_core::process::Provider;
+use baboon_core::sessions::{Host, Scanner, Session};
+use baboon_core::spend::{PodSpend, SessionSpend, SpendShare};
 use baboon_core::{naming, Engine};
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 use std::sync::LazyLock;
+use std::time::Instant;
 
 static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
     let list: Value = serde_json::from_str(include_str!("../tools.json")).expect("tools.json is valid JSON");
     list.as_array().cloned().expect("tools.json is a list")
 });
 
-/// Tools the Swift app has that need the window, the editor's windows, the agents' logs or a
-/// service sign-in, none of which this build has yet.
-const NOT_YET: [&str; 9] = [
-    "open_pod",
-    "minimize_pod",
-    "restore_pod",
-    "close_pod",
-    "list_sessions",
-    "search_linear",
-    "search_jira",
-    "list_github_repos",
-    "clone_repo",
-];
+/// Tools the Swift app has that need the window, the editor's windows or a service sign-in,
+/// none of which this build has yet.
+const NOT_YET: [&str; 8] =
+    ["open_pod", "minimize_pod", "restore_pod", "close_pod", "search_linear", "search_jira", "list_github_repos", "clone_repo"];
 
 pub struct Api {
     pub engine: Engine,
+    /// Reads the agents' own logs; its caches live as long as the server.
+    pub scanner: Scanner,
+    /// The sessions the last scan found, by worktree path, and when that was.
+    sessions: HashMap<String, Vec<Session>>,
+    scanned: Option<(Instant, Vec<String>)>,
 }
 
 type Args = Map<String, Value>;
@@ -42,8 +43,53 @@ fn flag(args: &Args, key: &str, default: bool) -> bool {
 }
 
 impl Api {
+    /// With a scanner that reads this user's logs and remembers nothing between launches.
     pub fn new(engine: Engine) -> Api {
-        Api { engine }
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+        Api::with_scanner(engine, Scanner::new(home, None))
+    }
+
+    pub fn with_scanner(engine: Engine, scanner: Scanner) -> Api {
+        Api { engine, scanner, sessions: HashMap::new(), scanned: None }
+    }
+
+    /// The agents whose logs are read: every one, unless switched off in Settings.
+    fn enabled_providers(&self) -> Vec<Provider> {
+        let off: Vec<&str> = self
+            .engine
+            .state
+            .extra
+            .get("settings")
+            .and_then(|settings| settings.get("disabledAIProviders"))
+            .and_then(Value::as_array)
+            .map(|list| list.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        Provider::ALL.into_iter().filter(|provider| !off.contains(&provider.raw())).collect()
+    }
+
+    /// Reads which processes run in the project's worktrees and which sessions their logs hold.
+    /// Navigation asks with `force: false` and gets what a scan within the last two seconds
+    /// found; an agent asking what is running gets a fresh read.
+    pub fn refresh_activity(&mut self, force: bool) {
+        let roots = self.engine.worktree_paths(None).unwrap_or_default();
+        if !force && self.scanned.as_ref().is_some_and(|(at, scanned)| *scanned == roots && at.elapsed().as_secs_f64() < 2.0) {
+            return;
+        }
+        let activity = baboon_core::process::scan(&roots);
+        let providers = self.enabled_providers();
+        self.sessions = self.scanner.scan(&roots, &activity, &[], &providers);
+        self.scanned = Some((Instant::now(), roots));
+    }
+
+    /// What every session that has ever run in some worktrees has spent. Arithmetic over the
+    /// sessions the last scan found: nothing is read here.
+    fn spend(&self, paths: &[String]) -> PodSpend {
+        let parts: Vec<PodSpend> = paths
+            .iter()
+            .filter_map(|path| self.sessions.get(path))
+            .map(|sessions| PodSpend::of(sessions.iter().map(|session| (session.provider, &session.spend))))
+            .collect();
+        PodSpend::merged(&parts)
     }
 
     /// The socket's entry point.
@@ -99,10 +145,12 @@ impl Api {
             "list_projects" => Ok(Value::Array(self.engine.state.projects.iter().map(|p| self.project_json(p)).collect())),
             "list_pods" => {
                 self.engine.select_project_if_needed(text(args, "project"))?;
+                self.refresh_activity(false);
                 Ok(Value::Array(self.engine.pods().iter().map(|p| self.pod_json(p)).collect()))
             }
             "get_pod" => {
                 self.engine.select_project_if_needed(text(args, "project"))?;
+                self.refresh_activity(false);
                 let key = text(args, "pod").ok_or("pod is required")?;
                 let pod = self.engine.find_pod(key).ok_or_else(|| format!("no pod matching {key}; use create_pod"))?;
                 Ok(self.pod_json(pod))
@@ -117,6 +165,15 @@ impl Api {
                 Ok(json!({ "pods": self.engine.pods().len(), "project": project }))
             }
             "create_repo" => self.create_repo(args),
+            "list_sessions" => {
+                self.engine.select_project_if_needed(text(args, "project"))?;
+                self.refresh_activity(true);
+                let paths = self.engine.worktree_paths(text(args, "pod"))?;
+                let sessions = paths.iter().flat_map(|path| {
+                    self.sessions.get(path).map(Vec::as_slice).unwrap_or(&[]).iter().map(move |session| session_json(session, path))
+                });
+                Ok(Value::Array(sessions.collect()))
+            }
             "list_servers" => {
                 self.engine.select_project_if_needed(text(args, "project"))?;
                 let paths = self.engine.worktree_paths(text(args, "pod"))?;
@@ -371,15 +428,6 @@ impl Api {
         })
     }
 
-    /// A share of spend with nothing in it. This build reads no agent logs yet, so every pod's
-    /// spend is this; the shape is the Swift app's, so a client need not care which answered.
-    fn no_spend() -> Value {
-        json!({
-            "cache_read": 0, "cache_write": 0, "cost_usd": 0, "input": 0, "output": 0, "priced": true,
-            "requests": 0, "thinking": 0, "tokens": 0, "tokens_recorded": true,
-        })
-    }
-
     pub fn pod_json(&self, pod: &Pod) -> Value {
         let project = self.engine.state.projects.iter().find(|p| p.id == pod.project_id).map(|p| p.name.as_str()).unwrap_or("");
         json!({
@@ -401,7 +449,121 @@ impl Api {
             "windows": { "open": 0, "minimized": 0 },
             "missingOnDisk": pod.is_missing_on_disk(),
             "pinned": pod.is_pinned(),
-            "spend": { "by_provider": [], "own": Self::no_spend(), "sessions": 0, "total": Self::no_spend() },
+            "spend": pod_spend_json(&self.spend(&pod.member_paths())),
         })
     }
+}
+
+/// A number as Foundation writes it: a whole one without a decimal point.
+fn number(value: f64) -> Value {
+    if value.fract() == 0.0 && value.abs() < 1e15 {
+        json!(value as i64)
+    } else {
+        json!(value)
+    }
+}
+
+fn iso(seconds: f64) -> String {
+    baboon_core::time::from_unix(seconds.floor() as i64)
+}
+
+/// What a session has spent since it began: the tokens, what they were, the calls that made
+/// them, and the API's list price for them. `subagents` is inside the total; `carried` — the
+/// history a resumed session copied from the one it continues — is not, because it is already
+/// counted under that session.
+fn spend_json(spend: &SessionSpend) -> Value {
+    let share = |share: &SpendShare| {
+        json!({
+            "tokens": share.tokens.total(), "input": share.tokens.input, "cache_read": share.tokens.cache_read,
+            "cache_write": share.tokens.cache_write, "output": share.tokens.output, "thinking": share.tokens.reasoning,
+            "requests": share.requests, "cost_usd": number((share.cost_usd * 10_000.0).round() / 10_000.0), "priced": !share.unpriced,
+            "tokens_recorded": !share.tokens_unrecorded,
+        })
+    };
+    let mut out = json!({ "total": share(&spend.total()), "own": share(&spend.own) });
+    if !spend.subagents.is_empty() {
+        out["subagents"] = share(&spend.subagents);
+    }
+    if !spend.carried.is_empty() {
+        out["carried"] = share(&spend.carried);
+    }
+    out
+}
+
+/// The same for a pod: every session that has ever run in its worktrees, and the split by agent.
+fn pod_spend_json(pod: &PodSpend) -> Value {
+    let mut out = spend_json(&pod.spend);
+    out["sessions"] = json!(pod.sessions);
+    out["by_provider"] = pod
+        .providers
+        .iter()
+        .map(|entry| {
+            let total = entry.spend.total();
+            json!({
+                "provider": entry.provider.raw(), "sessions": entry.sessions, "tokens": total.tokens.total(), "requests": total.requests,
+                "cost_usd": number((total.cost_usd * 10_000.0).round() / 10_000.0),
+                "tracks_tokens": entry.provider.tracks_tokens(), "tracks_cost": entry.provider.tracks_cost(),
+            })
+        })
+        .collect();
+    out
+}
+
+/// A session as an agent sees it.
+pub fn session_json(session: &Session, worktree: &str) -> Value {
+    let mut out = json!({
+        "provider": session.provider.raw(), "id": session.session_id, "title": session.title,
+        "state": session.state.raw(), "running": session.state.is_live(), "worktree": worktree, "cwd": session.cwd,
+        "last_activity": iso(session.last_activity), "turns": session.turns,
+        "compactions": session.compactions,
+        "resume_command": session.resume_command(),
+    });
+    if let Some(last) = session.last_compaction {
+        out["last_compaction"] = json!(iso(last));
+    }
+    if let Some(effort) = &session.effort {
+        out["effort"] = json!(effort);
+    }
+    if let Some(context) = &session.context {
+        let usage = &context.usage;
+        let mut shown = json!({
+            "used": usage.used, "input": usage.input, "cached": usage.cached,
+            "cache_creation": usage.cache_creation, "output": usage.output, "thinking": usage.thinking,
+        });
+        if let Some(window) = context.window {
+            shown["window"] = json!(window);
+            shown["window_reported"] = json!(context.window_reported);
+            if let Some(fraction) = context.fraction() {
+                shown["fraction"] = number((fraction * 1000.0).round() / 1000.0);
+            }
+        }
+        if let Some(totals) = &context.totals {
+            shown["session_totals"] = json!({ "input": totals.input, "cached": totals.cached, "output": totals.output, "reasoning": totals.reasoning, "total": totals.total });
+        }
+        out["context"] = shown;
+    }
+    if !session.spend.is_empty() {
+        out["spend"] = spend_json(&session.spend);
+    }
+    match &session.host {
+        Some(Host::Baboon { .. }) => out["host"] = json!("baboon-sh"),
+        Some(Host::External { pid }) => {
+            out["host"] = json!("elsewhere");
+            out["pid"] = json!(pid);
+        }
+        None => {}
+    }
+    if let Some(prompt) = &session.last_prompt {
+        out["last_prompt"] = json!(prompt);
+    }
+    if let Some(model) = &session.model {
+        out["model"] = json!(model);
+    }
+    if let Some(started) = session.started_at {
+        out["started_at"] = json!(iso(started));
+    }
+    if let Some(file) = &session.transcript {
+        out["transcript"] = json!(file.to_string_lossy());
+    }
+    out
 }

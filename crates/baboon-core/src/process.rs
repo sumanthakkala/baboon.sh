@@ -63,6 +63,33 @@ pub enum Provider {
 }
 
 impl Provider {
+    /// Every provider, in the order the app lists them.
+    pub const ALL: [Provider; 4] = [Provider::Codex, Provider::ClaudeCode, Provider::Droid, Provider::Crush];
+
+    pub fn order(self) -> usize {
+        Provider::ALL.iter().position(|p| *p == self).unwrap_or(usize::MAX)
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Provider::ClaudeCode => "Claude Code",
+            Provider::Codex => "Codex",
+            Provider::Droid => "Droid",
+            Provider::Crush => "Crush",
+        }
+    }
+
+    /// Whether the provider's records say how many tokens were spent.
+    pub fn tracks_tokens(self) -> bool {
+        matches!(self, Provider::Codex | Provider::ClaudeCode)
+    }
+
+    /// Whether they say what was spent in money: worked out from the tokens, or written down
+    /// by the CLI itself (Crush).
+    pub fn tracks_cost(self) -> bool {
+        !matches!(self, Provider::Droid)
+    }
+
     /// The name the API and the state file use.
     pub fn raw(self) -> &'static str {
         match self {
@@ -374,6 +401,31 @@ pub fn listening_ports(pid: i32) -> Vec<u16> {
     let count = unsafe { baboon_listening_ports(pid, out.as_mut_ptr(), out.len() as c_int) };
     let ports: BTreeSet<u16> = out[..count.max(0) as usize].iter().map(|p| *p as u16).collect();
     ports.into_iter().collect()
+}
+
+/// When the process under `pid` started, in seconds since 1970.
+pub fn started_at(pid: i32) -> Option<f64> {
+    bsd_info(pid).map(|info| info.pbi_start_tvsec as f64 + info.pbi_start_tvusec as f64 / 1_000_000.0)
+}
+
+/// The session id each running Claude Code has handed to the commands under it, by the agent's
+/// pid: every command it runs carries `CLAUDE_CODE_SESSION_ID` and `CLAUDE_PID` in its
+/// environment. Reads the environment of every process of this user, so callers ask once per
+/// scan and only when some agent could not be named any other way.
+pub fn announced_claude_sessions() -> HashMap<i32, String> {
+    let uid = unsafe { libc::getuid() };
+    let mut out = HashMap::new();
+    for pid in all_pids() {
+        if !bsd_info(pid).is_some_and(|info| info.pbi_uid == uid) {
+            continue;
+        }
+        let environment = environment(pid);
+        let (Some(session), Some(owner)) = (environment.get("CLAUDE_CODE_SESSION_ID"), environment.get("CLAUDE_PID")) else { continue };
+        if let (false, Ok(owner)) = (session.is_empty(), owner.parse::<i32>()) {
+            out.insert(owner, session.clone());
+        }
+    }
+    out
 }
 
 /// Alive, and not a zombie waiting to be collected by its parent.

@@ -33,9 +33,102 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (yoe + era * 400 + i64::from(month <= 2), month, day)
 }
 
+/// Days from 1970-01-01 to a calendar date (the same arithmetic, the other way).
+pub fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let year_of_era = y - era * 400;
+    let day_of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+/// An ISO 8601 date and time as seconds since 1970, fraction kept: `2026-09-03T22:10:27.649Z`,
+/// `2026-09-03T22:10:27Z`, or with an offset (`+05:30`, `-0700`). `None` for anything else —
+/// the shapes the agents' logs write and Foundation's internet-date-time formatter reads.
+pub fn parse_iso(text: &str) -> Option<f64> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 20
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !matches!(bytes[10], b'T' | b't' | b' ')
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return None;
+    }
+    let number = |from: usize, to: usize| -> Option<i64> {
+        let part = text.get(from..to)?;
+        part.bytes().all(|b| b.is_ascii_digit()).then(|| part.parse().ok()).flatten()
+    };
+    let (year, month, day) = (number(0, 4)?, number(5, 7)?, number(8, 10)?);
+    let (hour, minute, second) = (number(11, 13)?, number(14, 16)?, number(17, 19)?);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 24 || minute > 59 || second > 60 {
+        return None;
+    }
+    let mut index = 19;
+    let mut fraction = 0.0;
+    if bytes[index] == b'.' {
+        let start = index + 1;
+        index = start;
+        while index < bytes.len() && bytes[index].is_ascii_digit() {
+            index += 1;
+        }
+        if index == start {
+            return None;
+        }
+        fraction = format!("0.{}", &text[start..index]).parse().ok()?;
+    }
+    let zone = &text[index..];
+    let offset = match zone.as_bytes() {
+        [b'Z'] | [b'z'] => 0,
+        [sign @ (b'+' | b'-'), rest @ ..] => {
+            let digits: String = rest.iter().filter(|b| **b != b':').map(|b| *b as char).collect();
+            if digits.len() != 4 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let seconds = digits[..2].parse::<i64>().ok()? * 3600 + digits[2..].parse::<i64>().ok()? * 60;
+            if *sign == b'+' {
+                seconds
+            } else {
+                -seconds
+            }
+        }
+        _ => return None,
+    };
+    let whole = days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second - offset;
+    Some(whole as f64 + fraction)
+}
+
+/// Seconds since 1970 now, fraction kept.
+pub fn now_seconds() -> f64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+/// A file time as seconds since 1970.
+pub fn seconds_of(time: SystemTime) -> f64 {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(after) => after.as_secs_f64(),
+        Err(before) => -before.duration().as_secs_f64(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_dates_the_logs_write() {
+        assert_eq!(parse_iso("2026-09-28T02:41:52Z"), Some(1_790_563_312.0));
+        assert_eq!(parse_iso("2026-09-28T02:41:52.250Z"), Some(1_790_563_312.25));
+        assert_eq!(parse_iso("2026-09-28T04:41:52+02:00"), Some(1_790_563_312.0));
+        assert_eq!(parse_iso("2026-09-27T19:41:52-0700"), Some(1_790_563_312.0));
+        assert_eq!(parse_iso("2026-09-28"), None);
+        assert_eq!(parse_iso("2026-09-28T02:41:52"), None);
+        assert_eq!(parse_iso("not a date at all, no"), None);
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(days_from_civil(2000, 2, 29), 11_016);
+    }
 
     #[test]
     fn formats_known_instants() {

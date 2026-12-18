@@ -99,6 +99,41 @@ pub mod framing {
         out
     }
 
+    /// A double as Foundation writes it: seventeen significant digits (C's `%.17g`), so `0.044`
+    /// reads `0.043999999999999997`, and a whole number without a decimal point.
+    pub fn double(value: f64) -> String {
+        if !value.is_finite() {
+            return "null".into();
+        }
+        if value == 0.0 {
+            return "0".into();
+        }
+        // Seventeen significant digits and the decimal exponent, from the scientific form.
+        let scientific = format!("{:.16e}", value.abs());
+        let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+        let exponent: i32 = exponent.parse().unwrap_or(0);
+        let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+        let sign = if value < 0.0 { "-" } else { "" };
+        let trimmed = |text: &str| -> String {
+            if text.contains('.') {
+                text.trim_end_matches('0').trim_end_matches('.').to_string()
+            } else {
+                text.to_string()
+            }
+        };
+        if !(-4..17).contains(&exponent) {
+            let fraction = trimmed(&format!("{}.{}", &digits[..1], &digits[1..]));
+            return format!("{sign}{fraction}e{}{:02}", if exponent < 0 { '-' } else { '+' }, exponent.abs());
+        }
+        let body = if exponent < 0 {
+            format!("0.{}{digits}", "0".repeat((-exponent - 1) as usize))
+        } else {
+            let whole = exponent as usize + 1;
+            format!("{}.{}", &digits[..whole], &digits[whole..])
+        };
+        format!("{sign}{}", trimmed(&body))
+    }
+
     fn write_pretty(value: &Value, depth: usize, out: &mut String) {
         let pad = "  ".repeat(depth + 1);
         let close = "  ".repeat(depth);
@@ -145,6 +180,7 @@ pub mod framing {
                 out.push('}');
             }
             Value::String(text) => out.push_str(&escape(text)),
+            Value::Number(number) if number.is_f64() => out.push_str(&double(number.as_f64().unwrap_or(0.0))),
             other => out.push_str(&other.to_string()),
         }
     }
@@ -267,6 +303,19 @@ mod tests {
         let map = framing::decode(&data).unwrap();
         assert_eq!(map["b"], json!(1));
         assert!(framing::decode(b"[1]\n").is_err());
+    }
+
+    #[test]
+    fn doubles_are_written_with_seventeen_digits() {
+        assert_eq!(framing::double(0.044), "0.043999999999999997");
+        assert_eq!(framing::double(0.013), "0.012999999999999999");
+        assert_eq!(framing::double(0.5), "0.5");
+        assert_eq!(framing::double(-1.25), "-1.25");
+        assert_eq!(framing::double(3.0), "3");
+        assert_eq!(framing::double(0.1045), "0.1045");
+        assert_eq!(framing::double(123456.789), "123456.789");
+        assert_eq!(framing::double(0.00001234), "1.234e-05");
+        assert_eq!(framing::double(0.0), "0");
     }
 
     #[test]

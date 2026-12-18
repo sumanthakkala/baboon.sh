@@ -4,14 +4,20 @@
 
 pub mod engine;
 pub mod git;
+pub mod jsonbytes;
+pub mod logreader;
 pub mod models;
 pub mod naming;
 pub mod persistence;
+pub mod pricing;
 pub mod process;
 pub mod scan;
+pub mod sessions;
 pub mod shell;
+pub mod spend;
 pub mod stopping;
 pub mod time;
+pub mod transcript;
 
 pub use engine::Engine;
 

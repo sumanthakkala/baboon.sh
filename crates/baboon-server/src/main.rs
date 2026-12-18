@@ -17,7 +17,10 @@ fn main() {
         }
     };
     engine.refresh();
-    let server = match Server::bind(&baboon_ipc::socket_path(), Api::new(engine)) {
+    // Which process writes which log is remembered between launches, beside the state file.
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+    let scanner = baboon_core::sessions::Scanner::new(home, Some(dir.join("session-ties.json")));
+    let server = match Server::bind(&baboon_ipc::socket_path(), Api::with_scanner(engine, scanner)) {
         Ok(server) => server,
         Err(error) => {
             eprintln!("baboond: {error}");

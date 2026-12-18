@@ -56,7 +56,11 @@ impl Fixture {
         std::fs::write(home.join("state.json"), serde_json::to_vec(&state).unwrap()).unwrap();
         let mut engine = Engine::open(&home).unwrap();
         engine.refresh();
-        Fixture { root, home, api: Api::new(engine) }
+        // The agents' logs are read from the disposable home, never the real one.
+        let mut scanner = baboon_core::sessions::Scanner::new(home.clone(), Some(home.join("session-ties.json")));
+        scanner.claude_config = None;
+        scanner.codex_home = None;
+        Fixture { root, home, api: Api::with_scanner(engine, scanner) }
     }
 
     fn call(&mut self, tool: &str, args: Value) -> Result<Value, String> {
@@ -281,4 +285,87 @@ fn servers_are_the_ports_listened_on_inside_the_worktrees_and_a_delete_stops_the
     f.call("delete_pod", json!({ "pod": "serving" })).unwrap();
     assert!(child.wait().is_ok());
     assert!(!worktree.exists());
+}
+
+#[test]
+fn sessions_are_read_from_the_agents_logs_and_a_pod_adds_up_what_they_spent() {
+    use std::os::unix::process::CommandExt;
+    let mut f = Fixture::new("sessions");
+    f.call("create_pod", json!({ "name": "Tokens", "repos": ["api"] })).unwrap();
+    let worktree = f.path("api.worktrees/api.tokens");
+    let worktree_text = worktree.to_string_lossy().into_owned();
+    assert_eq!(f.call("list_sessions", json!({ "pod": "tokens" })).unwrap(), json!([]));
+
+    // A Claude Code log for that folder: one finished turn, one call.
+    let id = "0a0a0a0a-0000-4000-8000-000000000001";
+    let folder = f
+        .home
+        .join(".claude/projects")
+        .join(baboon_core::sessions::claude_project_folder(&baboon_core::sessions::canonical(&worktree_text)));
+    std::fs::create_dir_all(&folder).unwrap();
+    let log = folder.join(format!("{id}.jsonl"));
+    let lines = [
+        format!(r#"{{"type":"user","cwd":"{worktree_text}","timestamp":"2026-09-28T02:41:52Z","message":{{"content":"count the tokens"}}}}"#),
+        r#"{"type":"assistant","timestamp":"2099-01-01T00:00:00.000Z","requestId":"req_1","effort":"high","message":{"model":"claude-opus-5","stop_reason":"end_turn","content":[{"type":"text","text":"Counted."}],"usage":{"input_tokens":1000,"cache_creation_input_tokens":0,"cache_read_input_tokens":99000,"output_tokens":2000}}}"#.to_string(),
+    ];
+    std::fs::write(&log, lines.join("\n") + "\n").unwrap();
+
+    let sessions = f.call("list_sessions", json!({ "pod": "tokens" })).unwrap();
+    let session = &sessions[0];
+    assert_eq!(sessions.as_array().unwrap().len(), 1);
+    assert_eq!(session["provider"], "claudeCode");
+    assert_eq!(session["id"], id);
+    assert_eq!(session["title"], "count the tokens");
+    assert_eq!((session["state"].as_str(), session["running"].as_bool()), (Some("ended"), Some(false)));
+    assert_eq!(session["worktree"], worktree_text.as_str());
+    assert_eq!(session["turns"], 1);
+    assert_eq!(session["resume_command"], format!("claude --resume {id}"));
+    assert_eq!(session["started_at"], "2026-09-28T02:41:52Z");
+    assert_eq!(session["model"], "claude-opus-5");
+    assert_eq!(session["effort"], "high");
+    assert_eq!(
+        session["context"],
+        json!({ "used": 100000, "input": 1000, "cached": 99000, "cache_creation": 0, "output": 2000, "thinking": 0, "window": 1000000, "window_reported": false, "fraction": 0.1 })
+    );
+    // 1,000 in at $5, 99,000 read at $0.50, 2,000 out at $25, per million.
+    assert_eq!(
+        session["spend"]["own"],
+        json!({ "tokens": 102000, "input": 1000, "cache_read": 99000, "cache_write": 0, "output": 2000, "thinking": 0, "requests": 1, "cost_usd": 0.1045, "priced": true, "tokens_recorded": true })
+    );
+    assert_eq!(session["spend"]["total"], session["spend"]["own"]);
+    assert!(session.get("host").is_none() && session["spend"].get("subagents").is_none());
+    assert_eq!(session["transcript"], log.to_string_lossy().as_ref());
+
+    // The pod's figure is the sum over its sessions.
+    let pod = f.call("get_pod", json!({ "pod": "tokens" })).unwrap();
+    assert_eq!(pod["spend"]["sessions"], 1);
+    assert_eq!(pod["spend"]["total"]["tokens"], 102000);
+    assert_eq!(
+        pod["spend"]["by_provider"],
+        json!([{ "provider": "claudeCode", "sessions": 1, "tokens": 102000, "requests": 1, "cost_usd": 0.1045, "tracks_tokens": true, "tracks_cost": true }])
+    );
+
+    // An agent starts in the folder and the log is written again: the session is running, in
+    // a process outside the app.
+    let mut agent = Command::new("/bin/sleep").arg0("claude").arg("300").current_dir(&worktree).spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&log)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, b"{\"type\":\"user\",\"message\":{\"content\":\"and once more\"}}\n"))
+        .unwrap();
+    let sessions = f.call("list_sessions", json!({})).unwrap();
+    let _ = agent.kill();
+    let _ = agent.wait();
+    let session = &sessions[0];
+    assert_eq!((session["state"].as_str(), session["running"].as_bool()), (Some("working"), Some(true)));
+    assert_eq!((session["host"].as_str(), session["pid"].as_i64()), (Some("elsewhere"), Some(agent.id() as i64)));
+    assert_eq!(session["last_prompt"], "and once more");
+    assert_eq!(session["turns"], 2);
+
+    // Gone again, it is a past session; a provider switched off in Settings is not read at all.
+    let sessions = f.call("list_sessions", json!({})).unwrap();
+    assert_eq!(sessions[0]["state"], "ended");
+    f.api.engine.state.extra.insert("settings".into(), json!({ "disabledAIProviders": ["claudeCode"] }));
+    assert_eq!(f.call("list_sessions", json!({})).unwrap(), json!([]));
 }
