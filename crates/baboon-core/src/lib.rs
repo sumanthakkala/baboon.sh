@@ -24,6 +24,7 @@ pub mod logreader;
 pub mod markdown;
 pub mod models;
 pub mod naming;
+pub mod panes;
 pub mod persistence;
 pub mod pricing;
 pub mod process;
@@ -50,6 +51,7 @@ pub mod transcript;
 pub mod update;
 pub mod usage;
 pub mod watcher;
+pub mod window;
 pub mod windows;
 
 pub use engine::Engine;
