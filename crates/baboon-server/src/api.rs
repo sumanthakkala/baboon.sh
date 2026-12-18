@@ -6,9 +6,11 @@ use baboon_core::engine::{PodRequest, RepoRequest, RepoTemplate, Step};
 use baboon_core::locks::LockState;
 use baboon_core::models::{upper_uuid, IssueRef, Pod, Project, RepoConfig};
 use baboon_core::process::Provider;
+use baboon_core::secrets::{self, MemorySecrets, Secrets};
 use baboon_core::sessions::{Host, Scanner, Session, SessionLogSet};
 use baboon_core::spend::{PodSpend, SessionSpend, SpendShare};
 use baboon_core::spinoffs::{Log, SpinoffScanner};
+use baboon_core::tickets::{self, Jira, JiraConfig, Linear};
 use baboon_core::{naming, Engine};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -22,8 +24,7 @@ static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
 
 /// Tools the Swift app has that need the window, the editor's windows or a service sign-in,
 /// none of which this build has yet.
-const NOT_YET: [&str; 8] =
-    ["open_pod", "minimize_pod", "restore_pod", "close_pod", "search_linear", "search_jira", "list_github_repos", "clone_repo"];
+const NOT_YET: [&str; 6] = ["open_pod", "minimize_pod", "restore_pod", "close_pod", "list_github_repos", "clone_repo"];
 
 pub struct Api {
     pub engine: Engine,
@@ -34,6 +35,13 @@ pub struct Api {
     scanned: Option<(Instant, Vec<String>)>,
     /// Reads the worktrees agents made for themselves out of their sessions' tool calls.
     spinoffs: SpinoffScanner,
+    /// Where the trackers' credentials are kept: the keychain in the app, memory in tests.
+    secrets: Box<dyn Secrets>,
+    /// Linear's address; a test points it at a stand-in.
+    pub linear_endpoint: String,
+    /// The Linear key and the Jira token as last read, so a status call costs no keychain
+    /// read. Read on first need and again on Refresh.
+    credentials: Option<(Option<String>, Option<String>)>,
 }
 
 type Args = Map<String, Value>;
@@ -54,7 +62,89 @@ impl Api {
     }
 
     pub fn with_scanner(engine: Engine, scanner: Scanner) -> Api {
-        Api { engine, scanner, sessions: HashMap::new(), scanned: None, spinoffs: SpinoffScanner::new() }
+        Api {
+            engine,
+            scanner,
+            sessions: HashMap::new(),
+            scanned: None,
+            spinoffs: SpinoffScanner::new(),
+            secrets: Box::new(MemorySecrets::default()),
+            linear_endpoint: tickets::LINEAR_ENDPOINT.into(),
+            credentials: None,
+        }
+    }
+
+    /// The same API reading its credentials from `secrets` (the app hands it the keychain).
+    pub fn with_secrets(mut self, secrets: Box<dyn Secrets>) -> Api {
+        self.secrets = secrets;
+        self.credentials = None;
+        self
+    }
+
+    // MARK: Ticket trackers
+
+    fn credentials(&mut self) -> (Option<String>, Option<String>) {
+        if self.credentials.is_none() {
+            self.credentials = Some((self.secrets.get(secrets::LINEAR_ACCOUNT), self.secrets.get(secrets::JIRA_ACCOUNT)));
+        }
+        self.credentials.clone().unwrap_or_default()
+    }
+
+    fn linear(&mut self) -> Linear {
+        Linear { endpoint: self.linear_endpoint.clone(), api_key: self.credentials().0 }
+    }
+
+    fn jira(&mut self) -> Jira {
+        let config = JiraConfig::from_settings(self.engine.state.extra.get("settings"));
+        Jira::new(config, self.credentials().1)
+    }
+
+    /// A tracker's tickets: the caller's open ones for an empty query, else a search (an
+    /// identifier finds that one ticket).
+    fn tickets(&mut self, tracker: &str, query: &str) -> Result<Vec<IssueRef>, String> {
+        let query = query.trim();
+        let found = if tracker == "jira" {
+            let jira = self.jira();
+            if !jira.is_configured() {
+                return Err("Jira is not connected in Baboon.sh (Settings → Tickets)".into());
+            }
+            if query.is_empty() {
+                jira.my_open_issues(50)
+            } else {
+                jira.search(query, 25)
+            }
+        } else {
+            let linear = self.linear();
+            if !linear.is_configured() {
+                return Err("Linear is not connected in Baboon.sh (Settings → Tickets)".into());
+            }
+            if query.is_empty() {
+                linear.my_active_issues(50)
+            } else {
+                linear.search(query, 25)
+            }
+        };
+        found.map_err(|error| error.message)
+    }
+
+    /// One ticket by identifier from whichever connected tracker has it, Linear first. A
+    /// tracker that cannot be reached counts as not having it. Also the trackers asked.
+    fn ticket(&mut self, identifier: &str) -> (Option<IssueRef>, Vec<&'static str>) {
+        let (linear, jira) = (self.linear(), self.jira());
+        let mut asked = Vec::new();
+        if linear.is_configured() {
+            asked.push("Linear");
+            if let Ok(Some(issue)) = linear.issue_by_identifier(identifier) {
+                return (Some(issue), asked);
+            }
+        }
+        if jira.is_configured() {
+            asked.push("Jira");
+            if let Ok(Some(issue)) = jira.issue(identifier) {
+                return (Some(issue), asked);
+            }
+        }
+        (None, asked)
     }
 
     /// The agents whose logs are read: every one, unless switched off in Settings.
@@ -98,10 +188,11 @@ impl Api {
 
     /// The socket's entry point.
     pub fn handle(&mut self, method: &str, params: &Args) -> Result<Value, String> {
+        let connected = if method == "ping" { (self.linear().is_configured(), self.jira().is_configured()) } else { (false, false) };
         match method {
             "ping" => Ok(json!({
                 "app": baboon_ipc::APP_NAME, "version": baboon_ipc::VERSION, "pid": std::process::id(),
-                "accessibility": false, "linear": false, "jira": false, "engine": "rust",
+                "accessibility": false, "linear": connected.0, "jira": connected.1, "engine": "rust",
             })),
             "mcp.tools" => Ok(Value::Array(TOOLS.clone())),
             "mcp.call" => {
@@ -159,12 +250,19 @@ impl Api {
                 let pod = self.engine.find_pod(key).ok_or_else(|| format!("no pod matching {key}; use create_pod"))?;
                 Ok(self.pod_json(pod))
             }
+            "search_linear" | "search_jira" => {
+                let tracker = if name == "search_jira" { "jira" } else { "linear" };
+                let found = self.tickets(tracker, args.get("query").and_then(Value::as_str).unwrap_or(""))?;
+                Ok(Value::Array(found.iter().map(Self::issue_json).collect()))
+            }
             "create_pod" => self.create_pod(args),
             "add_repo_to_pod" => self.add_repo_to_pod(args),
             "delete_pod" => self.delete_pod(args),
             "refresh" => {
                 self.engine.select_project_if_needed(text(args, "project"))?;
                 self.engine.refresh();
+                // Refresh reconciles what changed outside: a key pasted since is read again.
+                self.credentials = None;
                 let project = self.engine.selected_project().map(|p| p.name.clone()).unwrap_or_default();
                 Ok(json!({ "pods": self.engine.pods().len(), "project": project }))
             }
@@ -204,15 +302,29 @@ impl Api {
         let project = self.engine.selected_project().cloned().ok_or("no project configured in Baboon.sh")?;
         let mut warnings: Vec<String> = Vec::new();
         let (mut slug, name, mut branch);
+        let mut issues: Vec<IssueRef> = Vec::new();
         if let Some(ticket) = text(args, "ticket") {
             if naming::ticket_identifier(ticket).is_none() {
                 return Err("ticket must look like DEMO-123 or PROJ-42".into());
             }
-            // No tracker is connected in this build, so the identifier names everything.
-            slug = ticket.to_lowercase();
-            name = ticket.to_uppercase();
-            branch = slug.clone();
-            warnings.push("no ticket tracker (Linear, Jira) is connected; used the identifier as slug and branch".into());
+            match self.ticket(ticket) {
+                (Some(issue), _) => {
+                    slug = issue.identifier.to_lowercase();
+                    name = issue.title.clone();
+                    branch = issue.branch_name.clone();
+                    issues = vec![issue];
+                }
+                (None, trackers) => {
+                    slug = ticket.to_lowercase();
+                    name = ticket.to_uppercase();
+                    branch = slug.clone();
+                    warnings.push(if trackers.is_empty() {
+                        "no ticket tracker (Linear, Jira) is connected; used the identifier as slug and branch".into()
+                    } else {
+                        format!("ticket {ticket} not found in {}; used the identifier as slug and branch", trackers.join(" or "))
+                    });
+                }
+            }
         } else if let Some(raw) = text(args, "name") {
             name = raw.to_string();
             slug = naming::slug(raw);
@@ -250,14 +362,8 @@ impl Api {
             found
         };
 
-        let request = PodRequest {
-            slug: slug.clone(),
-            name,
-            branch,
-            issues: Vec::new(),
-            repos,
-            base_branch: text(args, "base").unwrap_or("").to_string(),
-        };
+        let request =
+            PodRequest { slug: slug.clone(), name, branch, issues, repos, base_branch: text(args, "base").unwrap_or("").to_string() };
         let steps = self.engine.create_pod(project.id, &request);
         let pod = self.engine.pod(&slug).ok_or_else(|| Self::not_created(&steps))?;
         if flag(args, "open", false) {

@@ -11,6 +11,8 @@ serde_json.workspace = true
 uuid.workspace = true
 unicode-normalization.workspace = true
 libc.workspace = true
+native-tls = "0.2.18"
+ureq = { version = "2", default-features = false, features = ["native-tls"] }
 
 [build-dependencies]
 cc = "1"

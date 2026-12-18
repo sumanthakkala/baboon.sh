@@ -20,7 +20,10 @@ fn main() {
     // Which process writes which log is remembered between launches, beside the state file.
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
     let scanner = baboon_core::sessions::Scanner::new(home, Some(dir.join("session-ties.json")));
-    let server = match Server::bind(&baboon_ipc::socket_path(), Api::with_scanner(engine, scanner)) {
+    let server = match Server::bind(
+        &baboon_ipc::socket_path(),
+        Api::with_scanner(engine, scanner).with_secrets(Box::new(baboon_core::secrets::Keychain::login(baboon_core::secrets::SERVICE))),
+    ) {
         Ok(server) => server,
         Err(error) => {
             eprintln!("baboond: {error}");

@@ -507,3 +507,86 @@ fn sessions_are_read_from_the_agents_logs_and_a_pod_adds_up_what_they_spent() {
     f.api.engine.state.extra.insert("settings".into(), json!({ "disabledAIProviders": ["claudeCode"] }));
     assert_eq!(f.call("list_sessions", json!({})).unwrap(), json!([]));
 }
+
+#[test]
+fn tickets_come_from_the_connected_trackers_and_name_the_pod() {
+    use baboon_core::http::standin::StandIn;
+    use baboon_core::secrets::MemorySecrets;
+    let mut f = Fixture::new("tickets");
+    assert_eq!(f.call("search_linear", json!({ "query": "x" })).unwrap_err(), "Linear is not connected in Baboon.sh (Settings → Tickets)");
+    assert_eq!(f.call("search_jira", json!({})).unwrap_err(), "Jira is not connected in Baboon.sh (Settings → Tickets)");
+    let status = f.api.handle("ping", &Map::new()).unwrap();
+    assert_eq!((&status["linear"], &status["jira"]), (&json!(false), &json!(false)));
+
+    // Stand-ins for both services, on this machine: no account, no network.
+    let node = r##"{"id":"u-1","identifier":"DEMO-12","title":"Fix the login flow","url":"https://linear.app/acme/issue/DEMO-12","branchName":"someone/demo-12-fix-the-login-flow","state":{"name":"In Progress","type":"started","color":"#f2c94c"},"assignee":{"name":"Someone"}}"##;
+    let linear = StandIn::serve(move |asked| {
+        let body: Value = serde_json::from_str(&asked.body).unwrap_or(Value::Null);
+        let nodes = if body["query"].as_str().unwrap_or("").contains("ByIdentifier") && body["variables"]["teamKey"] != "DEMO" {
+            String::new()
+        } else {
+            node.to_string()
+        };
+        let field = if body["query"].as_str().unwrap_or("").contains("ByIdentifier") {
+            "issues"
+        } else if body["query"].as_str().unwrap_or("").contains("searchIssues") {
+            "searchIssues"
+        } else {
+            "assignedIssues"
+        };
+        let inner = format!(r#"{{"{field}":{{"nodes":[{nodes}]}}}}"#);
+        (
+            200,
+            "application/json",
+            if field == "assignedIssues" { format!(r#"{{"data":{{"viewer":{inner}}}}}"#) } else { format!(r#"{{"data":{inner}}}"#) },
+        )
+    });
+    let jira = StandIn::serve(|asked| {
+        match asked.path() {
+        "/rest/api/2/issue/OPS-7" => (200, "application/json", r#"{"id":"7","key":"OPS-7","fields":{"summary":"Rotate the keys","status":{"name":"To Do","statusCategory":{"key":"new"}}}}"#.into()),
+        "/rest/api/2/search" => (200, "application/json", r#"{"issues":[{"id":"7","key":"OPS-7","fields":{"summary":"Rotate the keys","status":{"name":"To Do","statusCategory":{"key":"new"}}}}]}"#.into()),
+        _ => (404, "application/json", r#"{"errorMessages":["Issue does not exist"]}"#.into()),
+    }
+    });
+    f.api.engine.state.extra.insert("settings".into(), json!({ "themeID": "ember", "jira": { "baseURL": jira.url, "auth": "server" } }));
+    f.api = std::mem::replace(&mut f.api, Api::new(Engine::open(&f.home).unwrap()))
+        .with_secrets(Box::new(MemorySecrets::with(&[("linear-api-key", "lin_key"), ("jira-api-token", "pat")])));
+    f.api.linear_endpoint = linear.url.clone();
+
+    let status = f.api.handle("ping", &Map::new()).unwrap();
+    assert_eq!((&status["linear"], &status["jira"]), (&json!(true), &json!(true)));
+    let found = f.call("search_linear", json!({ "query": "login" })).unwrap();
+    assert_eq!(
+        found,
+        json!([{ "identifier": "DEMO-12", "title": "Fix the login flow", "url": "https://linear.app/acme/issue/DEMO-12", "branchName": "someone/demo-12-fix-the-login-flow", "state": "In Progress", "assignee": "Someone", "tracker": "linear" }])
+    );
+    assert_eq!(f.call("search_linear", json!({})).unwrap().as_array().unwrap().len(), 1, "no query lists the caller's open issues");
+    let found = f.call("search_jira", json!({ "query": "rotate keys" })).unwrap();
+    assert_eq!(found[0]["identifier"], "OPS-7");
+    assert_eq!(
+        (&found[0]["assignee"], &found[0]["tracker"], &found[0]["branchName"]),
+        (&Value::Null, &json!("jira"), &json!("ops-7-rotate-the-keys"))
+    );
+    assert!(linear.asked().iter().all(|asked| asked.header("authorization") == Some("lin_key")));
+    assert!(jira.asked().iter().all(|asked| asked.header("authorization") == Some("Bearer pat")));
+
+    // A ticket in Linear names the pod: its title, its branch, its identifier as the folder.
+    let made = f.call("create_pod", json!({ "ticket": "demo-12", "repos": ["api"] })).unwrap();
+    assert_eq!(
+        (&made["pod"]["slug"], &made["pod"]["name"], &made["pod"]["branch"]),
+        (&json!("demo-12"), &json!("Fix the login flow"), &json!("someone/demo-12-fix-the-login-flow"))
+    );
+    assert_eq!(made["pod"]["issues"][0]["identifier"], "DEMO-12");
+    assert!(f.path("api.worktrees/api.demo-12").is_dir());
+    assert_eq!(f.saved()["pods"][0]["issues"][0]["tracker"], "linear", "and the ticket is kept with the pod");
+    // One only Jira has is found there, after Linear said no.
+    let made = f.call("create_pod", json!({ "ticket": "OPS-7", "repos": ["api"] })).unwrap();
+    assert_eq!(
+        (&made["pod"]["slug"], &made["pod"]["name"], &made["pod"]["branch"]),
+        (&json!("ops-7"), &json!("Rotate the keys"), &json!("ops-7-rotate-the-keys"))
+    );
+    // One neither has still makes a pod, and says where it looked.
+    let made = f.call("create_pod", json!({ "ticket": "ZZ-404", "repos": ["api"] })).unwrap();
+    assert_eq!(made["pod"]["slug"], "zz-404");
+    assert_eq!(made["warnings"], json!(["ticket ZZ-404 not found in Linear or Jira; used the identifier as slug and branch"]));
+}
