@@ -27,6 +27,7 @@ pub mod logreader;
 pub mod markdown;
 pub mod models;
 pub mod naming;
+pub mod palette;
 pub mod panes;
 pub mod persistence;
 pub mod pricing;
