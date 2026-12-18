@@ -2,6 +2,7 @@
 //!
 //! The tool list is `tools.json`: one definition for the socket, the command line and MCP.
 
+use baboon_core::ax::Ax;
 use baboon_core::engine::{CloneRequest, GitHubTarget, PodRequest, RepoRequest, RepoResult, RepoTemplate, Step};
 use baboon_core::github::{self, GitHub, GitHubError, Owner, RemoteRepository};
 use baboon_core::locks::LockState;
@@ -12,6 +13,7 @@ use baboon_core::sessions::{Host, Scanner, Session, SessionLogSet};
 use baboon_core::spend::{PodSpend, SessionSpend, SpendShare};
 use baboon_core::spinoffs::{Log, SpinoffScanner};
 use baboon_core::tickets::{self, Jira, JiraConfig, Linear};
+use baboon_core::windows::{Controller, Desktop, WindowInfo};
 use baboon_core::{naming, Engine};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -22,10 +24,6 @@ static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
     let list: Value = serde_json::from_str(include_str!("../tools.json")).expect("tools.json is valid JSON");
     list.as_array().cloned().expect("tools.json is a list")
 });
-
-/// Tools the Swift app has that need the window, the editor's windows or a service sign-in,
-/// none of which this build has yet.
-const NOT_YET: [&str; 4] = ["open_pod", "minimize_pod", "restore_pod", "close_pod"];
 
 pub struct Api {
     pub engine: Engine,
@@ -49,6 +47,9 @@ pub struct Api {
     pub github_access: github::Access,
     /// The token pasted in Settings, as last read from the keychain.
     github_stored: Option<Option<String>>,
+    /// Cursor and its windows; `None` where the desktop is left alone.
+    cursor: Option<Controller<Ax>>,
+    windows_read: Option<Instant>,
 }
 
 type Args = Map<String, Value>;
@@ -81,7 +82,72 @@ impl Api {
             github_api: github::API_BASE.into(),
             github_access: github::Access::default(),
             github_stored: None,
+            cursor: None,
+            windows_read: None,
         }
+    }
+
+    /// The same API driving Cursor's windows on this desktop. Without it — as in a test — no
+    /// window is looked at, opened or moved.
+    pub fn with_desktop(mut self) -> Api {
+        self.cursor = Some(Controller::new(Ax, &self.engine.cursor_settings().app_path));
+        self
+    }
+
+    // MARK: Cursor's windows
+
+    /// The controller, as Settings has Cursor now.
+    fn cursor(&mut self) -> Result<&mut Controller<Ax>, String> {
+        let settings = self.engine.cursor_settings();
+        let cursor = self.cursor.as_mut().ok_or("this server does not drive Cursor's windows")?;
+        cursor.app_path = settings.app_path;
+        cursor.window_size = settings.window_size;
+        Ok(cursor)
+    }
+
+    /// Looks at the windows again, at most every two seconds unless forced: the round-trips
+    /// wait on Cursor, which can take its time.
+    fn refresh_windows(&mut self, force: bool) {
+        if !force && self.windows_read.is_some_and(|at| at.elapsed().as_secs_f64() < 2.0) {
+            return;
+        }
+        let Ok(cursor) = self.cursor() else { return };
+        let trusted = cursor.desktop.trusted();
+        let windows: Vec<WindowInfo> = cursor.windows().into_iter().map(|w| w.info).collect();
+        self.engine.note_windows(trusted, &windows);
+        self.windows_read = Some(Instant::now());
+    }
+
+    fn windows_json(&self, slug: &str) -> Value {
+        let state = self.engine.pod(slug).and_then(|pod| self.engine.window_state_of(pod)).unwrap_or_default();
+        json!({ "pod": slug, "windows": { "open": state.open, "minimized": state.minimized }, "accessibility": self.engine.accessibility_trusted })
+    }
+
+    /// Opens folders in Cursor for an operation that asked to; what could not be done comes
+    /// back as a warning, since the operation itself is already done.
+    fn open_when_asked(&mut self, folders: &[String]) -> Option<String> {
+        let open_terminal = self.engine.cursor_settings().open_terminal_on_launch;
+        let outcome = self.cursor().and_then(|cursor| cursor.open_all(folders, open_terminal));
+        self.refresh_windows(true);
+        outcome.err().map(|error| format!("not opened in Cursor: {error}"))
+    }
+
+    /// One of the pod window tools: the pod's folders handed to `act`, then a fresh look.
+    fn pod_windows(
+        &mut self,
+        args: &Args,
+        settle: u64,
+        act: impl FnOnce(&mut Controller<Ax>, &[String], bool) -> Result<(), String>,
+    ) -> Result<Value, String> {
+        let pod = self.require_pod(args)?;
+        let (slug, paths) = (pod.slug.clone(), pod.member_paths());
+        let open_terminal = self.engine.cursor_settings().open_terminal_on_launch;
+        act(self.cursor()?, &paths, open_terminal)?;
+        if settle > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(settle));
+        }
+        self.refresh_windows(true);
+        Ok(self.windows_json(&slug))
     }
 
     /// The same API reading its credentials from `secrets` (the app hands it the keychain).
@@ -191,8 +257,11 @@ impl Api {
         };
         let result = self.engine.clone_repo(project.id, &request);
         let mut answer = self.repo_answer(&result, &folder);
-        if flag(args, "open", false) {
-            answer["warnings"] = json!(["opening in Cursor is not available in the Rust build yet"]);
+        if flag(args, "open", false) && result.created {
+            let folders = if result.worktrees.is_empty() { vec![result.path.clone()] } else { result.worktrees.clone() };
+            if let Some(warning) = self.open_when_asked(&folders) {
+                answer["warnings"] = json!([warning]);
+            }
         }
         Ok(answer)
     }
@@ -300,6 +369,7 @@ impl Api {
     /// Navigation asks with `force: false` and gets what a scan within the last two seconds
     /// found; an agent asking what is running gets a fresh read.
     pub fn refresh_activity(&mut self, force: bool) {
+        self.refresh_windows(false);
         let roots = self.engine.worktree_paths(None).unwrap_or_default();
         if !force && self.scanned.as_ref().is_some_and(|(at, scanned)| *scanned == roots && at.elapsed().as_secs_f64() < 2.0) {
             return;
@@ -352,8 +422,26 @@ impl Api {
                 let project = self.engine.state.projects.iter().find(|p| p.id == id).ok_or("the project was not added")?;
                 Ok(self.project_json(project))
             }
-            "terminal.open" | "workbench.open" | "workbench.close" | "workbench.resume" | "windows.list" | "update.check"
-            | "update.install" => Err(format!("{method} is not available in the Rust build yet")),
+            // Diagnostic: every window the app tracks, the folder it is known to show (if any),
+            // and which worktree (if any) it matched.
+            "windows.list" => {
+                let paths = self.engine.tracked_paths();
+                let windows = self.cursor()?.windows();
+                Ok(Value::Array(
+                    windows
+                        .iter()
+                        .map(|w| {
+                            json!({
+                                "app": w.info.app.raw(), "pid": w.info.pid, "title": w.info.title, "minimized": w.info.is_minimized,
+                                "path": w.info.path, "worktree": paths.iter().find(|path| w.info.matches(path)),
+                            })
+                        })
+                        .collect(),
+                ))
+            }
+            "terminal.open" | "workbench.open" | "workbench.close" | "workbench.resume" | "update.check" | "update.install" => {
+                Err(format!("{method} is not available in the Rust build yet"))
+            }
             // Tools can be called directly by name too.
             other if Self::is_tool(other) => self.call_tool(other, params),
             other => Err(format!("unknown method: {other}")),
@@ -368,10 +456,24 @@ impl Api {
         if !Self::is_tool(name) {
             return Err(format!("unknown tool: {name}"));
         }
-        if NOT_YET.contains(&name) {
-            return Err(format!("{name} is not available in the Rust build yet"));
-        }
         match name {
+            "open_pod" => {
+                self.engine.select_project_if_needed(text(args, "project"))?;
+                self.pod_windows(args, 0, |cursor, paths, open_terminal| cursor.open_all(paths, open_terminal))
+            }
+            "minimize_pod" => self.pod_windows(args, 0, |cursor, paths, _| {
+                cursor.minimize_all(paths);
+                Ok(())
+            }),
+            "restore_pod" => self.pod_windows(args, 0, |cursor, paths, _| {
+                cursor.restore_all(paths);
+                Ok(())
+            }),
+            // Closing takes a moment to show in the window list.
+            "close_pod" => self.pod_windows(args, 800, |cursor, paths, _| {
+                cursor.close_all(paths);
+                Ok(())
+            }),
             "list_projects" => Ok(Value::Array(self.engine.state.projects.iter().map(|p| self.project_json(p)).collect())),
             "list_pods" => {
                 self.engine.select_project_if_needed(text(args, "project"))?;
@@ -504,10 +606,11 @@ impl Api {
         let request =
             PodRequest { slug: slug.clone(), name, branch, issues, repos, base_branch: text(args, "base").unwrap_or("").to_string() };
         let steps = self.engine.create_pod(project.id, &request);
-        let pod = self.engine.pod(&slug).ok_or_else(|| Self::not_created(&steps))?;
+        let paths = self.engine.pod(&slug).ok_or_else(|| Self::not_created(&steps))?.member_paths();
         if flag(args, "open", false) {
-            warnings.push("opening the pod in Cursor is not available in the Rust build yet".into());
+            warnings.extend(self.open_when_asked(&paths));
         }
+        let pod = self.engine.pod(&slug).ok_or_else(|| Self::not_created(&steps))?;
         Ok(json!({
             "pod": self.pod_json(pod),
             "steps": Self::repo_steps_json(&steps),
@@ -696,8 +799,9 @@ impl Api {
         if name != raw {
             warnings.push(format!("the name was sanitized to {name}"));
         }
-        if flag(args, "open", false) {
-            warnings.push("opening in Cursor is not available in the Rust build yet".into());
+        if flag(args, "open", false) && result.created {
+            let folders = if result.worktrees.is_empty() { vec![result.path.clone()] } else { result.worktrees.clone() };
+            warnings.extend(self.open_when_asked(&folders));
         }
         if !warnings.is_empty() {
             answer["warnings"] = json!(warnings);
@@ -789,7 +893,10 @@ impl Api {
                     "pullRequest": null, "pullRequests": [], "spinoffPods": [],
                 })
             }).collect::<Vec<_>>(),
-            "windows": { "open": 0, "minimized": 0 },
+            "windows": {
+                "open": self.engine.window_state_of(pod).map(|w| w.open).unwrap_or(0),
+                "minimized": self.engine.window_state_of(pod).map(|w| w.minimized).unwrap_or(0),
+            },
             "missingOnDisk": pod.is_missing_on_disk(),
             "pinned": pod.is_pinned(),
             "spend": pod_spend_json(&self.spend(&pod.member_paths())),

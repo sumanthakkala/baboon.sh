@@ -3,6 +3,7 @@
 //! app are built on this.
 
 pub mod attention;
+pub mod ax;
 pub mod board;
 pub mod branches;
 pub mod changes;
@@ -46,6 +47,7 @@ pub mod time;
 pub mod transcript;
 pub mod update;
 pub mod watcher;
+pub mod windows;
 
 pub use engine::Engine;
 

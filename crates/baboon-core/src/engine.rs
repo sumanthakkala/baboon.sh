@@ -175,6 +175,10 @@ pub struct Engine {
     pub deploys: crate::deployments::Board,
     /// The stash, while the Grotto is on; nothing of it is read while it is off.
     pub stash: Option<crate::stash::Stash>,
+    /// The Cursor and terminal windows of each worktree, as last looked at.
+    pub window_states: HashMap<String, crate::windows::WindowState>,
+    /// Whether macOS let the last look drive other apps' windows.
+    pub accessibility_trusted: bool,
     /// What is known of each personal space's folder: there or not, git's or not, its branch.
     pub space_folders: HashMap<String, crate::spaces::FolderInfo>,
 }
@@ -210,6 +214,8 @@ impl Engine {
             reviews: Default::default(),
             deploys: Default::default(),
             stash: None,
+            window_states: HashMap::new(),
+            accessibility_trusted: false,
             space_folders: HashMap::new(),
         }
     }

@@ -289,9 +289,22 @@ fn a_repository_cloned_by_hand_joins_on_refresh_and_a_hand_made_worktree_is_a_po
 }
 
 #[test]
-fn tools_this_build_cannot_run_say_so_and_unknown_ones_are_unknown() {
+fn window_tools_need_the_desktop_and_unknown_tools_are_unknown() {
     let mut f = Fixture::new("tools");
-    assert_eq!(f.call("open_pod", json!({ "pod": "x" })).unwrap_err(), "open_pod is not available in the Rust build yet");
+    assert_eq!(f.call("open_pod", json!({ "pod": "x" })).unwrap_err(), "no pod matching x");
+    // A server that was not handed the desktop touches no window: it says so instead.
+    assert_eq!(f.api.handle("windows.list", &Map::new()).unwrap_err(), "this server does not drive Cursor's windows");
+    f.call("create_pod", json!({ "name": "Windows", "repos": ["web"] })).unwrap();
+    for tool in ["open_pod", "minimize_pod", "restore_pod", "close_pod"] {
+        assert_eq!(f.call(tool, json!({ "pod": "windows" })).unwrap_err(), "this server does not drive Cursor's windows");
+    }
+    let made = f.call("create_pod", json!({ "name": "Opened", "repos": ["web"], "open": true })).unwrap();
+    assert_eq!(
+        made["warnings"],
+        json!(["not opened in Cursor: this server does not drive Cursor's windows"]),
+        "the pod is made all the same"
+    );
+    assert_eq!(made["pod"]["windows"], json!({ "open": 0, "minimized": 0 }));
     assert_eq!(f.call("nope", json!({})).unwrap_err(), "unknown tool: nope");
     let tools = f.api.handle("mcp.tools", &Map::new()).unwrap();
     let names: Vec<&str> = tools.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();

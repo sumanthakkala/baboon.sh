@@ -393,9 +393,9 @@ pub mod chime {
         }
         // The last 80 ms eased to silence: whatever is left of the tail ends rather than stops.
         let fade = (0.08 * SAMPLE_RATE) as usize;
-        for index in count.saturating_sub(fade)..count {
-            let position = (index - (count - fade)) as f64 / fade as f64;
-            samples[index] *= (0.5 * (1.0 + (std::f64::consts::PI * position).cos())) as f32;
+        for (offset, sample) in samples[count.saturating_sub(fade)..].iter_mut().enumerate() {
+            let position = offset as f64 / fade as f64;
+            *sample *= (0.5 * (1.0 + (std::f64::consts::PI * position).cos())) as f32;
         }
         // Nothing may clip: the two strikes overlap in the middle.
         let peak = samples.iter().fold(0f32, |peak, s| peak.max(s.abs()));
