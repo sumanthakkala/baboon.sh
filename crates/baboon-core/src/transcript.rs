@@ -277,7 +277,7 @@ pub fn tool_summary(name: &str, input: &Object) -> String {
     prefix(first_line(&summary), 200)
 }
 
-fn entry(id: String, kind: Kind, text: &str, stamp: Option<f64>) -> Entry {
+pub(crate) fn entry(id: String, kind: Kind, text: &str, stamp: Option<f64>) -> Entry {
     if text.len() > TEXT_LIMIT {
         let cut = String::from_utf8_lossy(&text.as_bytes()[..TEXT_LIMIT]).into_owned();
         return Entry {
@@ -295,7 +295,7 @@ fn entry(id: String, kind: Kind, text: &str, stamp: Option<f64>) -> Entry {
     Entry { id, kind, text: text.to_string(), timestamp: stamp, tool_id: None, queued: false, truncated: false, tool: None, outcome: None }
 }
 
-fn pretty(object: &Object) -> String {
+pub(crate) fn pretty(object: &Object) -> String {
     if object.is_empty() {
         return String::new();
     }

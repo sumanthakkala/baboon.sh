@@ -10,6 +10,7 @@ pub mod changes;
 pub mod claude_limits;
 pub mod conversation;
 pub mod crush;
+pub mod crush_transcript;
 pub mod deployments;
 pub mod documents;
 pub mod engine;
