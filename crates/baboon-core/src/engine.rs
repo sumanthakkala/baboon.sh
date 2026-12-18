@@ -163,12 +163,14 @@ pub struct RepoResult {
 pub struct Engine {
     dir: PathBuf,
     pub state: PersistedState,
-    scans: HashMap<Uuid, ScanResult>,
+    pub(crate) scans: HashMap<Uuid, ScanResult>,
     statuses: HashMap<String, WorktreeStatus>,
     /// Who holds each worktree, by path: what its lock file said at the last scan.
     locks: HashMap<String, LockState>,
     /// The room the Mac has, when a test says what it is; unset, the Mac is read each time.
     pub room: Option<crate::headroom::Headroom>,
+    /// What the review workflow holds between reads of GitHub.
+    pub reviews: crate::board::ReviewState,
 }
 
 /// What deleting a pod did: its folders, the ones that were really removed, and what failed.
@@ -185,7 +187,15 @@ impl Engine {
         // A restore left for this launch goes into place before anything is read.
         persistence::apply_pending_restore(dir);
         let state = persistence::load(dir)?;
-        Ok(Engine { dir: dir.to_path_buf(), state, scans: HashMap::new(), statuses: HashMap::new(), locks: HashMap::new(), room: None })
+        Ok(Engine {
+            dir: dir.to_path_buf(),
+            state,
+            scans: HashMap::new(),
+            statuses: HashMap::new(),
+            locks: HashMap::new(),
+            room: None,
+            reviews: Default::default(),
+        })
     }
 
     pub fn save(&self) -> Result<(), String> {
@@ -341,7 +351,6 @@ impl Engine {
             let reason = format!("Not made: {problem}.");
             for step in &mut steps {
                 step.fail(reason.clone());
-                step.log.push(reason.clone());
             }
             return steps;
         }
