@@ -184,6 +184,83 @@ fn drain<R: Read + Send + 'static>(stream: Option<R>) -> std::thread::JoinHandle
     })
 }
 
+/// What a command wrote, byte for byte — no trimming, no text decoding — for output whose
+/// exact end matters (a diff) or that is not text at all (a blob).
+pub struct RawOutput {
+    pub exit_code: i32,
+    pub stdout: Vec<u8>,
+    pub stderr: String,
+    pub timed_out: bool,
+}
+
+/// Runs a command and keeps at most `limit + 1` bytes of what it wrote: one byte over the limit
+/// is the sentinel that says there was more. The rest is drained so the command can exit.
+pub fn run_raw(program: &str, args: &[&str], cwd: Option<&str>, timeout: Duration, limit: usize) -> std::io::Result<RawOutput> {
+    let _permit = Permit::take();
+    let mut command = Command::new(program);
+    command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command.env_clear().envs(child_environment());
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
+    let mut child = command.spawn()?;
+    let stdout = child.stdout.take();
+    let out = std::thread::spawn(move || {
+        let Some(mut stream) = stdout else { return Vec::new() };
+        let mut kept = Vec::new();
+        let mut chunk = [0u8; 65536];
+        loop {
+            match stream.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let room = (limit + 1).saturating_sub(kept.len());
+                    kept.extend_from_slice(&chunk[..n.min(room)]);
+                }
+            }
+        }
+        kept
+    });
+    let err = drain(child.stderr.take());
+    let deadline = Instant::now() + timeout;
+    let mut timed_out = false;
+    let mut pause = Duration::from_millis(2);
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            timed_out = true;
+            let _ = child.kill();
+            break child.wait()?;
+        }
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_millis(50));
+    };
+    Ok(RawOutput {
+        exit_code: status.code().unwrap_or(-1),
+        stdout: out.join().unwrap_or_default(),
+        stderr: err.join().unwrap_or_default(),
+        timed_out,
+    })
+}
+
+/// git's output as text, exactly as written (the trailing newline kept).
+pub fn git_raw(args: &[&str], cwd: &str, timeout_seconds: u64) -> std::io::Result<ShellResult> {
+    let raw = run_raw("git", args, Some(cwd), Duration::from_secs(timeout_seconds), OUTPUT_LIMIT)?;
+    Ok(ShellResult {
+        exit_code: raw.exit_code,
+        stdout: String::from_utf8_lossy(&raw.stdout).into_owned(),
+        stderr: raw.stderr,
+        timed_out: raw.timed_out,
+    })
+}
+
+/// The bytes git wrote, at most `limit + 1` of them; `None` when git failed or timed out.
+pub fn git_data(args: &[&str], cwd: &str, timeout_seconds: u64, limit: usize) -> Option<Vec<u8>> {
+    let raw = run_raw("git", args, Some(cwd), Duration::from_secs(timeout_seconds), limit).ok()?;
+    (raw.exit_code == 0 && !raw.timed_out).then_some(raw.stdout)
+}
+
 pub fn git(args: &[&str], cwd: &str, timeout_seconds: u64) -> std::io::Result<ShellResult> {
     run("git", args, Some(cwd), Duration::from_secs(timeout_seconds))
 }
