@@ -161,6 +161,20 @@ impl Page {
         }
     }
 
+    /// The page in a line, as the socket API reports where the Workbench is.
+    pub fn description(&self) -> String {
+        match self {
+            Page::Overview => "overview".to_string(),
+            Page::Agent { id } => format!("agent(id: {id:?})"),
+            Page::Terminal { id } => format!("terminal(id: {})", id.to_string().to_uppercase()),
+            Page::Changes { path } => format!("changes(path: {path:?})"),
+            Page::File { path } => format!("file(path: {path:?})"),
+            Page::Process { pid } => format!("process(pid: {pid})"),
+            Page::Output { pid } => format!("output(pid: {pid})"),
+            Page::Graph { path } => format!("graph(path: {path:?})"),
+        }
+    }
+
     pub fn to_json(&self) -> Value {
         match self {
             Page::Overview => json!({ "overview": {} }),

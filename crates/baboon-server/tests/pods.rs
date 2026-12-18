@@ -911,3 +911,62 @@ fn publishing_needs_no_origin_a_commit_and_a_branch() {
     assert_eq!(again.steps[0].log, [format!("web already has origin ({}); nothing to publish.", bare.display())]);
     assert_eq!(again.steps[1].title, "Push and point origin/HEAD at the branch");
 }
+
+#[test]
+fn the_workbench_opens_on_a_pod_or_a_folder_and_remembers_its_tabs() {
+    let mut f = Fixture::new("workbench");
+    f.call("create_pod", json!({ "name": "Tabs" })).unwrap();
+    let ask = |f: &mut Fixture, method: &str, params: Value| f.api.handle(method, params.as_object().unwrap());
+    let (api, web) = (f.path("api.worktrees/api.tabs"), f.path("web.worktrees/web.tabs"));
+    let text = |path: &Path| path.to_string_lossy().to_string();
+
+    assert_eq!(ask(&mut f, "workbench.open", json!({})).unwrap_err(), "workbench.open needs a pod or a path");
+    assert_eq!(ask(&mut f, "workbench.open", json!({ "pod": "nope" })).unwrap_err(), "no pod matching nope");
+
+    let opened = ask(&mut f, "workbench.open", json!({ "pod": "tabs" })).unwrap();
+    assert_eq!(opened, json!({ "workbench": "Tabs", "worktrees": [text(&api), text(&web)], "page": "overview" }));
+    let changes = ask(&mut f, "workbench.open", json!({ "pod": "tabs", "page": "changes" })).unwrap();
+    assert_eq!(changes["page"], format!("changes(path: {:?})", text(&api)));
+
+    // One file, relative to the first worktree or absolute; never one outside the pod.
+    let file = ask(&mut f, "workbench.open", json!({ "pod": "tabs", "page": "file", "file": "README.md" })).unwrap();
+    assert_eq!(file["page"], format!("file(path: {:?})", text(&api.join("README.md"))));
+    let absolute = ask(&mut f, "workbench.open", json!({ "pod": "tabs", "page": "file", "file": text(&web.join("README.md")) })).unwrap();
+    assert_eq!(absolute["page"], format!("file(path: {:?})", text(&web.join("README.md"))));
+    let outside = ask(&mut f, "workbench.open", json!({ "pod": "tabs", "page": "file", "file": "/etc/hosts" })).unwrap_err();
+    assert_eq!(outside, "/etc/hosts is not inside the Workbench's worktrees");
+    assert!(ask(&mut f, "workbench.open", json!({ "pod": "tabs", "page": "file" })).unwrap_err().starts_with("page file needs a file"));
+    assert!(ask(&mut f, "workbench.open", json!({ "pod": "tabs", "page": "terminal" })).unwrap_err().contains("hosted terminal"));
+    // Nothing runs and no agent has been here: the page stays where it was.
+    for page in ["agent", "process", "files"] {
+        assert_eq!(ask(&mut f, "workbench.open", json!({ "pod": "tabs", "page": page })).unwrap()["page"], absolute["page"]);
+    }
+
+    // A folder inside a pod opens the pod; a main checkout opens on its own, named as one.
+    let around = ask(&mut f, "workbench.open", json!({ "path": text(&web) })).unwrap();
+    assert_eq!((&around["workbench"], &around["page"]), (&json!("Tabs"), &absolute["page"]));
+    let checkout = text(&f.path("api"));
+    let main = ask(&mut f, "workbench.open", json!({ "path": checkout, "page": "graph" })).unwrap();
+    assert_eq!(
+        main,
+        json!({ "workbench": "api · main checkout", "worktrees": [text(&f.path("api"))], "page": format!("graph(path: {:?})", text(&f.path("api"))) })
+    );
+
+    // The strip is in the state file under the keys either app reads, with each tab's panes.
+    let saved = f.saved();
+    assert_eq!(saved["tabs"].as_array().unwrap().len(), 2);
+    assert_eq!(saved["tabs"][0]["pod"]["slug"], "tabs");
+    assert_eq!(saved["activeTab"], json!({ "worktree": { "path": text(&f.path("api")) } }));
+    assert_eq!(saved["openWorkbenches"], saved["tabs"]);
+    let pod_panes = &saved["tabLayouts"][0]["layout"]["root"]["pane"]["_0"];
+    assert_eq!(pod_panes["tabs"].as_array().unwrap().len(), 4, "the Overview, the changes and the two files");
+    assert_eq!(pod_panes["page"], json!({ "file": { "path": text(&web.join("README.md")) } }));
+
+    // Closing the tab showing goes back to the one before it; with none left, the main pages.
+    assert_eq!(ask(&mut f, "workbench.close", json!({})).unwrap(), json!({ "closed": true }));
+    assert_eq!(f.saved()["activeTab"]["pod"]["slug"], "tabs");
+    ask(&mut f, "workbench.close", json!({})).unwrap();
+    ask(&mut f, "workbench.close", json!({})).unwrap();
+    let saved = f.saved();
+    assert_eq!((saved["tabs"].clone(), saved.get("activeTab").cloned()), (json!([]), None));
+}

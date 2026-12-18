@@ -7,6 +7,7 @@ use baboon_core::engine::{CloneRequest, GitHubTarget, PodRequest, RepoRequest, R
 use baboon_core::github::{self, GitHub, GitHubError, Owner, RemoteRepository};
 use baboon_core::locks::LockState;
 use baboon_core::models::{upper_uuid, IssueRef, Pod, Project, RepoConfig};
+use baboon_core::panes::{Page, Target};
 use baboon_core::process::Provider;
 use baboon_core::secrets::{self, MemorySecrets, Secrets};
 use baboon_core::sessions::{Host, Scanner, Session, SessionLogSet};
@@ -15,6 +16,7 @@ use baboon_core::spinoffs::{Log, SpinoffScanner};
 use baboon_core::terminals;
 use baboon_core::tickets::{self, Jira, JiraConfig, Linear};
 use baboon_core::update;
+use baboon_core::window::Window;
 use baboon_core::windows::{Controller, Desktop, WindowInfo};
 use baboon_core::{naming, Engine};
 use serde_json::{json, Map, Value};
@@ -34,6 +36,10 @@ pub struct Api {
     /// The sessions the last scan found, by worktree path, and when that was.
     sessions: HashMap<String, Vec<Session>>,
     scanned: Option<(Instant, Vec<String>)>,
+    /// What the window shows: the tab strip, each tab's panes, the columns. Read from the state
+    /// file the first time it is asked for and kept here after, since what runs (a conversation,
+    /// a process) is not something the file brings back.
+    window: Option<Window>,
     /// Reads the worktrees agents made for themselves out of their sessions' tool calls.
     spinoffs: SpinoffScanner,
     /// Where the trackers' credentials are kept: the keychain in the app, memory in tests.
@@ -81,6 +87,7 @@ impl Api {
             scanner,
             sessions: HashMap::new(),
             scanned: None,
+            window: None,
             spinoffs: SpinoffScanner::new(),
             secrets: Box::new(MemorySecrets::default()),
             linear_endpoint: tickets::LINEAR_ENDPOINT.into(),
@@ -403,6 +410,128 @@ impl Api {
         self.scanned = Some((Instant::now(), roots));
     }
 
+    /// What the window shows now.
+    pub fn window(&mut self) -> Window {
+        match &self.window {
+            Some(window) => window.clone(),
+            None => {
+                let window = self.engine.window();
+                self.window = Some(window.clone());
+                window
+            }
+        }
+    }
+
+    /// Keeps the window, writing the state file only when what it would hold changed.
+    fn keep_window(&mut self, window: Window) {
+        self.engine.set_window(&window);
+        self.window = Some(window);
+    }
+
+    /// The tab for a folder: the pod its worktree belongs to, else the space it is a folder of,
+    /// else the worktree alone.
+    fn target_around(&self, path: &str) -> Target {
+        let pod = self.engine.scan().and_then(|scan| {
+            let slug = scan
+                .pod_slug_by_worktree_path
+                .get(&baboon_core::sessions::canonical(path))
+                .or_else(|| scan.pod_slug_by_worktree_path.get(path))?;
+            scan.pods.iter().find(|pod| &pod.slug == slug)
+        });
+        if let Some(pod) = pod {
+            return Target::Pod { project_id: pod.project_id, slug: pod.slug.clone() };
+        }
+        let inside = |folder: &String| path == folder || path.starts_with(&format!("{folder}/"));
+        if self.engine.grotto_settings().enabled {
+            if let Some(space) = self.engine.spaces().into_iter().find(|space| space.folders.iter().any(inside)) {
+                return Target::Space { id: space.id };
+            }
+        }
+        Target::Worktree { path: path.to_string() }
+    }
+
+    /// A tab's name and the folders it covers.
+    fn workbench_of(&self, target: &Target) -> (String, Vec<String>) {
+        match target {
+            Target::Pod { slug, .. } => {
+                self.engine.pod(slug).map_or(("Pod".to_string(), Vec::new()), |pod| (pod.name(), pod.member_paths()))
+            }
+            Target::Worktree { path } => {
+                let main =
+                    self.engine.scan().and_then(|scan| scan.worktrees.values().flatten().find(|w| &w.path == path)).filter(|w| w.is_main);
+                let title = match main {
+                    Some(worktree) => format!("{} · main checkout", worktree.repo_name),
+                    None => path.trim_end_matches('/').rsplit('/').next().unwrap_or(path).to_string(),
+                };
+                (title, vec![path.clone()])
+            }
+            Target::Space { id } => self.engine.space(id).map_or(("Space".to_string(), Vec::new()), |space| (space.name, space.folders)),
+        }
+    }
+
+    /// `workbench.open`: the window on a pod's or a worktree's tab, and on one of its pages.
+    fn open_workbench(&mut self, params: &Args) -> Result<Value, String> {
+        let target = if text(params, "pod").is_some() {
+            let pod = self.require_pod(params)?;
+            Target::Pod { project_id: pod.project_id, slug: pod.slug.clone() }
+        } else if let Some(path) = text(params, "path") {
+            self.target_around(path)
+        } else {
+            return Err("workbench.open needs a pod or a path".into());
+        };
+        let mut window = self.window();
+        window.activate_workbench(&target);
+        let (title, paths) = self.workbench_of(&target);
+        if let Some(page) = text(params, "page") {
+            self.refresh_activity(true);
+            let page = match page {
+                "overview" => Some(Page::Overview),
+                "changes" => paths.first().map(|path| Page::changes(path)),
+                "graph" => paths.first().map(|path| Page::graph(path)),
+                "agent" => {
+                    // The session named, else the first live one, else the most recent.
+                    let all: Vec<&Session> = paths.iter().flat_map(|path| self.sessions_at(path)).collect();
+                    let key = text(params, "session");
+                    let wanted = all.iter().find(|session| Some(session.session_id.as_str()) == key || Some(session.id().as_str()) == key);
+                    wanted
+                        .or_else(|| all.iter().find(|session| session.state.is_live()))
+                        .or(all.first())
+                        .map(|session| Page::agent(&session.id()))
+                }
+                "file" => {
+                    // One file, in the viewer.
+                    let file = text(params, "file").ok_or("page file needs a file (relative to the worktree, or absolute)")?;
+                    let first = paths.first().map(String::as_str).unwrap_or("");
+                    let full = if file.starts_with('/') { file.to_string() } else { format!("{}/{file}", first.trim_end_matches('/')) };
+                    if !paths.iter().any(|root| full.starts_with(&format!("{root}/"))) {
+                        return Err(format!("{full} is not inside the Workbench's worktrees"));
+                    }
+                    Some(Page::file(&full))
+                }
+                "process" => {
+                    let activity = baboon_core::process::scan(&paths);
+                    paths
+                        .iter()
+                        .find_map(|path| activity.get(path).and_then(|a| a.servers.first()).map(|server| Page::Process { pid: server.pid }))
+                }
+                // A shell is a terminal the window hosts, and there is no window yet.
+                "terminal" => return Err("page terminal needs a hosted terminal, which the Rust build does not have yet".into()),
+                // The file tree unfolded is the sidebar's own state; the tab is what there is to open.
+                _ => None,
+            };
+            if let Some(page) = page {
+                window.change_layout(None, |layout| layout.display(&page, false, false));
+            }
+        }
+        let page = window.layout.focused_page().description();
+        self.keep_window(window);
+        Ok(json!({ "workbench": title, "worktrees": paths, "page": page }))
+    }
+
+    fn sessions_at(&self, path: &str) -> &[Session] {
+        self.sessions.get(path).or_else(|| self.sessions.get(&baboon_core::sessions::canonical(path))).map(Vec::as_slice).unwrap_or(&[])
+    }
+
     /// What every session that has ever run in some worktrees has spent. Arithmetic over the
     /// sessions the last scan found: nothing is read here.
     fn spend(&self, paths: &[String]) -> PodSpend {
@@ -508,7 +637,14 @@ impl Api {
                 });
                 Ok(json!({ "started": true }))
             }
-            "workbench.open" | "workbench.close" | "workbench.resume" => Err(format!("{method} is not available in the Rust build yet")),
+            "workbench.open" => self.open_workbench(params),
+            "workbench.close" => {
+                let mut window = self.window();
+                window.close_workbench();
+                self.keep_window(window);
+                Ok(json!({ "closed": true }))
+            }
+            "workbench.resume" => Err(format!("{method} is not available in the Rust build yet")),
             // Tools can be called directly by name too.
             other if Self::is_tool(other) => self.call_tool(other, params),
             other => Err(format!("unknown method: {other}")),
