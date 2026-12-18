@@ -152,6 +152,8 @@ pub struct PodDeletion {
 impl Engine {
     /// Opens the data folder. A state file that cannot be read is an error, never a fresh start.
     pub fn open(dir: &Path) -> Result<Engine, String> {
+        // A restore left for this launch goes into place before anything is read.
+        persistence::apply_pending_restore(dir);
         let state = persistence::load(dir)?;
         Ok(Engine { dir: dir.to_path_buf(), state, scans: HashMap::new(), statuses: HashMap::new(), locks: HashMap::new() })
     }

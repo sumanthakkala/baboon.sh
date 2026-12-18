@@ -27,6 +27,7 @@ pub mod spinoffs;
 pub mod stopping;
 pub mod time;
 pub mod transcript;
+pub mod watcher;
 
 pub use engine::Engine;
 
