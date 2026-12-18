@@ -2,7 +2,8 @@
 //!
 //! The tool list is `tools.json`: one definition for the socket, the command line and MCP.
 
-use baboon_core::engine::{PodRequest, RepoRequest, RepoTemplate, Step};
+use baboon_core::engine::{CloneRequest, GitHubTarget, PodRequest, RepoRequest, RepoResult, RepoTemplate, Step};
+use baboon_core::github::{self, GitHub, GitHubError, Owner, RemoteRepository};
 use baboon_core::locks::LockState;
 use baboon_core::models::{upper_uuid, IssueRef, Pod, Project, RepoConfig};
 use baboon_core::process::Provider;
@@ -24,7 +25,7 @@ static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
 
 /// Tools the Swift app has that need the window, the editor's windows or a service sign-in,
 /// none of which this build has yet.
-const NOT_YET: [&str; 6] = ["open_pod", "minimize_pod", "restore_pod", "close_pod", "list_github_repos", "clone_repo"];
+const NOT_YET: [&str; 4] = ["open_pod", "minimize_pod", "restore_pod", "close_pod"];
 
 pub struct Api {
     pub engine: Engine,
@@ -42,6 +43,12 @@ pub struct Api {
     /// The Linear key and the Jira token as last read, so a status call costs no keychain
     /// read. Read on first need and again on Refresh.
     credentials: Option<(Option<String>, Option<String>)>,
+    /// GitHub's address; a test points it at a stand-in.
+    pub github_api: String,
+    /// Where GitHub's token comes from; the `gh` CLI is asked only when the app says so.
+    pub github_access: github::Access,
+    /// The token pasted in Settings, as last read from the keychain.
+    github_stored: Option<Option<String>>,
 }
 
 type Args = Map<String, Value>;
@@ -71,6 +78,9 @@ impl Api {
             secrets: Box::new(MemorySecrets::default()),
             linear_endpoint: tickets::LINEAR_ENDPOINT.into(),
             credentials: None,
+            github_api: github::API_BASE.into(),
+            github_access: github::Access::default(),
+            github_stored: None,
         }
     }
 
@@ -78,7 +88,132 @@ impl Api {
     pub fn with_secrets(mut self, secrets: Box<dyn Secrets>) -> Api {
         self.secrets = secrets;
         self.credentials = None;
+        self.github_stored = None;
         self
+    }
+
+    // MARK: GitHub
+
+    fn github_stored(&mut self) -> Option<String> {
+        if self.github_stored.is_none() {
+            self.github_stored = Some(self.secrets.get(secrets::GITHUB_ACCOUNT).filter(|t| !t.trim().is_empty()));
+        }
+        self.github_stored.clone().flatten()
+    }
+
+    /// A client with the token in use, or what to do about there being none.
+    fn github(&mut self) -> Result<GitHub, String> {
+        let stored = self.github_stored();
+        match self.github_access.token(stored.as_deref()) {
+            Some(token) => Ok(GitHub::new(&self.github_api, &token)),
+            None => Err(self.github_access.auth_hint(stored.as_deref())),
+        }
+    }
+
+    /// A failure in words; a refused token is forgotten and comes with how to sign in.
+    fn github_failure(&mut self, error: GitHubError) -> String {
+        if !error.unauthorized {
+            return error.message;
+        }
+        self.github_access.forget();
+        let stored = self.github_stored();
+        format!("GitHub rejected the token. {}", self.github_access.auth_hint(stored.as_deref()))
+    }
+
+    fn github_owners(&mut self) -> Result<Vec<Owner>, String> {
+        let client = self.github()?;
+        client.owners().map_err(|e| self.github_failure(e))
+    }
+
+    fn github_repositories(&mut self) -> Result<Vec<RemoteRepository>, String> {
+        let client = self.github()?;
+        client.repositories(10).map_err(|e| self.github_failure(e))
+    }
+
+    fn github_repository(&mut self, full_name: &str) -> Result<RemoteRepository, String> {
+        let client = self.github()?;
+        client.repository(full_name).map_err(|e| self.github_failure(e))
+    }
+
+    fn list_github_repos(&mut self, args: &Args) -> Result<Value, String> {
+        let repos = self.github_repositories().map_err(|e| format!("GitHub: {e}"))?;
+        let query = text(args, "query").unwrap_or("").to_lowercase();
+        let words: Vec<&str> = query.split(' ').filter(|w| !w.is_empty()).collect();
+        let owner = text(args, "owner").map(str::to_lowercase);
+        let (forks, archived) = (flag(args, "include_forks", false), flag(args, "include_archived", false));
+        let limit = args.get("limit").and_then(Value::as_i64).unwrap_or(50).max(1) as usize;
+        let clones = self.engine.local_clones();
+        let listed = repos
+            .iter()
+            .filter(|repo| {
+                if owner.as_ref().is_some_and(|owner| repo.owner.to_lowercase() != *owner)
+                    || (repo.is_fork && !forks)
+                    || (repo.is_archived && !archived)
+                {
+                    return false;
+                }
+                let text = format!("{} {} {}", repo.full_name, repo.description, repo.language.as_deref().unwrap_or("")).to_lowercase();
+                words.iter().all(|word| text.contains(word))
+            })
+            .take(limit)
+            .map(|repo| {
+                let cloned: Vec<Value> = clones
+                    .get(&repo.id())
+                    .map(|places| {
+                        places.iter().map(|(project, folder, path)| json!({ "project": project, "folder": folder, "path": path })).collect()
+                    })
+                    .unwrap_or_default();
+                json!({
+                    "repo": repo.full_name, "description": repo.description, "private": repo.is_private, "fork": repo.is_fork,
+                    "archived": repo.is_archived, "language": repo.language, "default_branch": repo.default_branch,
+                    "pushed_at": repo.pushed_at, "url": repo.html_url, "cloned": cloned,
+                })
+            })
+            .collect();
+        Ok(Value::Array(listed))
+    }
+
+    fn clone_repo(&mut self, args: &Args) -> Result<Value, String> {
+        self.engine.select_project_if_needed(text(args, "project"))?;
+        let project = self.engine.selected_project().cloned().ok_or("no project configured in Baboon.sh")?;
+        let full_name = text(args, "repo").and_then(github::full_name_from_input).ok_or("repo must be owner/name or a GitHub URL")?;
+        let remote = self.github_repository(&full_name)?;
+        let folder = naming::sanitize_repo_name(text(args, "folder").unwrap_or(&remote.name));
+        if let Some(problem) = Engine::repo_name_problem(&project, &folder, false) {
+            return Err(problem);
+        }
+        let request = CloneRequest {
+            remote,
+            folder: folder.clone(),
+            use_ssh: flag(args, "ssh", false),
+            include_by_default: flag(args, "include_by_default", false),
+            pod: Self::pod_plan(args)?,
+        };
+        let result = self.engine.clone_repo(project.id, &request);
+        let mut answer = self.repo_answer(&result, &folder);
+        if flag(args, "open", false) {
+            answer["warnings"] = json!(["opening in Cursor is not available in the Rust build yet"]);
+        }
+        Ok(answer)
+    }
+
+    /// What `create_repo` and `clone_repo` answer: the steps as they went, and the pod.
+    fn repo_answer(&self, result: &RepoResult, repo: &str) -> Value {
+        let mut answer = json!({
+            "repo": repo, "path": result.path, "created": result.created,
+            "failed": result.steps.iter().any(Step::is_failed),
+            "github_url": result.html_url,
+            "steps": result.steps.iter().map(|s| {
+                let (status, error) = s.status.words();
+                json!({ "step": s.title, "status": status, "error": error, "log": s.log })
+            }).collect::<Vec<_>>(),
+            "pod": null,
+        });
+        if let Some(pod) = result.pod_slug.as_deref().and_then(|slug| self.engine.pod(slug)) {
+            answer["pod"] = self.pod_json(pod);
+            answer["worktrees"] = json!(result.worktrees);
+        }
+        answer
     }
 
     // MARK: Ticket trackers
@@ -263,10 +398,14 @@ impl Api {
                 self.engine.refresh();
                 // Refresh reconciles what changed outside: a key pasted since is read again.
                 self.credentials = None;
+                self.github_stored = None;
+                self.github_access.forget();
                 let project = self.engine.selected_project().map(|p| p.name.clone()).unwrap_or_default();
                 Ok(json!({ "pods": self.engine.pods().len(), "project": project }))
             }
             "create_repo" => self.create_repo(args),
+            "list_github_repos" => self.list_github_repos(args),
+            "clone_repo" => self.clone_repo(args),
             "list_sessions" => {
                 self.engine.select_project_if_needed(text(args, "project"))?;
                 self.refresh_activity(true);
@@ -518,10 +657,23 @@ impl Api {
         let template_name = args.get("template").and_then(Value::as_str).unwrap_or("readme");
         let template = RepoTemplate::parse(template_name)
             .ok_or_else(|| format!("unknown template {template_name}; use readme, agent-ready or empty"))?;
-        if text(args, "owner").is_some() {
-            return Err(
-                "publishing to GitHub is not available in the Rust build yet; leave owner out for a repository on this Mac only".into()
-            );
+        let mut target = None;
+        if let Some(login) = text(args, "owner") {
+            let owners = self.github_owners().map_err(|e| format!("GitHub: {e}"))?;
+            let owner = owners.iter().find(|o| o.login.to_lowercase() == login.to_lowercase()).ok_or_else(|| {
+                let known: Vec<&str> = owners.iter().map(|o| o.login.as_str()).collect();
+                format!("{login} is not an owner this GitHub token can create under; owners: {}", known.join(", "))
+            })?;
+            let visibility = args.get("visibility").and_then(Value::as_str).unwrap_or("private");
+            if !["private", "public"].contains(&visibility) {
+                return Err("visibility is private or public".into());
+            }
+            target = Some(GitHubTarget {
+                owner: owner.login.clone(),
+                is_organization: owner.is_organization,
+                is_private: visibility == "private",
+                use_ssh: flag(args, "ssh", false),
+            });
         }
         let request = RepoRequest {
             name: name.clone(),
@@ -531,22 +683,15 @@ impl Api {
             include_by_default: flag(args, "include_by_default", false),
             adopt_existing_files: adopt,
             pod: Self::pod_plan(args)?,
+            github: target,
         };
-        let result = self.engine.create_repo(project.id, &request);
-        let mut answer = json!({
-            "repo": name, "path": result.path, "created": result.created,
-            "failed": result.steps.iter().any(Step::is_failed),
-            "github_url": null,
-            "steps": result.steps.iter().map(|s| {
-                let (status, error) = s.status.words();
-                json!({ "step": s.title, "status": status, "error": error, "log": s.log })
-            }).collect::<Vec<_>>(),
-            "pod": null,
+        // The token is settled before the work starts; the engine is only handed the call.
+        let client = if request.github.is_some() { Some(self.github()?) } else { None };
+        let result = self.engine.create_repo_with(project.id, &request, &|name, owner, description, is_private| match &client {
+            Some(client) => client.create_repository(name, owner, description, is_private).map_err(|e| e.message),
+            None => Err("GitHub is not reachable from here.".into()),
         });
-        if let Some(pod) = result.pod_slug.as_deref().and_then(|slug| self.engine.pod(slug)) {
-            answer["pod"] = self.pod_json(pod);
-            answer["worktrees"] = json!(result.worktrees);
-        }
+        let mut answer = self.repo_answer(&result, &name);
         let mut warnings: Vec<String> = Vec::new();
         if name != raw {
             warnings.push(format!("the name was sanitized to {name}"));

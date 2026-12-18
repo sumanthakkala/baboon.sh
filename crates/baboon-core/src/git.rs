@@ -288,6 +288,33 @@ pub fn has_commits(repo_path: &str) -> bool {
     shell::git(&["rev-parse", "--verify", "-q", "HEAD"], repo_path, 20).map(|r| r.ok()).unwrap_or(false)
 }
 
+/// The branch checked out, or `HEAD` when detached.
+pub fn current_branch(repo_path: &str) -> Option<String> {
+    shell::git(&["rev-parse", "--abbrev-ref", "HEAD"], repo_path, 20).ok().map(|r| r.stdout.trim().to_string()).filter(|b| !b.is_empty())
+}
+
+/// `git clone <url> <path>`, from the folder above. Credentials come from the user's setup
+/// (ssh-agent, the keychain helper, `gh`'s helper); a prompt is never shown.
+pub fn clone(url: &str, path: &str) -> Result<(), ShellError> {
+    let parent = Path::new(path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into());
+    let _ = std::fs::create_dir_all(&parent);
+    shell::git_checked(&["clone", "--quiet", url, path], &parent, 3600).map(|_| ())
+}
+
+pub fn add_remote(repo_path: &str, url: &str) -> Result<(), ShellError> {
+    shell::git_checked(&["remote", "add", "origin", url], repo_path, 20).map(|_| ())
+}
+
+/// `git push -u origin <branch>`.
+pub fn push(repo_path: &str, branch: &str) -> Result<(), ShellError> {
+    shell::git_checked(&["push", "-q", "-u", "origin", branch], repo_path, 180).map(|_| ())
+}
+
+/// Points `origin/HEAD` at `branch`: what a pod's base is resolved from.
+pub fn set_remote_head(repo_path: &str, branch: &str) -> Result<(), ShellError> {
+    shell::git_checked(&["remote", "set-head", "origin", branch], repo_path, 20).map(|_| ())
+}
+
 /// The user's `init.defaultBranch` (their global git configuration), else `main`.
 pub fn default_branch_name() -> String {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());

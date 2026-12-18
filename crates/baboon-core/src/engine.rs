@@ -4,6 +4,7 @@
 //! One `Engine` is owned by one caller at a time (the server keeps it behind a lock), so
 //! operations never interleave and every save is in order.
 
+use crate::github::{CreatedRepository, Owner, RemoteRepository};
 use crate::locks::{self, LockState};
 use crate::models::{compare_names, IssueRef, PersistedState, Pod, PodRecord, Project, RepoConfig, WorktreeStatus};
 use crate::scan::{self, ScanResult};
@@ -120,6 +121,31 @@ pub struct RepoRequest {
     pub adopt_existing_files: bool,
     /// The pod to start in, as (name, branch); `None` for no pod.
     pub pod: Option<(String, String)>,
+    /// Where on GitHub to publish it; `None` for a repository on this Mac only.
+    pub github: Option<GitHubTarget>,
+}
+
+/// Where a repository goes on GitHub.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitHubTarget {
+    pub owner: String,
+    pub is_organization: bool,
+    pub is_private: bool,
+    pub use_ssh: bool,
+}
+
+/// What makes the repository on GitHub: the real client in the app, a local stand-in in tests.
+pub type MakeRemote<'a> = &'a dyn Fn(&str, &Owner, &str, bool) -> Result<CreatedRepository, String>;
+
+/// A clone of a repository on GitHub into a project.
+#[derive(Debug, Clone)]
+pub struct CloneRequest {
+    pub remote: RemoteRepository,
+    /// The folder in the project root: the repository's name unless another was asked for.
+    pub folder: String,
+    pub use_ssh: bool,
+    pub include_by_default: bool,
+    pub pod: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -130,6 +156,8 @@ pub struct RepoResult {
     pub created: bool,
     pub pod_slug: Option<String>,
     pub worktrees: Vec<String>,
+    /// The repository's page on GitHub, when it is there.
+    pub html_url: Option<String>,
 }
 
 pub struct Engine {
@@ -485,6 +513,11 @@ impl Engine {
     /// a pod branches from a commit), the project told about it, and a pod to work in. After
     /// the first commit a failing step never undoes what was done and never stops the rest.
     pub fn create_repo(&mut self, project_id: Uuid, request: &RepoRequest) -> RepoResult {
+        self.create_repo_with(project_id, request, &|_, _, _, _| Err("GitHub is not reachable from here.".to_string()))
+    }
+
+    /// `create_repo`, with what makes the repository on GitHub when the request asks for one.
+    pub fn create_repo_with(&mut self, project_id: Uuid, request: &RepoRequest, make_remote: MakeRemote) -> RepoResult {
         let Some(project) = self.state.projects.iter().find(|p| p.id == project_id).cloned() else {
             return RepoResult::default();
         };
@@ -500,11 +533,15 @@ impl Engine {
             } else {
                 format!("Write {} and make the first commit", files.iter().map(|f| f.0).collect::<Vec<_>>().join(", "))
             }),
-            Step::new(format!("Add {name} to {}", project.name)),
         ];
-        if let Some((pod_name, pod_branch)) = &request.pod {
-            steps.push(Step::new(format!("Create the pod {pod_name} on {pod_branch}")));
+        let github_index = steps.len();
+        if let Some(target) = &request.github {
+            let visibility = if target.is_private { "private" } else { "public" };
+            steps.push(Step::new(format!("Create {}/{name} on GitHub ({visibility})", target.owner)));
+            steps.push(Step::new(format!("Push {branch} and point origin/HEAD at it")));
         }
+        let work_index = steps.len();
+        steps.extend(Self::work_steps(&name, &project, request.pod.as_ref()));
         let mut result = RepoResult { path: path.clone(), ..Default::default() };
         let skip = |steps: &mut Vec<Step>, from: usize, reason: &str| {
             for step in steps.iter_mut().skip(from) {
@@ -557,41 +594,240 @@ impl Engine {
             }
         }
 
-        // 3. Into the project.
-        steps[2].status = StepStatus::Running;
+        // 3. GitHub.
+        if let Some(target) = &request.github {
+            result.html_url =
+                Self::publish(&path, &name, &request.description, &branch, target, &mut steps, github_index, github_index + 1, make_remote);
+        }
+
+        // 4 and 5. Into the project, then the pod.
+        let (pod_slug, worktrees) =
+            self.start_working(&project, &name, request.include_by_default, request.pod.as_ref(), &mut steps, work_index);
+        result.pod_slug = pod_slug;
+        result.worktrees = worktrees;
+        result.steps = steps;
+        result
+    }
+
+    /// The steps every new repository ends in, however it came to be there.
+    fn work_steps(repo: &str, project: &Project, pod: Option<&(String, String)>) -> Vec<Step> {
+        let mut steps = vec![Step::new(format!("Add {repo} to {}", project.name))];
+        if let Some((pod_name, pod_branch)) = pod {
+            steps.push(Step::new(format!("Create the pod {pod_name} on {pod_branch}")));
+        }
+        steps
+    }
+
+    /// Into the project, then the pod to work in: `steps[first]` and the one after.
+    fn start_working(
+        &mut self,
+        project: &Project,
+        name: &str,
+        include_by_default: bool,
+        pod: Option<&(String, String)>,
+        steps: &mut [Step],
+        first: usize,
+    ) -> (Option<String>, Vec<String>) {
+        steps[first].status = StepStatus::Running;
         if let Some(target) = self.state.projects.iter_mut().find(|p| p.id == project.id) {
-            if target.repo(&name).is_none() {
-                target.repos.push(RepoConfig { include_by_default: request.include_by_default, ..RepoConfig::new(&name) });
+            if target.repo(name).is_none() {
+                target.repos.push(RepoConfig { include_by_default, ..RepoConfig::new(name) });
                 target.repos.sort_by(|a, b| compare_names(&a.name, &b.name));
             }
         }
         self.save_quietly();
         self.refresh();
-        steps[2].log.push(format!("{name} is one of {}'s repositories", project.name));
-        steps[2].status = StepStatus::Done;
+        steps[first].log.push(format!("{name} is one of {}'s repositories", project.name));
+        if include_by_default {
+            steps[first].log.push("Pre-selected for new pods".into());
+        }
+        steps[first].status = StepStatus::Done;
 
-        // 4. The pod to work in.
-        if let Some((pod_name, pod_branch)) = &request.pod {
-            let slug = naming::slug(pod_name);
-            let pod_request = PodRequest {
-                slug: slug.clone(),
-                name: pod_name.clone(),
-                branch: pod_branch.clone(),
-                issues: Vec::new(),
-                repos: vec![RepoConfig::new(&name)],
-                base_branch: String::new(),
-            };
-            let made = self.create_pod(project.id, &pod_request);
-            if let Some(step) = made.first() {
-                steps[3].log = step.log.clone();
-                steps[3].status = step.status.clone();
+        let Some((pod_name, pod_branch)) = pod else { return (None, Vec::new()) };
+        let slug = naming::slug(pod_name);
+        let pod_request = PodRequest {
+            slug: slug.clone(),
+            name: pod_name.clone(),
+            branch: pod_branch.clone(),
+            issues: Vec::new(),
+            repos: vec![RepoConfig::new(name)],
+            base_branch: String::new(),
+        };
+        let made = self.create_pod(project.id, &pod_request);
+        if let Some(step) = made.first() {
+            steps[first + 1].log = step.log.clone();
+            steps[first + 1].status = step.status.clone();
+        }
+        match self.pod(&slug) {
+            Some(pod) => (Some(slug), pod.member_paths()),
+            None => (None, Vec::new()),
+        }
+    }
+
+    /// Makes the repository on GitHub, points `origin` at it, pushes `branch` and points
+    /// `origin/HEAD` at it: the GitHub half of a new repository, and all of Publish to GitHub.
+    /// Answers the repository's page when GitHub made it. A failure keeps what was done and
+    /// says what is left; the local repository is never touched beyond the remote and the push.
+    #[allow(clippy::too_many_arguments)]
+    fn publish(
+        path: &str,
+        name: &str,
+        description: &str,
+        branch: &str,
+        target: &GitHubTarget,
+        steps: &mut [Step],
+        create: usize,
+        push: usize,
+        make_remote: MakeRemote,
+    ) -> Option<String> {
+        steps[create].status = StepStatus::Running;
+        let owner = Owner { login: target.owner.clone(), is_organization: target.is_organization };
+        let created = match make_remote(name, &owner, description, target.is_private) {
+            Ok(created) => created,
+            Err(error) => {
+                steps[create].fail(format!(
+                    "{error}\n{name} is a repository here, at {path}, with its commits; it is not on GitHub. Repositories → Publish to GitHub… tries again."
+                ));
+                steps[push].status = StepStatus::Failed("Not reached: the repository is not on GitHub.".into());
+                return None;
             }
-            if let Some(pod) = self.pod(&slug) {
-                result.worktrees = pod.member_paths();
-                result.pod_slug = Some(slug);
+        };
+        let visibility = if target.is_private { "Private" } else { "Public" };
+        steps[create].log.push(format!("{visibility} repository {} → {}", created.full_name, created.html_url));
+        steps[create].status = StepStatus::Done;
+
+        steps[push].status = StepStatus::Running;
+        let url = if target.use_ssh { &created.ssh_url } else { &created.clone_url };
+        if let Err(error) = git::add_remote(path, url) {
+            steps[push].fail(error.to_string());
+            return Some(created.html_url);
+        }
+        steps[push].log.push(format!("origin → {url}"));
+        if let Err(error) = git::push(path, branch) {
+            steps[push].fail(format!(
+                "{error}\nThe repository is on GitHub and origin points at it, but {branch} is not there yet. Once git can reach GitHub from a terminal, `git push -u origin {branch}` and `git remote set-head origin {branch}` in {path} finish the job."
+            ));
+            return Some(created.html_url);
+        }
+        steps[push].log.push(format!("Pushed {branch}"));
+        match git::set_remote_head(path, branch) {
+            Ok(()) => {
+                steps[push].log.push(format!("origin/HEAD → origin/{branch}"));
+                steps[push].status = StepStatus::Done;
+            }
+            Err(error) => steps[push].fail(format!("{error}\n`git remote set-head origin {branch}` in {path} sets it by hand.")),
+        }
+        Some(created.html_url)
+    }
+
+    /// Publishes a repository that has no `origin`: made on GitHub, pushed, `origin/HEAD` set.
+    pub fn publish_repo(
+        &mut self,
+        project_id: Uuid,
+        repo: &str,
+        target: &GitHubTarget,
+        description: &str,
+        make_remote: MakeRemote,
+    ) -> RepoResult {
+        let Some(project) = self.state.projects.iter().find(|p| p.id == project_id).cloned() else {
+            return RepoResult::default();
+        };
+        let path = project.repo_path(repo);
+        let visibility = if target.is_private { "private" } else { "public" };
+        let mut steps = vec![
+            Step::new(format!("Create {}/{repo} on GitHub ({visibility})", target.owner)),
+            Step::new("Push and point origin/HEAD at the branch"),
+        ];
+        let mut result = RepoResult { path: path.clone(), created: true, ..Default::default() };
+        // What publishing needs: no origin yet, a commit, a branch checked out.
+        let refusal = if let Some(origin) = git::remote_url(&path) {
+            Some(format!("{repo} already has origin ({origin}); nothing to publish."))
+        } else if !git::has_commits(&path) {
+            Some(format!(
+                "{repo} has no commits yet; GitHub would get an empty repository and nothing could be pushed. Make a first commit, then publish."
+            ))
+        } else {
+            None
+        };
+        let branch = git::current_branch(&path).filter(|b| b != "HEAD");
+        match (refusal, branch) {
+            (Some(reason), _) => {
+                steps[0].fail(reason);
+                steps[1].status = StepStatus::Failed("Not reached.".into());
+            }
+            (None, None) => {
+                steps[0].fail(format!("{repo}'s main checkout is not on a branch (detached HEAD); check one out, then publish."));
+                steps[1].status = StepStatus::Failed("Not reached.".into());
+            }
+            (None, Some(branch)) => {
+                result.html_url = Self::publish(&path, repo, description, &branch, target, &mut steps, 0, 1, make_remote);
+                self.refresh();
             }
         }
         result.steps = steps;
         result
+    }
+
+    /// Clones a repository from GitHub into the project and ends as a new one does: into the
+    /// project, then a pod. `origin/HEAD` comes with the clone.
+    pub fn clone_repo(&mut self, project_id: Uuid, request: &CloneRequest) -> RepoResult {
+        let Some(project) = self.state.projects.iter().find(|p| p.id == project_id).cloned() else {
+            return RepoResult::default();
+        };
+        let path = project.repo_path(&request.folder);
+        let url = if request.use_ssh { &request.remote.ssh_url } else { &request.remote.clone_url };
+        let mut steps = vec![Step::new(format!("Clone {} into {}", request.remote.full_name, project.name))];
+        steps.extend(Self::work_steps(&request.folder, &project, request.pod.as_ref()));
+        let mut result = RepoResult { path: path.clone(), html_url: Some(request.remote.html_url.clone()), ..Default::default() };
+
+        steps[0].status = StepStatus::Running;
+        let cloned = match Self::repo_name_problem(&project, &request.folder, false) {
+            Some(problem) => Err(problem),
+            None => {
+                steps[0].log.push(format!("git clone {url} → {path}"));
+                git::clone(url, &path).map_err(|e| e.to_string())
+            }
+        };
+        if let Err(mut message) = cloned {
+            // git removes the folder of a clone that fails; say so when something is left.
+            if crate::github::has_files(Path::new(&path)) {
+                message += &format!("\nSomething was left at {path}; remove it before cloning again.");
+            }
+            steps[0].fail(message);
+            for step in steps.iter_mut().skip(1) {
+                step.status = StepStatus::Failed("Not reached: the repository was not cloned.".into());
+            }
+            result.steps = steps;
+            return result;
+        }
+        if let Some(head) = git::current_branch(&path) {
+            steps[0].log.push(format!("On {head}"));
+        }
+        steps[0].status = StepStatus::Done;
+        result.created = true;
+
+        let (pod_slug, worktrees) =
+            self.start_working(&project, &request.folder, request.include_by_default, request.pod.as_ref(), &mut steps, 1);
+        result.pod_slug = pod_slug;
+        result.worktrees = worktrees;
+        result.steps = steps;
+        result
+    }
+
+    /// Where each GitHub repository is already cloned, by its lower-cased "owner/name": the
+    /// project, the folder and its path. Only projects that have been scanned are known.
+    pub fn local_clones(&self) -> HashMap<String, Vec<(String, String, String)>> {
+        let mut out: HashMap<String, Vec<(String, String, String)>> = HashMap::new();
+        for project in &self.state.projects {
+            let Some(scan) = self.scans.get(&project.id) else { continue };
+            let mut remotes: Vec<(&String, &String)> = scan.remotes.iter().collect();
+            remotes.sort();
+            for (repo, url) in remotes {
+                if let Some(slug) = crate::github::repo_slug(url) {
+                    out.entry(slug.to_lowercase()).or_default().push((project.name.clone(), repo.clone(), project.repo_path(repo)));
+                }
+            }
+        }
+        out
     }
 }

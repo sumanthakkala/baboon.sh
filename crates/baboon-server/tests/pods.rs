@@ -232,7 +232,12 @@ fn a_new_repository_ends_in_a_pod() {
     assert!(String::from_utf8_lossy(&log.stdout).contains("Initial commit"));
 
     assert_eq!(f.call("create_repo", json!({ "name": "web" })).unwrap_err(), "Demo already has a repository called web.");
-    assert!(f.call("create_repo", json!({ "name": "x", "owner": "someone" })).unwrap_err().contains("not available in the Rust build yet"));
+    assert_eq!(
+        f.call("create_repo", json!({ "name": "x", "owner": "someone" })).unwrap_err(),
+        "GitHub: Sign in to GitHub: run `gh auth login`, or paste a token with read access to the repositories in Settings → GitHub.",
+        "with no sign-in nothing is made, here or there"
+    );
+    assert!(!f.path("x").exists());
 
     // A folder taken over keeps its own files.
     let taken = f.path("taken");
@@ -589,4 +594,263 @@ fn tickets_come_from_the_connected_trackers_and_name_the_pod() {
     let made = f.call("create_pod", json!({ "ticket": "ZZ-404", "repos": ["api"] })).unwrap();
     assert_eq!(made["pod"]["slug"], "zz-404");
     assert_eq!(made["warnings"], json!(["ticket ZZ-404 not found in Linear or Jira; used the identifier as slug and branch"]));
+}
+
+/// A stand-in for GitHub on this machine whose repositories are bare ones in the fixture's
+/// folder: nothing is asked of, or made on, the real one.
+fn github_stand_in(f: &Fixture) -> (baboon_core::http::standin::StandIn, PathBuf) {
+    use baboon_core::http::standin::StandIn;
+    let remotes = f.root.parent().unwrap().join("remotes");
+    std::fs::create_dir_all(&remotes).unwrap();
+    // "acme/lib" has history to clone; "someone/fresh" is where a new repository is pushed.
+    git(&f.root, &["clone", "-q", "--bare", "api", remotes.join("lib.git").to_str().unwrap()]);
+    let at = remotes.clone();
+    let describe = move |full_name: &str, extra: &str| {
+        let name = full_name.split('/').nth(1).unwrap();
+        let owner = full_name.split('/').next().unwrap();
+        format!(
+            r#"{{"full_name":"{full_name}","name":"{name}","owner":{{"login":"{owner}"}},"html_url":"https://github.com/{full_name}","clone_url":"{}","ssh_url":"{}","pushed_at":"2026-09-28T02:41:52Z"{extra}}}"#,
+            at.join(format!("{name}.git")).display(),
+            at.join(format!("{name}-over-ssh.git")).display()
+        )
+    };
+    let made_at = remotes.clone();
+    let server = StandIn::serve(move |asked| {
+        let body: Value = serde_json::from_str(&asked.body).unwrap_or(Value::Null);
+        if asked.header("authorization") != Some("Bearer ghp_test") {
+            return (401, "application/json", r#"{"message":"Bad credentials"}"#.into());
+        }
+        match (asked.method.as_str(), asked.path()) {
+            ("GET", "/user") => (200, "application/json", r#"{"login":"someone"}"#.into()),
+            ("GET", "/user/orgs") => (200, "application/json", r#"[{"login":"acme"}]"#.into()),
+            ("GET", "/user/repos") => (
+                200,
+                "application/json",
+                format!(
+                    "[{},{},{},{}]",
+                    describe("acme/lib", r#","description":"Shared library","language":"Swift""#),
+                    describe("acme/api", r#","private":true"#),
+                    describe("someone/old", r#","archived":true"#),
+                    describe("someone/copy", r#","fork":true"#)
+                ),
+            ),
+            ("GET", "/repos/acme/lib") => (200, "application/json", describe("acme/lib", "")),
+            ("GET", "/repos/acme/nowhere") => (200, "application/json", describe("acme/nowhere", "")),
+            ("POST", "/user/repos") if body["name"] == "fresh" => {
+                let bare = made_at.join("fresh.git");
+                let made = Command::new("git").args(["init", "-q", "--bare"]).arg(&bare).status().map(|s| s.success()).unwrap_or(false);
+                assert!(made, "the stand-in makes a bare repository");
+                (201, "application/json", describe("someone/fresh", ""))
+            }
+            ("POST", "/orgs/acme/repos") => (403, "application/json", r#"{"message":"Must have admin rights"}"#.into()),
+            _ => (404, "application/json", r#"{"message":"Not Found"}"#.into()),
+        }
+    });
+    (server, remotes)
+}
+
+fn signed_in(label: &str) -> (Fixture, baboon_core::http::standin::StandIn, PathBuf) {
+    use baboon_core::secrets::MemorySecrets;
+    let mut f = Fixture::new(label);
+    let (server, remotes) = github_stand_in(&f);
+    f.api = std::mem::replace(&mut f.api, Api::new(Engine::open(&f.home).unwrap()))
+        .with_secrets(Box::new(MemorySecrets::with(&[("github-token", "ghp_test")])));
+    f.api.github_api = server.url.clone();
+    (f, server, remotes)
+}
+
+fn git_out(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").args(args).current_dir(dir).output().expect("git runs");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[test]
+fn repositories_on_github_are_listed_with_where_they_are_cloned() {
+    let (mut f, _server, remotes) = signed_in("ghlist");
+    // The fixture's `api` is a clone of acme/api as far as its origin says.
+    git(&f.path("api"), &["remote", "add", "origin", "git@github.com:Acme/API.git"]);
+    f.call("refresh", json!({})).unwrap();
+
+    let listed = f.call("list_github_repos", json!({})).unwrap();
+    let names: Vec<&str> = listed.as_array().unwrap().iter().map(|r| r["repo"].as_str().unwrap()).collect();
+    assert_eq!(names, ["acme/lib", "acme/api"], "forks and archived ones are left out unless asked for");
+    assert_eq!(
+        listed[0],
+        json!({
+            "repo": "acme/lib", "description": "Shared library", "private": false, "fork": false, "archived": false, "language": "Swift",
+            "default_branch": "main", "pushed_at": "2026-09-28T02:41:52Z", "url": "https://github.com/acme/lib", "cloned": []
+        })
+    );
+    assert_eq!(
+        listed[1]["cloned"],
+        json!([{ "project": "Demo", "folder": "api", "path": f.path("api") }]),
+        "whatever the case of the remote"
+    );
+    assert_eq!((&listed[1]["language"], &listed[1]["private"]), (&Value::Null, &json!(true)));
+
+    let all = f.call("list_github_repos", json!({ "include_forks": true, "include_archived": true })).unwrap();
+    assert_eq!(all.as_array().unwrap().len(), 4);
+    let mine = f.call("list_github_repos", json!({ "owner": "SOMEONE", "include_forks": true, "include_archived": true })).unwrap();
+    assert_eq!(mine.as_array().unwrap().len(), 2);
+    let found = f.call("list_github_repos", json!({ "query": "shared swift" })).unwrap();
+    assert_eq!(found.as_array().unwrap().len(), 1, "every word, in the name, the description or the language");
+    assert_eq!(f.call("list_github_repos", json!({ "limit": 1 })).unwrap().as_array().unwrap().len(), 1);
+    assert_eq!(f.call("list_github_repos", json!({ "limit": 0 })).unwrap().as_array().unwrap().len(), 1, "at least one");
+    assert!(remotes.join("lib.git").is_dir());
+
+    // A token GitHub refuses says so, and how to sign in.
+    use baboon_core::secrets::MemorySecrets;
+    f.api = std::mem::replace(&mut f.api, Api::new(Engine::open(&f.home).unwrap()))
+        .with_secrets(Box::new(MemorySecrets::with(&[("github-token", "old")])));
+    f.api.github_api = _server.url.clone();
+    assert_eq!(
+        f.call("list_github_repos", json!({})).unwrap_err(),
+        "GitHub: GitHub rejected the token. Sign in to GitHub: run `gh auth login`, or paste a token with read access to the repositories in Settings → GitHub."
+    );
+}
+
+#[test]
+fn a_clone_from_github_ends_in_a_pod() {
+    let (mut f, _server, _remotes) = signed_in("ghclone");
+    assert_eq!(f.call("clone_repo", json!({ "repo": "just-a-name" })).unwrap_err(), "repo must be owner/name or a GitHub URL");
+    assert_eq!(
+        f.call("clone_repo", json!({ "repo": "acme/gone" })).unwrap_err(),
+        "GitHub has no repository acme/gone that this sign-in can see."
+    );
+    assert_eq!(
+        f.call("clone_repo", json!({ "repo": "acme/lib", "folder": "web" })).unwrap_err(),
+        "Demo already has a repository called web."
+    );
+
+    let made = f.call("clone_repo", json!({ "repo": "https://github.com/acme/lib/tree/main", "include_by_default": true })).unwrap();
+    assert_eq!((made["repo"].as_str(), made["created"].as_bool(), made["failed"].as_bool()), (Some("lib"), Some(true), Some(false)));
+    assert_eq!(made["github_url"], "https://github.com/acme/lib");
+    let steps: Vec<&str> = made["steps"].as_array().unwrap().iter().map(|s| s["step"].as_str().unwrap()).collect();
+    assert_eq!(steps, ["Clone acme/lib into Demo", "Add lib to Demo", "Create the pod First steps on first-steps"]);
+    assert_eq!(made["steps"][0]["log"][1], "On main");
+    assert_eq!(made["steps"][1]["log"], json!(["lib is one of Demo's repositories", "Pre-selected for new pods"]));
+    assert_eq!(made["pod"]["slug"], "first-steps");
+    assert_eq!(made["worktrees"], json!([f.path("lib.worktrees/lib.first-steps")]));
+    assert!(f.path("lib/README.md").is_file() && f.path("lib.worktrees/lib.first-steps/README.md").is_file());
+    assert_eq!(
+        git_out(&f.path("lib"), &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]),
+        "origin/main",
+        "origin/HEAD comes with the clone"
+    );
+    let saved = f.saved();
+    let lib = saved["projects"][0]["repos"].as_array().unwrap().iter().find(|r| r["name"] == "lib").unwrap().clone();
+    assert_eq!(lib["includeByDefault"], true);
+
+    // Another folder name, no pod.
+    let second = f.call("clone_repo", json!({ "repo": "acme/lib", "folder": "Lib Two", "no_pod": true })).unwrap();
+    assert_eq!((second["repo"].as_str(), second["pod"].is_null(), second["failed"].as_bool()), (Some("Lib-Two"), true, Some(false)));
+    assert!(f.path("Lib-Two/.git").exists());
+
+    // A clone git cannot make fails its step, reaches no other, and leaves nothing behind.
+    let failed = f.call("clone_repo", json!({ "repo": "acme/nowhere" })).unwrap();
+    assert_eq!((failed["created"].as_bool(), failed["failed"].as_bool(), failed["pod"].is_null()), (Some(false), Some(true), true));
+    assert_eq!(failed["steps"][0]["status"], "failed");
+    assert_eq!(failed["steps"][1]["error"], "Not reached: the repository was not cloned.");
+    assert!(!f.path("nowhere").exists());
+    assert!(f.saved()["projects"][0]["repos"].as_array().unwrap().iter().all(|r| r["name"] != "nowhere"));
+}
+
+#[test]
+fn a_new_repository_can_be_published_and_a_refusal_keeps_the_local_one() {
+    let (mut f, server, remotes) = signed_in("ghpublish");
+    assert_eq!(
+        f.call("create_repo", json!({ "name": "fresh", "owner": "nobody" })).unwrap_err(),
+        "nobody is not an owner this GitHub token can create under; owners: someone, acme"
+    );
+    assert_eq!(
+        f.call("create_repo", json!({ "name": "fresh", "owner": "someone", "visibility": "secret" })).unwrap_err(),
+        "visibility is private or public"
+    );
+    assert!(!f.path("fresh").exists());
+
+    let made = f.call("create_repo", json!({ "name": "fresh", "owner": "Someone", "branch": "trunk", "description": "New here" })).unwrap();
+    assert_eq!(made["failed"], false, "{made}");
+    assert_eq!(made["github_url"], "https://github.com/someone/fresh");
+    let steps: Vec<&str> = made["steps"].as_array().unwrap().iter().map(|s| s["step"].as_str().unwrap()).collect();
+    assert_eq!(
+        steps,
+        [
+            "Create fresh and initialise git on trunk",
+            "Write README.md and make the first commit",
+            "Create someone/fresh on GitHub (private)",
+            "Push trunk and point origin/HEAD at it",
+            "Add fresh to Demo",
+            "Create the pod First steps on first-steps"
+        ]
+    );
+    assert_eq!(made["steps"][2]["log"], json!(["Private repository someone/fresh → https://github.com/someone/fresh"]));
+    let bare = remotes.join("fresh.git");
+    assert_eq!(made["steps"][3]["log"], json!([format!("origin → {}", bare.display()), "Pushed trunk", "origin/HEAD → origin/trunk"]));
+    assert_eq!(git_out(&bare, &["log", "--format=%s", "trunk"]), "Initial commit", "the history is on the remote");
+    assert_eq!(git_out(&f.path("fresh"), &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]), "origin/trunk");
+    assert_eq!(made["pod"]["slug"], "first-steps");
+    assert_eq!(git_out(&f.path("fresh.worktrees/fresh.first-steps"), &["rev-parse", "--abbrev-ref", "HEAD"]), "first-steps");
+    let sent = server.asked().into_iter().find(|a| a.method == "POST").unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&sent.body).unwrap(),
+        json!({ "name": "fresh", "private": true, "auto_init": false, "description": "New here" })
+    );
+
+    // GitHub refusing still leaves the repository and its pod.
+    let kept =
+        f.call("create_repo", json!({ "name": "inhouse", "owner": "acme", "visibility": "public", "pod": { "name": "Start" } })).unwrap();
+    assert_eq!((kept["created"].as_bool(), kept["failed"].as_bool(), kept["github_url"].is_null()), (Some(true), Some(true), true));
+    assert_eq!(kept["steps"][2]["step"], "Create acme/inhouse on GitHub (public)");
+    let said = kept["steps"][2]["error"].as_str().unwrap();
+    assert!(said.starts_with("GitHub refused to create acme/inhouse: Must have admin rights."), "{said}");
+    assert!(said.ends_with("it is not on GitHub. Repositories → Publish to GitHub… tries again."), "{said}");
+    assert_eq!(kept["steps"][3]["error"], "Not reached: the repository is not on GitHub.");
+    assert_eq!((kept["steps"][4]["status"].as_str(), kept["pod"]["slug"].as_str()), (Some("done"), Some("start")));
+    assert!(f.path("inhouse.worktrees/inhouse.start").is_dir());
+    assert_eq!(git_out(&f.path("inhouse"), &["remote"]), "", "no origin was added");
+}
+
+#[test]
+fn publishing_needs_no_origin_a_commit_and_a_branch() {
+    use baboon_core::engine::GitHubTarget;
+    use baboon_core::github::CreatedRepository;
+    let mut f = Fixture::new("publish");
+    let project = f.api.engine.selected_project().unwrap().id;
+    let target = GitHubTarget { owner: "someone".into(), is_organization: false, is_private: false, use_ssh: true };
+    let bare = f.root.parent().unwrap().join("published.git");
+    git(&f.root, &["init", "-q", "--bare", bare.to_str().unwrap()]);
+    let made_at = bare.clone();
+    let make = move |name: &str, owner: &baboon_core::github::Owner, _: &str, _: bool| {
+        Ok(CreatedRepository {
+            full_name: format!("{}/{name}", owner.login),
+            html_url: format!("https://github.com/{}/{name}", owner.login),
+            clone_url: "/nowhere/at/all.git".into(),
+            ssh_url: made_at.to_string_lossy().into_owned(),
+        })
+    };
+    let never =
+        |_: &str, _: &baboon_core::github::Owner, _: &str, _: bool| -> Result<CreatedRepository, String> { panic!("GitHub is not asked") };
+
+    // Detached: refused before GitHub hears of it.
+    let head = git_out(&f.path("web"), &["rev-parse", "HEAD"]);
+    git(&f.path("web"), &["checkout", "-q", "--detach", &head]);
+    let refused = f.api.engine.publish_repo(project, "web", &target, "", &never);
+    assert!(refused.steps[0].is_failed() && refused.html_url.is_none());
+    assert_eq!(refused.steps[0].log, ["web's main checkout is not on a branch (detached HEAD); check one out, then publish."]);
+    git(&f.path("web"), &["checkout", "-q", "main"]);
+
+    let published = f.api.engine.publish_repo(project, "web", &target, "", &make);
+    assert!(published.steps.iter().all(|s| !s.is_failed()), "{:?}", published.steps);
+    assert_eq!(published.steps[0].title, "Create someone/web on GitHub (public)");
+    assert_eq!(published.html_url.as_deref(), Some("https://github.com/someone/web"));
+    assert_eq!(
+        published.steps[1].log,
+        [format!("origin → {}", bare.display()), "Pushed main".to_string(), "origin/HEAD → origin/main".to_string()]
+    );
+    assert_eq!(git_out(&bare, &["log", "--format=%s", "main"]), "first");
+
+    // Published once is published: a second time is refused, and nothing is asked of GitHub.
+    let again = f.api.engine.publish_repo(project, "web", &target, "", &never);
+    assert_eq!(again.steps[0].log, [format!("web already has origin ({}); nothing to publish.", bare.display())]);
+    assert_eq!(again.steps[1].title, "Push and point origin/HEAD at the branch");
 }

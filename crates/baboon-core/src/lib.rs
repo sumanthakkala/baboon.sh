@@ -8,6 +8,7 @@ pub mod documents;
 pub mod engine;
 pub mod files;
 pub mod git;
+pub mod github;
 pub mod history;
 pub mod http;
 pub mod jsonbytes;
