@@ -279,6 +279,26 @@ pub fn messages(database: &Path, session_id: &str) -> Option<Vec<Message>> {
     Connection::open(database)?.messages(session_id)
 }
 
+/// Every assistant message written since `since`, across the database, as (session, model,
+/// when): the turns Silicon Burn counts, with the sessions to hang them on. Sub-agents' messages
+/// are included — they are calls on the same bill.
+#[allow(clippy::type_complexity)]
+pub fn assistant_messages(database: &Path, since: f64) -> Option<(Vec<Session>, Vec<(String, Option<String>, f64)>)> {
+    let connection = Connection::open(database)?;
+    let sessions = connection.sessions()?;
+    let mut messages = Vec::new();
+    connection.each(
+        "SELECT session_id, model, provider, created_at FROM messages WHERE role = 'assistant' AND created_at >= ? ORDER BY created_at, rowid",
+        &[&(since as i64).to_string()],
+        |row| {
+            if let (Some(id), Some(at)) = (row.text(0), row.date(3)) {
+                messages.push((id, row.text(1), at));
+            }
+        },
+    );
+    Some((sessions, messages))
+}
+
 /// The shell commands a session's replies ran that contain `needle` — the `command` of each
 /// `bash` tool call — for finding the worktrees an agent made (`spinoffs`). The byte match is
 /// SQLite's, on the row, so only replies that mention it are decoded at all.

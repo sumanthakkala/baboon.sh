@@ -90,6 +90,55 @@ impl Provider {
         !matches!(self, Provider::Droid)
     }
 
+    /// The company behind the CLI, for the provider header.
+    pub fn vendor(self) -> &'static str {
+        match self {
+            Provider::Codex => "OpenAI",
+            Provider::ClaudeCode => "Anthropic",
+            Provider::Droid => "Factory",
+            Provider::Crush => "Charm",
+        }
+    }
+
+    /// The provider's symbol, by its SF Symbols name.
+    pub fn icon(self) -> &'static str {
+        match self {
+            Provider::Codex => "chevron.left.forwardslash.chevron.right",
+            Provider::ClaudeCode => "sparkle",
+            Provider::Droid => "cpu",
+            Provider::Crush => "bolt.heart.fill",
+        }
+    }
+
+    /// The provider's colour, as RGB hex.
+    pub fn accent(self) -> &'static str {
+        match self {
+            Provider::Codex => "10A37F",
+            Provider::ClaudeCode => "D97757",
+            Provider::Droid => "7C6CF2",
+            Provider::Crush => "E54BD8",
+        }
+    }
+
+    /// Where the CLI writes the logs this app reads, shown in the provider header and Settings.
+    pub fn log_location(self) -> &'static str {
+        match self {
+            Provider::Codex => "~/.codex/sessions",
+            Provider::ClaudeCode => "~/.claude/projects",
+            Provider::Droid => "~/.factory/sessions",
+            Provider::Crush => "~/.local/share/crush",
+        }
+    }
+
+    /// Shown wherever the absence of a number needs explaining rather than a blank.
+    pub fn missing_tokens_note(self) -> Option<&'static str> {
+        match self {
+            Provider::Droid => Some("Factory's session logs record turns and models but no token counts, so Droid shows activity rather than spend. Per-token billing lives in your Factory account."),
+            Provider::Crush => Some("Crush's database records what each session cost, at the rates of its model catalog, but not the tokens of any call (those go only to its telemetry), so Crush shows turns and dollars rather than tokens. A session's cost is counted on the day it was last active, and a flat-rate plan's sessions cost nothing here."),
+            Provider::Codex | Provider::ClaudeCode => None,
+        }
+    }
+
     /// The provider a stored name is.
     pub fn from_raw(raw: &str) -> Option<Provider> {
         Provider::ALL.into_iter().find(|p| p.raw() == raw)
