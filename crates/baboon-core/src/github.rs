@@ -343,7 +343,7 @@ impl GitHub {
         request
     }
 
-    fn get_json(&self, path: &str) -> Result<Value, GitHubError> {
+    pub(crate) fn get_json(&self, path: &str) -> Result<Value, GitHubError> {
         let request = self.request(Request::get(format!("{}{path}", self.api_base)), "application/vnd.github+json");
         let response = http::send(&request).map_err(GitHubError::plain)?;
         if response.status != 200 {

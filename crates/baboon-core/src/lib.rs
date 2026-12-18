@@ -6,6 +6,7 @@ pub mod board;
 pub mod branches;
 pub mod changes;
 pub mod crush;
+pub mod deployments;
 pub mod documents;
 pub mod engine;
 pub mod files;

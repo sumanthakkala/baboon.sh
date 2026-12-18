@@ -113,6 +113,19 @@ pub fn seconds_of(time: SystemTime) -> f64 {
     }
 }
 
+/// The time of day on this Mac's clock, the short way: "3:04 PM".
+pub fn local_short_time(seconds: f64) -> String {
+    let at = seconds as libc::time_t;
+    // SAFETY: `tm` is plain data that `localtime_r` fills in; both pointers are valid for the call.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe { libc::localtime_r(&at, &mut tm) };
+    let hour = match tm.tm_hour % 12 {
+        0 => 12,
+        hour => hour,
+    };
+    format!("{hour}:{:02} {}", tm.tm_min, if tm.tm_hour < 12 { "AM" } else { "PM" })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

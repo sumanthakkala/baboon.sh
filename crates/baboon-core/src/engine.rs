@@ -171,6 +171,8 @@ pub struct Engine {
     pub room: Option<crate::headroom::Headroom>,
     /// What the review workflow holds between reads of GitHub.
     pub reviews: crate::board::ReviewState,
+    /// What Git Ops holds between reads of GitHub.
+    pub deploys: crate::deployments::Board,
 }
 
 /// What deleting a pod did: its folders, the ones that were really removed, and what failed.
@@ -195,6 +197,7 @@ impl Engine {
             locks: HashMap::new(),
             room: None,
             reviews: Default::default(),
+            deploys: Default::default(),
         })
     }
 
