@@ -14,6 +14,7 @@ use baboon_core::spend::{PodSpend, SessionSpend, SpendShare};
 use baboon_core::spinoffs::{Log, SpinoffScanner};
 use baboon_core::terminals;
 use baboon_core::tickets::{self, Jira, JiraConfig, Linear};
+use baboon_core::update;
 use baboon_core::windows::{Controller, Desktop, WindowInfo};
 use baboon_core::{naming, Engine};
 use serde_json::{json, Map, Value};
@@ -51,6 +52,10 @@ pub struct Api {
     /// Cursor and its windows; `None` where the desktop is left alone.
     cursor: Option<Controller<Ax>>,
     windows_read: Option<Instant>,
+    /// What the last check for a newer release found.
+    updates: update::Updates,
+    /// Where this app's releases are; a test names another repository.
+    pub updater: update::Updater,
 }
 
 type Args = Map<String, Value>;
@@ -85,6 +90,8 @@ impl Api {
             github_stored: None,
             cursor: None,
             windows_read: None,
+            updates: update::Updates::default(),
+            updater: update::Updater::default(),
         }
     }
 
@@ -119,6 +126,19 @@ impl Api {
         let windows: Vec<WindowInfo> = cursor.windows().into_iter().map(|w| w.info).collect();
         self.engine.note_windows(trusted, &windows);
         self.windows_read = Some(Instant::now());
+    }
+
+    fn update_json(&self) -> Value {
+        let date = |at: Option<f64>| at.map(|at| baboon_core::time::from_unix(at as i64));
+        json!({
+            "current": baboon_ipc::VERSION,
+            "status": self.updates.status.clone().unwrap_or_default(),
+            "checkedAt": date(self.updates.last_check),
+            "available": self.updates.available.as_ref().map(|r| json!({
+                "tag": r.tag, "version": r.version, "name": r.name, "notes": r.notes,
+                "publishedAt": date(r.published_at), "url": r.html_url,
+            })),
+        })
     }
 
     fn windows_json(&self, slug: &str) -> Value {
@@ -464,9 +484,31 @@ impl Api {
                 self.refresh_windows(true);
                 Ok(json!({ "opened": paths, "app": app.name }))
             }
-            "workbench.open" | "workbench.close" | "workbench.resume" | "update.check" | "update.install" => {
-                Err(format!("{method} is not available in the Rust build yet"))
+            "update.check" => {
+                let stored = self.github_stored();
+                let hint = self.github_access.auth_hint(stored.as_deref());
+                let github = self.github();
+                let updater = self.updater.clone();
+                self.updates.check(baboon_ipc::VERSION, baboon_core::time::now_seconds(), || updater.latest_release(&github?, &hint));
+                Ok(self.update_json())
             }
+            "update.install" => {
+                if let Some(refusal) = self.updates.refusal() {
+                    return Err(refusal);
+                }
+                let target = std::env::current_exe().ok().and_then(|exe| update::bundle_of(&exe));
+                let target = target.ok_or("This copy is not an app bundle, so there is nothing to install an update over.")?;
+                let (github, updater, phase) = (self.github()?, self.updater.clone(), self.updates.phase.clone());
+                let Some(release) = self.updates.available.clone() else { return Err("No update available.".into()) };
+                // On a thread of its own: the app restarts at the end, and the reply must go out first.
+                std::thread::spawn(move || {
+                    if update::Updates::install(&phase, &release, &updater, &github, &target).is_ok() && update::relaunch(&target).is_ok() {
+                        std::process::exit(0);
+                    }
+                });
+                Ok(json!({ "started": true }))
+            }
+            "workbench.open" | "workbench.close" | "workbench.resume" => Err(format!("{method} is not available in the Rust build yet")),
             // Tools can be called directly by name too.
             other if Self::is_tool(other) => self.call_tool(other, params),
             other => Err(format!("unknown method: {other}")),

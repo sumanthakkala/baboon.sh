@@ -708,6 +708,20 @@ fn git_out(dir: &Path, args: &[&str]) -> String {
 }
 
 #[test]
+fn a_check_for_updates_says_what_github_said() {
+    let (mut f, _server, _remotes) = signed_in("update");
+    let ask = |f: &mut Fixture, method: &str| f.api.handle(method, &Map::new());
+    assert_eq!(ask(&mut f, "update.install").unwrap_err(), "No update available (not checked yet).");
+    // The stand-in has no releases for this repository: said, and nothing is on offer.
+    f.api.updater.repo = "acme/lib".into();
+    let checked = ask(&mut f, "update.check").unwrap();
+    assert_eq!(checked["current"], baboon_ipc::VERSION);
+    assert_eq!(checked["status"], "No access to the releases of acme/lib (HTTP 404). The token needs read access to the repository.");
+    assert_eq!((&checked["available"], &checked["checkedAt"]), (&Value::Null, &Value::Null));
+    assert!(ask(&mut f, "update.install").unwrap_err().starts_with("No update available (No access to the releases"));
+}
+
+#[test]
 fn repositories_on_github_are_listed_with_where_they_are_cloned() {
     let (mut f, _server, remotes) = signed_in("ghlist");
     // The fixture's `api` is a clone of acme/api as far as its origin says.

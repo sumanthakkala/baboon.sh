@@ -12,6 +12,7 @@ use crate::shell;
 use crate::time;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,6 +109,106 @@ fn components(version: &str) -> Vec<u64> {
         .filter(|part| !part.is_empty())
         .map(|part| part.chars().take_while(|c| c.is_numeric()).collect::<String>().parse().unwrap_or(0))
         .collect()
+}
+
+/// What is known about updates between checks: what the Updates pane and `baboon update` show.
+#[derive(Debug, Clone)]
+pub struct Updates {
+    /// Shared with the thread an install runs on.
+    pub phase: Arc<Mutex<Phase>>,
+    pub available: Option<AppRelease>,
+    /// The last check in a sentence, or why it failed.
+    pub status: Option<String>,
+    pub last_check: Option<f64>,
+    /// The banner about `available` was closed; a different release brings it back.
+    pub banner_dismissed: bool,
+}
+
+impl Default for Updates {
+    fn default() -> Updates {
+        Updates { phase: Arc::new(Mutex::new(Phase::Idle)), available: None, status: None, last_check: None, banner_dismissed: false }
+    }
+}
+
+impl Updates {
+    pub fn phase(&self) -> Phase {
+        self.phase.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    fn set_phase(phase: &Mutex<Phase>, to: Phase) {
+        *phase.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = to;
+    }
+
+    /// Asks for the latest release and takes the answer. Nothing happens while an update is
+    /// being checked for or installed.
+    pub fn check(&mut self, current: &str, now: f64, latest: impl FnOnce() -> Result<AppRelease, String>) {
+        if self.phase().is_busy() {
+            return;
+        }
+        Updates::set_phase(&self.phase, Phase::Checking);
+        match latest() {
+            Ok(release) => {
+                self.last_check = Some(now);
+                if is_newer(&release.version, current) {
+                    if self.available.as_ref().map(|r| &r.tag) != Some(&release.tag) {
+                        self.banner_dismissed = false;
+                    }
+                    self.status = Some(format!("{} is available.", release.name));
+                    self.available = Some(release);
+                } else {
+                    self.available = None;
+                    self.status = Some(if release.version == current {
+                        format!("Up to date ({current}).")
+                    } else {
+                        format!("Up to date: {current} is newer than the latest release, {}.", release.version)
+                    });
+                }
+            }
+            Err(error) => self.status = Some(error),
+        }
+        Updates::set_phase(&self.phase, Phase::Idle);
+    }
+
+    /// Why an install cannot start now, in the words the socket answers with.
+    pub fn refusal(&self) -> Option<String> {
+        if self.available.is_none() {
+            return Some(format!("No update available ({}).", self.status.as_deref().unwrap_or("not checked yet")));
+        }
+        self.phase().is_busy().then(|| "An update is already in progress.".to_string())
+    }
+
+    /// Downloads, verifies and installs `available` over `target`, the phase moving as it goes;
+    /// `Restarting` is where the caller relaunches. Runs on whatever thread calls it — an
+    /// install takes as long as the download does.
+    pub fn install(phase: &Mutex<Phase>, release: &AppRelease, updater: &Updater, github: &GitHub, target: &Path) -> Result<(), String> {
+        let outcome = (|| {
+            let zip = release.zip.as_ref().ok_or_else(|| format!("{} has no .zip asset to install.", release.name))?;
+            Updates::set_phase(phase, Phase::Downloading(0.0));
+            let file = updater.download(github, zip, |fraction| Updates::set_phase(phase, Phase::Downloading(fraction)))?;
+            if let Some(sums) = &release.checksums {
+                Updates::set_phase(phase, Phase::Verifying);
+                let sums_file = updater.download(github, sums, |_| {})?;
+                verify(&file, &std::fs::read_to_string(&sums_file).map_err(|e| e.to_string())?)?;
+            }
+            Updates::set_phase(phase, Phase::Installing);
+            updater.install(&file, &release.version, target, |old| {
+                let _ = trash(old);
+            })
+        })();
+        Updates::set_phase(
+            phase,
+            match &outcome {
+                Ok(()) => Phase::Restarting,
+                Err(error) => Phase::Failed(error.clone()),
+            },
+        );
+        outcome
+    }
+}
+
+/// The app bundle an executable is inside, if it is inside one.
+pub fn bundle_of(executable: &Path) -> Option<PathBuf> {
+    executable.ancestors().find(|folder| folder.extension().is_some_and(|ext| ext == "app")).map(Path::to_path_buf)
 }
 
 /// Which app this is, and where its releases are.
@@ -336,6 +437,57 @@ mod tests {
     use super::*;
     use crate::http::standin::StandIn;
     use serde_json::json;
+
+    #[test]
+    fn a_check_says_what_it_found_and_an_install_needs_something_to_install() {
+        let release =
+            |tag: &str| AppRelease::parse(&serde_json::json!({ "tag_name": tag, "name": format!("Baboon.sh {}", &tag[1..]) })).unwrap();
+        let mut updates = Updates::default();
+        assert_eq!(updates.refusal().as_deref(), Some("No update available (not checked yet)."));
+        updates.check("0.8.3", 100.0, || Ok(release("v0.8.3")));
+        assert_eq!(
+            (updates.status.as_deref(), updates.available.is_some(), updates.last_check),
+            (Some("Up to date (0.8.3)."), false, Some(100.0))
+        );
+        assert_eq!(updates.refusal().as_deref(), Some("No update available (Up to date (0.8.3).)."));
+        updates.check("0.8.3", 101.0, || Ok(release("v0.8.1")));
+        assert_eq!(updates.status.as_deref(), Some("Up to date: 0.8.3 is newer than the latest release, 0.8.1."));
+
+        updates.banner_dismissed = true;
+        updates.check("0.8.3", 102.0, || Ok(release("v0.9.0")));
+        assert_eq!(
+            (updates.status.as_deref(), updates.available.as_ref().map(|r| r.version.as_str())),
+            (Some("Baboon.sh 0.9.0 is available."), Some("0.9.0"))
+        );
+        assert!(!updates.banner_dismissed && updates.refusal().is_none(), "a new release brings the banner back");
+        updates.banner_dismissed = true;
+        updates.check("0.8.3", 103.0, || Ok(release("v0.9.0")));
+        assert!(updates.banner_dismissed, "the same release again does not");
+
+        // A failed check says why and keeps what was known; a busy updater is not asked again.
+        updates.check("0.8.3", 104.0, || Err("GitHub answered HTTP 500 while checking for updates.".into()));
+        assert_eq!(
+            (updates.status.as_deref(), updates.available.is_some(), updates.last_check),
+            (Some("GitHub answered HTTP 500 while checking for updates."), true, Some(103.0))
+        );
+        Updates::set_phase(&updates.phase, Phase::Installing);
+        updates.check("0.8.3", 105.0, || panic!("not asked while installing"));
+        assert_eq!(updates.refusal().as_deref(), Some("An update is already in progress."));
+
+        // No zip to install: failed, in words.
+        let github = GitHub::new("http://127.0.0.1:1", "t");
+        let phase = Mutex::new(Phase::Idle);
+        let error =
+            Updates::install(&phase, &release("v0.9.0"), &Updater::default(), &github, Path::new("/nowhere/Baboon.sh.app")).unwrap_err();
+        assert_eq!(error, "Baboon.sh 0.9.0 has no .zip asset to install.");
+        assert_eq!(*phase.lock().unwrap(), Phase::Failed(error));
+
+        assert_eq!(
+            bundle_of(Path::new("/Applications/Baboon.sh.app/Contents/MacOS/baboond")),
+            Some(PathBuf::from("/Applications/Baboon.sh.app"))
+        );
+        assert_eq!(bundle_of(Path::new("/p/target/debug/baboond")), None);
+    }
 
     #[test]
     fn versions_compare_by_number() {
