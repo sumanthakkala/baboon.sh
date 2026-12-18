@@ -90,6 +90,11 @@ impl Provider {
         !matches!(self, Provider::Droid)
     }
 
+    /// The provider a stored name is.
+    pub fn from_raw(raw: &str) -> Option<Provider> {
+        Provider::ALL.into_iter().find(|p| p.raw() == raw)
+    }
+
     /// The name the API and the state file use.
     pub fn raw(self) -> &'static str {
         match self {

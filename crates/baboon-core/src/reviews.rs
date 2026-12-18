@@ -146,6 +146,16 @@ impl ReviewerAction {
         }
     }
 
+    /// The name the settings keep.
+    pub fn raw(self) -> &'static str {
+        match self {
+            ReviewerAction::Ask => "ask",
+            ReviewerAction::Add => "add",
+            ReviewerAction::Replace => "replace",
+            ReviewerAction::Leave => "leave",
+        }
+    }
+
     pub fn title(self) -> &'static str {
         match self {
             ReviewerAction::Ask => "Ask each time",

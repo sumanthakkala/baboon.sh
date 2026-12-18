@@ -532,6 +532,17 @@ impl Engine {
         None
     }
 
+    /// Why a run cannot start right now even though the routine is sound: its folder is gone,
+    /// or the repository's own copy of a plugin lacks the skill, which would open a session
+    /// that only says "Unknown command". Looks at the disk, so not for a view.
+    pub fn routine_start_problem(&self, routine: &Routine, places: &crate::skills::Places) -> Option<String> {
+        let (_, _, path) = self.routine_place(routine)?;
+        if !std::path::Path::new(&path).exists() {
+            return Some(format!("{path} is not there"));
+        }
+        (routine.agent == "claudeCode").then(|| crate::skills::claude_skill_problem(&routine.invocation, &path, places)).flatten()
+    }
+
     /// Records a run that started: by hand or by the schedule.
     pub fn routine_started(&mut self, id: Uuid, terminal: &str, session: Option<&str>, scheduled: bool, now: i64) {
         self.update_routine(id, |r| {
@@ -756,6 +767,27 @@ mod tests {
 
     fn saved(home: &Home) -> Value {
         serde_json::from_slice(&std::fs::read(home.0.join("state.json")).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_run_is_refused_when_its_folder_is_gone_and_review_settings_keep_their_neighbours() {
+        let (mut engine, home) = engine("start", &["api"]);
+        let routine = Routine::new("Standup", Uuid::parse_str(PROJECT).unwrap());
+        let places = crate::skills::Places::at(&home.0);
+        assert_eq!(engine.routine_start_problem(&routine, &places).as_deref(), Some("/p/api is not there"));
+
+        let written = std::fs::metadata(home.0.join("state.json")).unwrap().modified().unwrap();
+        engine.update_review_settings(|_| {});
+        assert_eq!(std::fs::metadata(home.0.join("state.json")).unwrap().modified().unwrap(), written, "no change, no write");
+        engine.update_review_settings(|review| {
+            review.seen = crate::review_settings::Settings::appending(&["acme/api#1@5".into()], &review.seen);
+            review.badge = false;
+        });
+        let stored = saved(&home);
+        assert_eq!(stored["settings"]["review"]["seen"], json!(["acme/api#1@5"]));
+        assert_eq!(stored["settings"]["review"]["addOns"][0]["id"], "verdict");
+        assert_eq!(stored["settings"]["themeID"], "ember");
+        assert!(!engine.review_settings().badge);
     }
 
     #[test]
