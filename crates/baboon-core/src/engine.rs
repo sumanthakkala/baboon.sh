@@ -190,7 +190,7 @@ impl Engine {
         persistence::save(&self.dir, &self.state)
     }
 
-    fn save_quietly(&self) {
+    pub(crate) fn save_quietly(&self) {
         if let Err(error) = self.save() {
             eprintln!("baboon: {error}");
         }
