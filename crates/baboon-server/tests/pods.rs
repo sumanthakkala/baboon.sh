@@ -298,6 +298,14 @@ fn window_tools_need_the_desktop_and_unknown_tools_are_unknown() {
     for tool in ["open_pod", "minimize_pod", "restore_pod", "close_pod"] {
         assert_eq!(f.call(tool, json!({ "pod": "windows" })).unwrap_err(), "this server does not drive Cursor's windows");
     }
+    let ask = |f: &mut Fixture, params: Value| f.api.handle("terminal.open", params.as_object().unwrap()).unwrap_err();
+    assert_eq!(ask(&mut f, json!({})), "terminal.open needs a pod or paths");
+    assert_eq!(ask(&mut f, json!({ "pod": "nope" })), "no pod matching nope");
+    assert_eq!(
+        ask(&mut f, json!({ "pod": "windows" })),
+        "No default terminal is set; pass app (e.g. Ghostty) or choose one in Settings → General."
+    );
+    assert_eq!(ask(&mut f, json!({ "pod": "windows", "app": "terminal" })), "this server does not drive Cursor's windows");
     let made = f.call("create_pod", json!({ "name": "Opened", "repos": ["web"], "open": true })).unwrap();
     assert_eq!(
         made["warnings"],

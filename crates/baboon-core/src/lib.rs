@@ -42,6 +42,7 @@ pub mod spend;
 pub mod spinoffs;
 pub mod stash;
 pub mod stopping;
+pub mod terminals;
 pub mod tickets;
 pub mod time;
 pub mod transcript;

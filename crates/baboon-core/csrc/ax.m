@@ -209,3 +209,13 @@ void bbn_keystroke(int pid, int key, unsigned long long flags) {
     if (up) CFRelease(up);
     if (source) CFRelease(source);
 }
+
+// Where the application with this bundle identifier is installed, or NULL. A LaunchServices
+// lookup: not something to ask on every draw.
+char *bbn_app_path(const char *identifier) {
+    @autoreleasepool {
+        NSURL *url = [[NSWorkspace sharedWorkspace] URLForApplicationWithBundleIdentifier:[NSString stringWithUTF8String:identifier]];
+        const char *path = url.path.UTF8String;
+        return path ? strdup(path) : NULL;
+    }
+}

@@ -28,6 +28,7 @@ extern "C" {
     fn bbn_activate(pid: c_int) -> c_int;
     fn bbn_frontmost_pid() -> c_int;
     fn bbn_keystroke(pid: c_int, key: c_int, flags: u64);
+    fn bbn_app_path(identifier: *const c_char) -> *mut c_char;
 }
 
 /// One Accessibility element, kept alive for as long as this is.
@@ -169,6 +170,17 @@ pub fn running_bundle(identifier: &str) -> Vec<i32> {
     out[..count].to_vec()
 }
 
+/// Where the application with this bundle identifier is installed.
+pub fn app_path(identifier: &str) -> Option<String> {
+    let raw = unsafe { bbn_app_path(name(identifier).as_ptr()) };
+    if raw.is_null() {
+        return None;
+    }
+    let path = unsafe { CStr::from_ptr(raw) }.to_string_lossy().into_owned();
+    unsafe { libc::free(raw.cast()) };
+    Some(path)
+}
+
 /// Whether macOS lets this process drive other apps' windows. `BABOON_NO_ACCESSIBILITY` answers
 /// no whatever macOS says: a test, or a run that must leave the desktop alone, sets it.
 pub fn is_trusted() -> bool {
@@ -190,6 +202,23 @@ impl Desktop for Ax {
         let mut out = [0 as c_int; 64];
         let count = unsafe { bbn_running_pids(name(app_path).as_ptr(), out.as_mut_ptr(), 64) }.max(0) as usize;
         out[..count].to_vec()
+    }
+
+    fn running_bundle(&self, identifier: &str) -> Vec<i32> {
+        running_bundle(identifier)
+    }
+
+    /// Presses the first menu item with this title anywhere in the app's menu bar.
+    fn press_menu_item(&self, pid: i32, title: &str) -> bool {
+        let Some(bar) = Element::application(pid).and_then(|app| app.element("AXMenuBar")) else { return false };
+        for top in bar.elements("AXChildren") {
+            for menu in top.elements("AXChildren") {
+                if let Some(item) = menu.elements("AXChildren").into_iter().find(|item| item.string("AXTitle") == title) {
+                    return item.perform("AXPress");
+                }
+            }
+        }
+        false
     }
 
     fn windows(&self, pid: i32, tabs: bool) -> Vec<RawWindow<Element>> {
@@ -284,6 +313,8 @@ mod tests {
             assert!(screen.frame.width > 0.0 && screen.visible.height <= screen.frame.height);
         }
         assert!(running_bundle("sh.baboon.no-such-app").is_empty());
+        assert_eq!(app_path("sh.baboon.no-such-app"), None);
+        assert!(app_path("com.apple.Terminal").is_some_and(|path| path.ends_with("Terminal.app")));
         assert!(Ax.running("/Applications/No Such App.app").is_empty());
         assert!(Element::application(std::process::id() as i32).is_some());
         std::env::set_var("BABOON_NO_ACCESSIBILITY", "1");

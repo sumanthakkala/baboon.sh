@@ -18,6 +18,7 @@ use crate::engine::Engine;
 use crate::models::Pod;
 use crate::sessions::canonical;
 use crate::skills::standardized;
+use crate::terminals::TerminalApp;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -401,6 +402,10 @@ pub trait Desktop {
     fn trusted(&self) -> bool;
     /// The processes that are the app at this path.
     fn running(&self, app_path: &str) -> Vec<i32>;
+    /// The processes of the app with this bundle identifier.
+    fn running_bundle(&self, identifier: &str) -> Vec<i32>;
+    /// Presses the first menu item with this title anywhere in the app's menu bar.
+    fn press_menu_item(&self, pid: i32, title: &str) -> bool;
     /// A process's windows; `tabs` asks for each one's native tabs as well.
     fn windows(&self, pid: i32, tabs: bool) -> Vec<RawWindow<Self::Element>>;
     fn set_minimized(&self, window: &Self::Element, minimized: bool);
@@ -512,8 +517,11 @@ pub struct Controller<D: Desktop> {
     pub app_path: String,
     /// The frame new Cursor windows get.
     pub window_size: WindowSize,
-    /// The processes of the terminals whose windows are tracked alongside Cursor's.
-    pub terminal_pids: Vec<i32>,
+    /// The frame new terminal windows get.
+    pub terminal_window_size: WindowSize,
+    /// Bundle ids of the terminals whose windows are tracked alongside Cursor's: every installed
+    /// one, since a worktree can be opened in any of them.
+    pub terminal_bundle_ids: Vec<String>,
     /// Where Cursor keeps its record of its windows.
     pub storage: PathBuf,
     state: workspace_state::Reader,
@@ -527,7 +535,8 @@ impl<D: Desktop> Controller<D> {
             desktop,
             app_path: app_path.to_string(),
             window_size: WindowSize::Large,
-            terminal_pids: Vec::new(),
+            terminal_window_size: WindowSize::Large,
+            terminal_bundle_ids: Vec::new(),
             storage: workspace_state::default_storage(),
             state: workspace_state::Reader::default(),
             registered: Vec::new(),
@@ -558,7 +567,8 @@ impl<D: Desktop> Controller<D> {
         let mut found = enumerate(&self.desktop, &self.desktop.running(&self.app_path), WindowApp::Cursor, &known, &self.registered);
         // A registration outlives its window by nothing: once the window is gone, forget it.
         self.registered.retain(|(element, _)| found.iter().any(|w| w.element == *element));
-        found.extend(enumerate(&self.desktop, &self.terminal_pids, WindowApp::Terminal, &[], &[]));
+        let terminals: Vec<i32> = self.terminal_bundle_ids.iter().flat_map(|id| self.desktop.running_bundle(id)).collect();
+        found.extend(enumerate(&self.desktop, &terminals, WindowApp::Terminal, &[], &[]));
         found
     }
 
@@ -755,6 +765,119 @@ impl<D: Desktop> Controller<D> {
         // Cursor drops the request while the window is still settling: set, check, try again.
         for _ in 0..8 {
             if self.desktop.set_frame(&window.element, self.window_size) {
+                return;
+            }
+            self.desktop.pause(300);
+        }
+    }
+
+    // MARK: Terminals
+
+    /// Opens `folders` in `app`. Terminals that stack opened folders as tabs of their current
+    /// window (Ghostty, Warp, …) first get a fresh window (⌘N) so one pod's terminals form their
+    /// own tab group and another pod's minimize / close cannot touch them; the blank tab the new
+    /// window starts with is closed afterwards. Other terminals just get one window per folder.
+    pub fn open_terminal_group(&mut self, folders: &[String], app: &TerminalApp) {
+        let trusted = self.desktop.trusted();
+        let open = |desktop: &D, folder: &str| {
+            let _ = desktop.run("/usr/bin/open", &["-a", &app.path, folder]);
+        };
+        let process = self.desktop.running_bundle(&app.bundle_id).first().copied();
+        let (true, true, Some(pid)) = (app.opens_as_tabs && !folders.is_empty(), trusted, process) else {
+            // One window per folder (or the terminal's first launch): open each, wait for its
+            // window, give it the configured frame.
+            for folder in folders {
+                let one = std::slice::from_ref(folder);
+                let existing = if trusted { self.windows_matching(one, Some(WindowApp::Terminal)) } else { Vec::new() };
+                open(&self.desktop, folder);
+                if !trusted {
+                    continue;
+                }
+                let mut fresh = Vec::new();
+                let deadline = self.desktop.now() + 8.0;
+                while self.desktop.now() < deadline {
+                    fresh = self.windows_matching(one, Some(WindowApp::Terminal));
+                    fresh.retain(|w| !existing.iter().any(|e| e.element == w.element));
+                    if !fresh.is_empty() {
+                        break;
+                    }
+                    self.desktop.pause(200);
+                }
+                for window in &fresh {
+                    self.resize_terminal_window(&window.element);
+                }
+            }
+            return;
+        };
+        let before = self.desktop.windows(pid, false).len();
+        let titles_before: HashSet<String> = self.all_titles(pid).into_iter().collect();
+        let mut got_new_window = before == 0; // a fresh launch makes its own window from the first folder
+        if before > 0 {
+            // Ask for a new window: the menu item first (no focus needed), then ⌘N after
+            // activating the app (works when the request comes from the frontmost app).
+            self.desktop.press_menu_item(pid, "New Window");
+            got_new_window = self.wait_for_window_count(before, pid, 3.0);
+            if !got_new_window {
+                self.desktop.activate(pid);
+                self.desktop.pause(400);
+                if self.desktop.frontmost() == Some(pid) {
+                    self.desktop.keystroke(pid, keys::N, keys::COMMAND);
+                    got_new_window = self.wait_for_window_count(before, pid, 3.0);
+                }
+            }
+        }
+        for folder in folders {
+            let name = last_component(folder);
+            let naming = |titles: Vec<String>| titles.iter().filter(|title| title_matches(title, name)).count();
+            let count = naming(self.all_titles(pid));
+            open(&self.desktop, folder);
+            // Wait until it shows up: opening the next folder too early has dropped one.
+            let deadline = self.desktop.now() + 6.0;
+            while self.desktop.now() < deadline {
+                if naming(self.all_titles(pid)) > count {
+                    break;
+                }
+                self.desktop.pause(200);
+            }
+            self.desktop.pause(400);
+        }
+        // Size the pod's window (the tabs share it), then close the blank tab the new window
+        // started with. Only tabs that did not exist before this began are candidates, so nothing
+        // of another pod can ever be touched, and nothing is closed at all when no new window was
+        // obtained.
+        self.desktop.pause(600);
+        let entries = enumerate(&self.desktop, &[pid], WindowApp::Terminal, &[], &[]);
+        let is_ours = |w: &Window<D::Element>| folders.iter().any(|folder| w.info.matches(folder));
+        let Some(window) = entries.iter().find(|w| is_ours(w)).map(|w| w.element.clone()) else { return };
+        self.resize_terminal_window(&window);
+        if before == 0 || !got_new_window {
+            return;
+        }
+        for stray in
+            entries.iter().filter(|w| w.tab.is_some() && w.element == window && !titles_before.contains(&w.info.title) && !is_ours(w))
+        {
+            self.close_tab(stray);
+        }
+    }
+
+    fn wait_for_window_count(&self, above: usize, pid: i32, seconds: f64) -> bool {
+        let deadline = self.desktop.now() + seconds;
+        while self.desktop.now() < deadline {
+            if self.desktop.windows(pid, false).len() > above {
+                return true;
+            }
+            self.desktop.pause(150);
+        }
+        false
+    }
+
+    fn resize_terminal_window(&self, window: &D::Element) {
+        if self.terminal_window_size == WindowSize::AppDefault {
+            return;
+        }
+        self.desktop.pause(300);
+        for _ in 0..8 {
+            if self.desktop.set_frame(window, self.terminal_window_size) {
                 return;
             }
             self.desktop.pause(300);
@@ -1103,6 +1226,10 @@ mod tests {
         clipboard: String,
         /// How many frame requests a new window drops before taking one.
         frames_dropped: u32,
+        /// Running terminals: (bundle id, pid).
+        terminals: Vec<(String, i32)>,
+        /// Whether a terminal's "New Window" menu item works.
+        new_window_menu: bool,
     }
 
     #[derive(Default)]
@@ -1143,6 +1270,32 @@ mod tests {
 
         fn running(&self, _app_path: &str) -> Vec<i32> {
             self.0.borrow().cursor.clone()
+        }
+
+        fn running_bundle(&self, identifier: &str) -> Vec<i32> {
+            self.0.borrow().terminals.iter().filter(|(id, _)| id == identifier).map(|(_, pid)| *pid).collect()
+        }
+
+        fn press_menu_item(&self, pid: i32, title: &str) -> bool {
+            let mut world = self.0.borrow_mut();
+            world.log.push(format!("menu {pid} {title}"));
+            if !world.new_window_menu {
+                return false;
+            }
+            // A new window of a tabbing terminal: its own tab group, one blank tab.
+            world.next += 2;
+            let (id, group) = (world.next, world.next + 1000);
+            world.groups.insert(group, vec![(id - 1, "~".to_string())]);
+            world.windows.push(FakeWindow {
+                id,
+                pid,
+                title: "~".into(),
+                minimized: false,
+                frame: Rect::new(0.0, 0.0, 800.0, 600.0),
+                document: String::new(),
+                group: Some(group),
+            });
+            true
         }
 
         fn windows(&self, pid: i32, tabs: bool) -> Vec<RawWindow<u32>> {
@@ -1237,8 +1390,28 @@ mod tests {
             if program.ends_with("/cursor") {
                 return Ok(false); // the CLI fails: `open -a` is the fallback
             }
-            // The window shows up a second later, titled for the folder.
             let folder = args.last().unwrap();
+            // A terminal: a tab in its newest window when it has tab groups, else a window whose
+            // document is the folder.
+            if let Some(pid) = world.terminals.iter().find(|(id, _)| args[1].contains(id.as_str())).map(|(_, pid)| *pid) {
+                world.next += 1;
+                let id = world.next;
+                let group = world.windows.iter().rev().find(|w| w.pid == pid).and_then(|w| w.group);
+                match group {
+                    Some(group) => world.groups.get_mut(&group).unwrap().push((id, format!("~/…/{}", last_component(folder)))),
+                    None => world.windows.push(FakeWindow {
+                        id,
+                        pid,
+                        title: "zsh — 80×24".into(),
+                        minimized: false,
+                        frame: Rect::new(0.0, 0.0, 800.0, 600.0),
+                        document: format!("file://{folder}/"),
+                        group: None,
+                    }),
+                }
+                return Ok(true);
+            }
+            // Cursor: the window shows up a second later, titled for the folder.
             world.next += 1;
             let (id, at, pid) = (world.next, world.clock + 1.0, world.cursor[0]);
             world.arriving.push((
@@ -1440,7 +1613,8 @@ mod tests {
     fn a_terminals_tabs_are_windows_of_their_own() {
         let (app, fake) = (App::new("tabs"), trusted());
         let mut cursor = app.controller(&fake);
-        cursor.terminal_pids = vec![20];
+        cursor.terminal_bundle_ids = vec!["term".into()];
+        fake.0.borrow_mut().terminals = vec![("term".into(), 20)];
         // One Ghostty window with three tabs — listed twice, as native tabs are — and a plain
         // Terminal window whose document is its working directory.
         let tabs =
@@ -1481,6 +1655,76 @@ mod tests {
             ["~/p/api.worktrees/api.demo-4", "other"],
             "the other tabs are where they were"
         );
+    }
+
+    fn terminal(tabs: bool) -> TerminalApp {
+        TerminalApp { bundle_id: "term".into(), name: "Term".into(), path: "/Applications/term.app".into(), opens_as_tabs: tabs }
+    }
+
+    #[test]
+    fn a_pods_terminals_get_a_tab_group_of_their_own() {
+        let (app, fake) = (App::new("group"), trusted());
+        let mut cursor = app.controller(&fake);
+        cursor.terminal_bundle_ids = vec!["term".into()];
+        fake.0.borrow_mut().terminals = vec![("term".into(), 20)];
+        fake.0.borrow_mut().new_window_menu = true;
+        // Another pod's tabs are already there, in the terminal's one window.
+        fake.0.borrow_mut().groups.insert(900, vec![(901, "~/…/api.other".to_string()), (902, "~/…/web.other".to_string())]);
+        let theirs = fake.window(20, "~/…/api.other");
+        fake.edit(theirs, |w| w.group = Some(900));
+
+        let folders = ["/p/api.worktrees/api.demo-5".to_string(), "/p/web.worktrees/web.demo-5".to_string()];
+        cursor.open_terminal_group(&folders, &terminal(true));
+        let log = fake.log();
+        assert_eq!(log[0], "menu 20 New Window", "a fresh window first, asked for without needing focus");
+        assert_eq!(
+            log[1..3],
+            [
+                "run open -a /Applications/term.app /p/api.worktrees/api.demo-5",
+                "run open -a /Applications/term.app /p/web.worktrees/web.demo-5"
+            ]
+        );
+        assert!(log[3].starts_with("frame ") && log[3].ends_with(" large"), "the pod's window is sized: {log:?}");
+        assert!(
+            log[4].starts_with("press ") && log[5].starts_with("close "),
+            "and the blank tab the new window began with is closed: {log:?}"
+        );
+        assert_eq!(log.len(), 6);
+        let titles: Vec<String> = cursor.windows().iter().map(|w| w.info.title.clone()).collect();
+        assert_eq!(titles, ["~/…/api.other", "~/…/web.other", "~/…/api.demo-5", "~/…/web.demo-5"], "the other pod's tabs were not touched");
+
+        // No new window to be had: the folders still open, and nothing at all is closed.
+        fake.0.borrow_mut().new_window_menu = false;
+        fake.0.borrow_mut().frontmost = None;
+        cursor.open_terminal_group(&["/p/docs.worktrees/docs.demo-5".to_string()], &terminal(true));
+        let log = fake.log();
+        assert!(
+            log.contains(&"activate 20".to_string()) && log.iter().any(|l| l.starts_with("key 20 0x2d")),
+            "⌘N once the terminal is in front: {log:?}"
+        );
+        assert!(!log.iter().any(|l| l.starts_with("close ")), "{log:?}");
+    }
+
+    #[test]
+    fn a_terminal_that_opens_windows_gets_one_per_folder() {
+        let (app, fake) = (App::new("per-folder"), trusted());
+        let mut cursor = app.controller(&fake);
+        cursor.terminal_bundle_ids = vec!["term".into()];
+        fake.0.borrow_mut().terminals = vec![("term".into(), 20)];
+        let folders = ["/p/api.demo-6".to_string(), "/p/web.demo-6".to_string()];
+        cursor.open_terminal_group(&folders, &terminal(false));
+        let log = fake.log();
+        assert_eq!(log.iter().filter(|l| l.starts_with("run open")).count(), 2);
+        assert_eq!(log.iter().filter(|l| l.starts_with("frame ")).count(), 2, "each new window is sized: {log:?}");
+        assert_eq!(cursor.windows_matching(&folders, Some(WindowApp::Terminal)).len(), 2);
+
+        // The app's own size: left alone. Without Accessibility: opened, and nothing waited on.
+        cursor.terminal_window_size = WindowSize::AppDefault;
+        cursor.open_terminal_group(&["/p/docs.demo-6".to_string()], &terminal(false));
+        assert_eq!(fake.log(), ["run open -a /Applications/term.app /p/docs.demo-6"]);
+        fake.0.borrow_mut().trusted = false;
+        cursor.open_terminal_group(&folders, &terminal(true));
+        assert_eq!(fake.log().len(), 2);
     }
 
     #[test]

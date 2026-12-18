@@ -12,6 +12,7 @@ use baboon_core::secrets::{self, MemorySecrets, Secrets};
 use baboon_core::sessions::{Host, Scanner, Session, SessionLogSet};
 use baboon_core::spend::{PodSpend, SessionSpend, SpendShare};
 use baboon_core::spinoffs::{Log, SpinoffScanner};
+use baboon_core::terminals;
 use baboon_core::tickets::{self, Jira, JiraConfig, Linear};
 use baboon_core::windows::{Controller, Desktop, WindowInfo};
 use baboon_core::{naming, Engine};
@@ -102,6 +103,8 @@ impl Api {
         let cursor = self.cursor.as_mut().ok_or("this server does not drive Cursor's windows")?;
         cursor.app_path = settings.app_path;
         cursor.window_size = settings.window_size;
+        cursor.terminal_window_size = settings.terminal_window_size;
+        cursor.terminal_bundle_ids = terminals::installed().into_iter().map(|app| app.bundle_id).collect();
         Ok(cursor)
     }
 
@@ -439,7 +442,29 @@ impl Api {
                         .collect(),
                 ))
             }
-            "terminal.open" | "workbench.open" | "workbench.close" | "workbench.resume" | "update.check" | "update.install" => {
+            // A terminal in each worktree of a pod (or at given paths), optionally in a named terminal.
+            "terminal.open" => {
+                let paths: Vec<String> = match params.get("pod") {
+                    Some(_) => self.require_pod(params)?.member_paths(),
+                    None => params
+                        .get("paths")
+                        .and_then(Value::as_array)
+                        .map(|list| list.iter().filter_map(|p| p.as_str().map(str::to_string)).collect())
+                        .unwrap_or_default(),
+                };
+                if paths.is_empty() {
+                    return Err("terminal.open needs a pod or paths".into());
+                }
+                let installed = terminals::installed();
+                let app = text(params, "app").and_then(|key| terminals::find(&installed, key).cloned());
+                let app = app
+                    .or_else(|| self.engine.default_terminal(&installed))
+                    .ok_or("No default terminal is set; pass app (e.g. Ghostty) or choose one in Settings → General.")?;
+                self.cursor()?.open_terminal_group(&paths, &app);
+                self.refresh_windows(true);
+                Ok(json!({ "opened": paths, "app": app.name }))
+            }
+            "workbench.open" | "workbench.close" | "workbench.resume" | "update.check" | "update.install" => {
                 Err(format!("{method} is not available in the Rust build yet"))
             }
             // Tools can be called directly by name too.
@@ -502,6 +527,9 @@ impl Api {
                 self.credentials = None;
                 self.github_stored = None;
                 self.github_access.forget();
+                // A terminal installed since counts from here on, and the windows are looked at again.
+                terminals::rescan();
+                self.refresh_windows(true);
                 let project = self.engine.selected_project().map(|p| p.name.clone()).unwrap_or_default();
                 Ok(json!({ "pods": self.engine.pods().len(), "project": project }))
             }
