@@ -293,7 +293,7 @@ pub struct GitHubError {
 }
 
 impl GitHubError {
-    fn plain(message: impl Into<String>) -> GitHubError {
+    pub(crate) fn plain(message: impl Into<String>) -> GitHubError {
         GitHubError { status: 0, message: message.into(), unauthorized: false }
     }
 
@@ -329,7 +329,7 @@ impl GitHub {
         GitHub { api_base: api_base.trim_end_matches('/').to_string(), token: token.to_string() }
     }
 
-    fn request(&self, request: Request, accept: &str) -> Request {
+    pub(crate) fn request(&self, request: Request, accept: &str) -> Request {
         let mut request = request
             .header("Accept", accept)
             .header("Authorization", &format!("Bearer {}", self.token))
