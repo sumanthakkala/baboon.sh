@@ -251,3 +251,34 @@ fn pods_are_listed_newest_first_even_when_made_in_the_same_second() {
     let slugs: Vec<&str> = pods.as_array().unwrap().iter().map(|p| p["slug"].as_str().unwrap()).collect();
     assert_eq!(slugs, ["mid", "alpha", "zeta"]);
 }
+
+#[test]
+fn servers_are_the_ports_listened_on_inside_the_worktrees_and_a_delete_stops_them() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    let mut f = Fixture::new("servers");
+    f.call("create_pod", json!({ "name": "Serving", "repos": ["web"] })).unwrap();
+    assert_eq!(f.call("list_servers", json!({})).unwrap(), json!([]));
+
+    let worktree = f.path("web.worktrees/web.serving");
+    let script =
+        "import socket,time\ns=socket.socket()\ns.bind(('127.0.0.1',0))\ns.listen()\nprint(s.getsockname()[1],flush=True)\ntime.sleep(60)";
+    let mut child = Command::new("/usr/bin/python3").args(["-c", script]).current_dir(&worktree).stdout(Stdio::piped()).spawn().unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let port: u64 = line.trim().parse().unwrap();
+
+    let servers = f.call("list_servers", json!({ "pod": "serving" })).unwrap();
+    let server = servers.as_array().unwrap().iter().find(|s| s["port"] == port).expect("the port is listed");
+    assert_eq!(server["url"], format!("http://localhost:{port}"));
+    assert_eq!(server["worktree"], f.call("get_pod", json!({ "pod": "serving" })).unwrap()["worktrees"][0]["path"]);
+    assert!(server["command"].as_str().unwrap().contains("-c import socket"), "{server}");
+    // With no pod named, every worktree of the project is looked at; the main checkouts too.
+    assert!(f.call("list_servers", json!({})).unwrap().as_array().unwrap().iter().any(|s| s["port"] == port));
+    assert_eq!(f.call("list_servers", json!({ "pod": "nope" })).unwrap_err(), "no pod matching nope");
+
+    // Deleting the pod is the end of what runs in it.
+    f.call("delete_pod", json!({ "pod": "serving" })).unwrap();
+    assert!(child.wait().is_ok());
+    assert!(!worktree.exists());
+}

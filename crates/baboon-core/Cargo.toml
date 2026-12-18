@@ -11,3 +11,6 @@ serde_json.workspace = true
 uuid.workspace = true
 unicode-normalization.workspace = true
 libc.workspace = true
+
+[build-dependencies]
+cc = "1"

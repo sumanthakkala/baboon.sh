@@ -19,15 +19,3 @@ specification: read the Swift source for the behaviour before porting a part, an
 - **Tests touch nothing real.** Use throwaway repositories, a throwaway data folder
   (`BABOON_HOME`, or a path given to `Engine::open`), and stand-in servers. Use invented names in
   fixtures: `acme`, `DEMO-123`.
-
-## Build and test
-
-```sh
-cargo build
-cargo test
-cargo clippy --all-targets      # keep it at no warnings
-cargo fmt
-```
-
-The Rust toolchain on this Mac is Homebrew's `rustup`: put `/opt/homebrew/opt/rustup/bin` on
-`PATH`.

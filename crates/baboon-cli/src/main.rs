@@ -33,11 +33,14 @@ USAGE
   baboon refresh [--project P]
   baboon linear search [query]              Linear issues (yours when no query)
   baboon jira search [query]                Jira issues (yours when no query)
-  baboon sessions [--pod P] [--json]         coding-agent sessions in the pod's (or every) worktree
+  baboon update [--install] [--json]         check GitHub releases; --install updates and restarts the app
+  baboon windows [--json]                    every Cursor / terminal window the app tracks, and its worktree
+  baboon sessions [--pod P] [--json]         coding-agent sessions in the pod's (or every) worktree: running or not, titles, resume lines
   baboon servers [--pod P] [--json]          localhost ports listened on inside the worktrees
+  baboon workbench <pod|path> [--changes|--graph|--files|--file <path>]  open the app's Workbench on a pod or worktree
   baboon mcp                                 run the MCP server over stdio (for Claude Code, Codex, Crush, …)
   baboon tools                               print the MCP tool definitions
-  baboon call <method> [json]                any socket method with JSON params
+  baboon call <method> [json]                any socket method with JSON params (workbench.open, workbench.resume, …)
   baboon quit                                stop the server
 
 HOOK UP AN AGENT
@@ -175,6 +178,11 @@ fn n(value: &Value, key: &str) -> i64 {
 
 fn list<'a>(value: &'a Value, key: &str) -> &'a [Value] {
     value.get(key).and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[])
+}
+
+/// A path's last component, as Foundation's `lastPathComponent` gives it.
+fn last_component(path: &str) -> &str {
+    path.trim_end_matches('/').rsplit('/').next().unwrap_or(path)
 }
 
 fn truthy(value: &Value, key: &str) -> bool {
@@ -539,23 +547,208 @@ fn main() {
                 a.insert("query".into(), json!(args.positional[2..].join(" ")));
             }
             args.carry(&mut a, &["owner"]);
-            print_json(&call("list_github_repos", a));
+            if args.has("forks") {
+                a.insert("include_forks".into(), json!(true));
+            }
+            if args.has("archived") {
+                a.insert("include_archived".into(), json!(true));
+            }
+            let result = call("list_github_repos", a);
+            if args.json() {
+                print_json(&result);
+                return;
+            }
+            let repos = result.as_array().map(Vec::as_slice).unwrap_or(&[]);
+            if repos.is_empty() {
+                println!("No repositories.");
+            }
+            for repo in repos {
+                let here: Vec<String> = list(repo, "cloned")
+                    .iter()
+                    .filter(|c| c.get("project").is_some_and(Value::is_string) && c.get("folder").is_some_and(Value::is_string))
+                    .map(|c| format!("{} in {}", s(c, "folder"), s(c, "project")))
+                    .collect();
+                let flags: Vec<&str> = ["private", "fork", "archived"].into_iter().filter(|flag| truthy(repo, flag)).collect();
+                let flags = if flags.is_empty() { String::new() } else { format!("  ({})", flags.join(", ")) };
+                let here = if here.is_empty() { String::new() } else { format!("  ✓ {}", here.join(", ")) };
+                println!("{}{flags}{here}", s(repo, "repo"));
+                if !s(repo, "description").is_empty() {
+                    println!("    {}", s(repo, "description"));
+                }
+            }
+        }
+        "update" => {
+            let info = request("update.check", json!({}));
+            if args.json() && !args.has("install") {
+                print_json(&info);
+                return;
+            }
+            let current = info.get("current").and_then(Value::as_str).unwrap_or("?");
+            let Some(available) = info.get("available").filter(|a| a.is_object()) else {
+                println!("Up to date: Baboon.sh {current}. {}", s(&info, "status"));
+                return;
+            };
+            let wanted = available.get("version").and_then(Value::as_str).unwrap_or("?");
+            println!("Baboon.sh {wanted} is available (installed: {current})");
+            let notes = s(available, "notes").trim();
+            if !notes.is_empty() {
+                println!();
+                println!("{}", notes.lines().map(|l| format!("  {l}")).collect::<Vec<_>>().join("\n"));
+                println!();
+            }
+            if let Some(url) = available.get("url").and_then(Value::as_str) {
+                println!("  {url}");
+            }
+            if !args.has("install") {
+                println!("Run `baboon update --install` to install it (the app restarts).");
+                return;
+            }
+            request("update.install", json!({}));
+            println!("Updating… the app will restart.");
+            let deadline = std::time::Instant::now() + Duration::from_secs(180);
+            let mut client = Client::default();
+            while std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_secs(2));
+                if let Ok(ping) = client.call("ping", json!({}), Duration::from_secs(3)) {
+                    if s(&ping, "version") == wanted {
+                        println!("Baboon.sh {wanted} is running (pid {}).", n(&ping, "pid"));
+                        return;
+                    }
+                }
+            }
+            fail(&format!("the app did not come back as {wanted} within 3 minutes; check Settings → Updates in the app"));
+        }
+        "windows" => {
+            let result = request("windows.list", json!({}));
+            if args.json() {
+                print_json(&result);
+                return;
+            }
+            let windows = result.as_array().map(Vec::as_slice).unwrap_or(&[]);
+            if windows.is_empty() {
+                println!("No windows (is Accessibility granted, and Cursor or the chosen terminal running?)");
+            }
+            for w in windows {
+                // The worktree it matched, and (when the window's folder is known outright rather
+                // than by name) the folder it shows — the two differ only while a match is by name.
+                let worktree = w.get("worktree").and_then(Value::as_str).unwrap_or("-");
+                let known = w.get("path").and_then(Value::as_str).map(|p| format!(" (shows {p})")).unwrap_or(" (by name)".into());
+                let app = w.get("app").and_then(Value::as_str).unwrap_or("?");
+                let minimized = if truthy(w, "minimized") { "[min] " } else { "" };
+                println!("{app}  {minimized}{worktree}{known}  ←  \"{}\"", s(w, "title"));
+            }
+        }
+        "workbench" => {
+            let target = args.at(1);
+            if target.is_empty() {
+                fail("usage: baboon workbench <pod|path> [--changes|--graph|--files|--file <path>]");
+            }
+            let mut a = Map::new();
+            if target.starts_with('/') || target.starts_with('~') {
+                a.insert("path".into(), json!(baboon_ipc::expand_tilde(target).to_string_lossy()));
+            } else {
+                a.insert("pod".into(), json!(target));
+            }
+            for page in ["changes", "graph", "files"] {
+                if args.has(page) {
+                    a.insert("page".into(), json!(page));
+                }
+            }
+            if let Some(file) = args.flags.get("file") {
+                a.insert("page".into(), json!("file"));
+                a.insert("file".into(), json!(baboon_ipc::expand_tilde(file).to_string_lossy()));
+            }
+            print_json(&request("workbench.open", Value::Object(a)));
         }
         "refresh" => {
             let mut a = Map::new();
             args.carry(&mut a, &["project"]);
             print_json(&call("refresh", a));
         }
-        "sessions" | "servers" => {
+        "sessions" => {
             let mut a = Map::new();
             args.carry(&mut a, &["pod", "project"]);
-            print_json(&call(if command == "sessions" { "list_sessions" } else { "list_servers" }, a));
+            let result = call("list_sessions", a);
+            if args.json() {
+                print_json(&result);
+                return;
+            }
+            let sessions = result.as_array().map(Vec::as_slice).unwrap_or(&[]);
+            if sessions.is_empty() {
+                println!("No agent sessions found in the worktrees.");
+            }
+            for session in sessions {
+                let state = s(session, "state");
+                let host = session.get("host").and_then(Value::as_str).map(|h| format!(" in {h}")).unwrap_or_default();
+                let compactions = n(session, "compactions");
+                let compactions = if compactions > 0 { format!("  compacted {compactions}×") } else { String::new() };
+                let context = session
+                    .get("context")
+                    .filter(|c| c.get("used").is_some_and(Value::is_i64))
+                    .map(|c| match c.get("fraction").and_then(Value::as_f64) {
+                        Some(fraction) => {
+                            let about = if truthy(c, "window_reported") { "" } else { "≈" };
+                            format!("  context {about}{}%", (fraction * 100.0).round() as i64)
+                        }
+                        None => format!("  context {} tokens", n(c, "used")),
+                    })
+                    .unwrap_or_default();
+                let mark = if state == "ended" { "○" } else { "●" };
+                println!(
+                    "{mark} {}  {}  {}  [{state}{host}]{context}{compactions}\n    {}",
+                    s(session, "provider"),
+                    last_component(s(session, "worktree")),
+                    s(session, "title"),
+                    s(session, "resume_command")
+                );
+            }
+        }
+        "servers" => {
+            let mut a = Map::new();
+            args.carry(&mut a, &["pod", "project"]);
+            let result = call("list_servers", a);
+            if args.json() {
+                print_json(&result);
+                return;
+            }
+            let servers = result.as_array().map(Vec::as_slice).unwrap_or(&[]);
+            if servers.is_empty() {
+                println!("Nothing is listening inside the worktrees.");
+            }
+            for server in servers {
+                println!(
+                    "{}  {}  {}  (pid {})",
+                    s(server, "url"),
+                    last_component(s(server, "worktree")),
+                    s(server, "command"),
+                    n(server, "pid")
+                );
+            }
         }
         "linear" | "jira" => {
-            let query: Vec<&str> = args.positional[1..].iter().map(String::as_str).filter(|w| *w != "search").collect();
+            // `baboon linear search foo` / `baboon jira search foo`; the word "search" is optional.
+            let query = args.positional[1..].iter().map(String::as_str).filter(|w| *w != "search").collect::<Vec<_>>().join(" ");
             let mut a = Map::new();
-            a.insert("query".into(), json!(query.join(" ")));
-            print_json(&call(if command == "jira" { "search_jira" } else { "search_linear" }, a));
+            a.insert("query".into(), json!(query));
+            let result = call(if command == "jira" { "search_jira" } else { "search_linear" }, a);
+            if args.json() {
+                print_json(&result);
+                return;
+            }
+            let issues = result.as_array().map(Vec::as_slice).unwrap_or(&[]);
+            if issues.is_empty() {
+                println!(
+                    "{}",
+                    if query.is_empty() {
+                        "No open issues assigned to you.".to_string()
+                    } else {
+                        format!("No issues match “{query}”.")
+                    }
+                );
+            }
+            for issue in issues {
+                println!("{}  {}  [{}]", s(issue, "identifier"), s(issue, "title"), s(issue, "state"));
+            }
         }
         "call" => {
             if args.at(1).is_empty() {

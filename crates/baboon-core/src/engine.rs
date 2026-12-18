@@ -248,6 +248,18 @@ impl Engine {
             .or_else(|| self.pods().iter().find(|p| p.issues().iter().any(|i| i.identifier.to_lowercase() == key)))
     }
 
+    /// A pod's member paths, or every worktree of the selected project (main checkouts
+    /// included, by path) when no pod is named.
+    pub fn worktree_paths(&self, pod: Option<&str>) -> Result<Vec<String>, String> {
+        if let Some(key) = pod.map(str::trim).filter(|k| !k.is_empty()) {
+            return self.find_pod(key).map(Pod::member_paths).ok_or_else(|| format!("no pod matching {key}"));
+        }
+        let mut paths: Vec<String> =
+            self.scan().map(|s| s.worktrees.values().flatten().map(|w| w.path.clone()).collect()).unwrap_or_default();
+        paths.sort();
+        Ok(paths)
+    }
+
     pub fn status(&self, worktree_path: &str) -> Option<&WorktreeStatus> {
         self.statuses.get(worktree_path)
     }

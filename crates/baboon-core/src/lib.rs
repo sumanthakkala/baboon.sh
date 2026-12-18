@@ -7,6 +7,7 @@ pub mod git;
 pub mod models;
 pub mod naming;
 pub mod persistence;
+pub mod process;
 pub mod scan;
 pub mod shell;
 pub mod stopping;

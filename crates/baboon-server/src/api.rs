@@ -15,13 +15,12 @@ static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
 
 /// Tools the Swift app has that need the window, the editor's windows, the agents' logs or a
 /// service sign-in, none of which this build has yet.
-const NOT_YET: [&str; 10] = [
+const NOT_YET: [&str; 9] = [
     "open_pod",
     "minimize_pod",
     "restore_pod",
     "close_pod",
     "list_sessions",
-    "list_servers",
     "search_linear",
     "search_jira",
     "list_github_repos",
@@ -118,6 +117,21 @@ impl Api {
                 Ok(json!({ "pods": self.engine.pods().len(), "project": project }))
             }
             "create_repo" => self.create_repo(args),
+            "list_servers" => {
+                self.engine.select_project_if_needed(text(args, "project"))?;
+                let paths = self.engine.worktree_paths(text(args, "pod"))?;
+                // Read fresh: an agent asking has usually just started the thing it asks about.
+                let activity = baboon_core::process::scan(&paths);
+                let servers = paths.iter().flat_map(|path| {
+                    activity.get(path).map(|a| a.servers.as_slice()).unwrap_or(&[]).iter().map(move |server| {
+                        json!({
+                            "url": server.url(), "port": server.port, "pid": server.pid, "command": server.command,
+                            "process": server.process_name, "cwd": server.cwd, "worktree": path,
+                        })
+                    })
+                });
+                Ok(Value::Array(servers.collect()))
+            }
             other => Err(format!("unknown tool: {other}")),
         }
     }

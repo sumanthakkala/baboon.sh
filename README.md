@@ -11,14 +11,12 @@ terminals inside those worktrees, and the app shows what each one is doing.
 
 ## The problem
 
-Working today, and checked against the Swift app: projects and their repositories, refresh
-(newly cloned repositories join, hand-made worktrees become pods), creating a pod (by name or
-ticket identifier), adding a repository to a pod, deleting a pod (stopping what runs in it
-first, optionally its branches), a new repository ending in a pod, and the MCP server.
+A task often touches several repositories. Working on several tasks at once means several checkouts
+of each, an editor window for every one, and terminals scattered between them. It gets hard to
+tell which window belongs to which task, and which agent has stopped to ask you something.
 
-Not here yet, and each says so when asked: the window and everything in it, opening pods in
-Cursor, agent sessions and their spend, servers, Linear and Jira, GitHub (publishing, cloning,
-listing), updates.
+Baboon.sh keeps each task together. You make a pod, start agents in it, see who is waiting, review
+the changes, and delete the pod when the work is done.
 
 ## Use it
 
@@ -49,6 +47,9 @@ codex mcp add baboon-sh -- /Applications/Baboon.sh.app/Contents/MacOS/baboon mcp
 in them, so give agents access with that in mind.
 
 ## The stages
+
+There is no account, no telemetry and no Baboon.sh server.
+
 
 - Your repositories and worktrees.
 - Agent logs: `~/.claude`, `~/.codex`, `~/.factory`, and Crush's databases.
