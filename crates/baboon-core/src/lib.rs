@@ -4,6 +4,7 @@
 
 pub mod changes;
 pub mod crush;
+pub mod documents;
 pub mod engine;
 pub mod files;
 pub mod git;
