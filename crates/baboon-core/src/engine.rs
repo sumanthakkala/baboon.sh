@@ -42,11 +42,11 @@ pub struct Step {
 }
 
 impl Step {
-    fn new(title: impl Into<String>) -> Step {
+    pub(crate) fn new(title: impl Into<String>) -> Step {
         Step { title: title.into(), status: StepStatus::Pending, log: Vec::new() }
     }
 
-    fn fail(&mut self, message: impl Into<String>) {
+    pub(crate) fn fail(&mut self, message: impl Into<String>) {
         let message = message.into();
         self.log.push(message.clone());
         self.status = StepStatus::Failed(message);
@@ -253,7 +253,13 @@ impl Engine {
     /// Rescans the selected project: repositories newly cloned into its root join it, and its
     /// pods are rebuilt from what git says. One click does all of it.
     pub fn refresh(&mut self) {
-        let Some(id) = self.selected_project().map(|p| p.id) else { return };
+        if let Some(id) = self.selected_project().map(|p| p.id) {
+            self.refresh_project(id);
+        }
+    }
+
+    /// Rescans one project, selected or not.
+    pub fn refresh_project(&mut self, id: Uuid) {
         let Some(index) = self.state.projects.iter().position(|p| p.id == id) else { return };
         let suffix = self.state.projects[index].worktrees_suffix.clone();
         let root = self.state.projects[index].root().to_path_buf();
@@ -476,6 +482,11 @@ impl Engine {
     /// agents' transcripts) is deleted only for a worktree that was removed.
     pub fn delete_pod_reporting(&mut self, slug: &str, delete_branches: bool, stop_running: bool) -> Result<PodDeletion, String> {
         let pod = self.pod(slug).cloned().ok_or_else(|| format!("no pod matching {slug}"))?;
+        self.delete_pod_in(&pod, delete_branches, stop_running)
+    }
+
+    /// Deletes a pod of any project, selected or not.
+    pub fn delete_pod_in(&mut self, pod: &Pod, delete_branches: bool, stop_running: bool) -> Result<PodDeletion, String> {
         let project =
             self.state.projects.iter().find(|p| p.id == pod.project_id).cloned().ok_or_else(|| "the pod's project is gone".to_string())?;
         let paths = pod.member_paths();
@@ -507,7 +518,7 @@ impl Engine {
             self.state.pods.retain(|r| !(r.project_id == pod.project_id && r.slug == pod.slug));
         }
         self.save_quietly();
-        self.refresh();
+        self.refresh_project(pod.project_id);
         Ok(PodDeletion { worktrees: paths, removed, errors })
     }
 

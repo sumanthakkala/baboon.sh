@@ -23,6 +23,7 @@ pub mod persistence;
 pub mod pricing;
 pub mod process;
 pub mod review_checkout;
+pub mod review_runs;
 pub mod review_settings;
 pub mod reviews;
 pub mod routines;
