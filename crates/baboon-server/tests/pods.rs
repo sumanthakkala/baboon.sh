@@ -156,8 +156,10 @@ fn deleting_a_pod_removes_its_folders_and_only_then_forgets_it() {
     assert_eq!(slugs, ["stays"]);
 
     assert_eq!(f.call("delete_pod", json!({ "pod": "gone-soon" })).unwrap_err(), "no pod matching gone-soon");
-    // A choice this build cannot honour refuses before anything is deleted.
-    assert!(f.call("delete_pod", json!({ "pod": "stays", "delete_nested_pods": true })).unwrap_err().contains("nothing was deleted"));
+    // Asked to take the pods this one's agents made, with no session saying it made any.
+    f.call("create_pod", json!({ "name": "Lonely", "repos": ["api"] })).unwrap();
+    let lonely = f.call("delete_pod", json!({ "pod": "lonely", "delete_nested_pods": true, "stop_running": false })).unwrap();
+    assert!(lonely.get("nested_pods").is_none());
     assert!(f.path("api.worktrees/api.stays").is_dir());
 
     // The transcripts an agent wrote in a pod's folders go with it when asked, and only then;
@@ -312,6 +314,70 @@ fn servers_are_the_ports_listened_on_inside_the_worktrees_and_a_delete_stops_the
     f.call("delete_pod", json!({ "pod": "serving" })).unwrap();
     assert!(child.wait().is_ok());
     assert!(!worktree.exists());
+}
+
+#[test]
+fn the_pods_an_agent_spun_off_go_with_the_pod_when_asked() {
+    let mut f = Fixture::new("nested");
+    for name in ["Parent", "Child", "Grandchild", "Bystander"] {
+        f.call("create_pod", json!({ "name": name, "repos": ["api"] })).unwrap();
+    }
+    // What the agents ran, as their logs record it: the parent made the child, the child made
+    // the grandchild and (a cycle) says it made the parent; nobody made the bystander, whose
+    // folder is only mentioned.
+    let ran = |f: &Fixture, slug: &str, id: &str, commands: &[String]| {
+        let worktree = f.path(&format!("api.worktrees/api.{slug}")).to_string_lossy().into_owned();
+        let folder = f
+            .home
+            .join(".claude/projects")
+            .join(baboon_core::sessions::claude_project_folder(&baboon_core::sessions::canonical(&worktree)));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut lines = vec![json!({ "type": "user", "cwd": worktree, "timestamp": "2026-09-28T02:41:52Z", "message": { "content": "Split the work into a branch of its own, and say where it went" } }).to_string()];
+        for command in commands {
+            lines.push(json!({ "type": "assistant", "timestamp": "2026-09-28T02:42:00Z", "message": { "content": [{ "type": "tool_use", "name": "Bash", "input": { "command": command } }] } }).to_string());
+        }
+        std::fs::write(folder.join(format!("{id}.jsonl")), lines.join("\n") + "\n").unwrap();
+    };
+    let at = |f: &Fixture, slug: &str| f.path(&format!("api.worktrees/api.{slug}")).to_string_lossy().into_owned();
+    ran(
+        &f,
+        "parent",
+        "0a0a0a0a-0000-4000-8000-000000000011",
+        &[format!("WT={}; git worktree add -b child \"$WT\"", at(&f, "child")), format!("ls {}", at(&f, "bystander"))],
+    );
+    ran(
+        &f,
+        "child",
+        "0a0a0a0a-0000-4000-8000-000000000012",
+        &[format!("git worktree add {} && git worktree add {}", at(&f, "grandchild"), at(&f, "parent"))],
+    );
+
+    // Not asked: only the pod goes... so ask on the one that has them.
+    let done = f
+        .call("delete_pod", json!({ "pod": "parent", "delete_nested_pods": true, "delete_sessions": true, "stop_running": false }))
+        .unwrap();
+    assert_eq!(done["deleted"], "parent");
+    assert_eq!(done["nested_pods"], json!(["child", "grandchild"]));
+    for gone in ["parent", "child", "grandchild"] {
+        assert!(!f.path(&format!("api.worktrees/api.{gone}")).exists(), "{gone}");
+    }
+    assert!(f.path("api.worktrees/api.bystander").is_dir(), "a folder that was only mentioned is nobody's spinoff");
+    let slugs: Vec<String> = f.saved()["pods"].as_array().unwrap().iter().map(|p| p["slug"].as_str().unwrap().to_string()).collect();
+    assert_eq!(slugs, ["bystander"]);
+    let left: Vec<_> = walk(&f.home.join(".claude/projects")).into_iter().filter(|p| p.extension().is_some_and(|e| e == "jsonl")).collect();
+    assert!(left.is_empty(), "the transcripts of every pod that went: {left:?}");
+}
+
+fn walk(folder: &std::path::Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        if entry.path().is_dir() {
+            out.extend(walk(&entry.path()));
+        } else {
+            out.push(entry.path());
+        }
+    }
+    out
 }
 
 #[test]

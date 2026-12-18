@@ -294,6 +294,32 @@ pub fn messages(database: &Path, session_id: &str) -> Option<Vec<Message>> {
     Connection::open(database)?.messages(session_id)
 }
 
+/// The shell commands a session's replies ran that contain `needle` — the `command` of each
+/// `bash` tool call — for finding the worktrees an agent made (`spinoffs`). The byte match is
+/// SQLite's, on the row, so only replies that mention it are decoded at all.
+pub fn commands(database: &Path, session_id: &str, needle: &str) -> Option<Vec<String>> {
+    let connection = Connection::open(database)?;
+    let mut out = Vec::new();
+    let ok = connection.each(
+        "SELECT parts FROM messages WHERE session_id = ? AND role = 'assistant' AND instr(parts, ?) > 0",
+        &[session_id, needle],
+        |row| {
+            for (kind, data) in Parts::new(&row.text(0).unwrap_or_else(|| "[]".into())).items {
+                if kind != "tool_call" || data.get("name").and_then(Value::as_str) != Some("bash") {
+                    continue;
+                }
+                let input = data.get("input").and_then(Value::as_str).and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+                if let Some(command) =
+                    input.as_ref().and_then(|input| input.get("command")).and_then(Value::as_str).filter(|c| c.contains(needle))
+                {
+                    out.push(command.to_string());
+                }
+            }
+        },
+    );
+    ok.then_some(out)
+}
+
 /// What deleting one session takes: its sub-agents' sessions (Crush's own delete leaves them
 /// behind, orphaned) and what its messages occupy in the database. `None` when the database
 /// cannot be read or has no such session.

@@ -16,6 +16,7 @@ pub mod scan;
 pub mod sessions;
 pub mod shell;
 pub mod spend;
+pub mod spinoffs;
 pub mod stopping;
 pub mod time;
 pub mod transcript;

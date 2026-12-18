@@ -7,6 +7,7 @@ use baboon_core::models::{upper_uuid, IssueRef, Pod, Project, RepoConfig};
 use baboon_core::process::Provider;
 use baboon_core::sessions::{Host, Scanner, Session, SessionLogSet};
 use baboon_core::spend::{PodSpend, SessionSpend, SpendShare};
+use baboon_core::spinoffs::{Log, SpinoffScanner};
 use baboon_core::{naming, Engine};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -30,6 +31,8 @@ pub struct Api {
     /// The sessions the last scan found, by worktree path, and when that was.
     sessions: HashMap<String, Vec<Session>>,
     scanned: Option<(Instant, Vec<String>)>,
+    /// Reads the worktrees agents made for themselves out of their sessions' tool calls.
+    spinoffs: SpinoffScanner,
 }
 
 type Args = Map<String, Value>;
@@ -50,7 +53,7 @@ impl Api {
     }
 
     pub fn with_scanner(engine: Engine, scanner: Scanner) -> Api {
-        Api { engine, scanner, sessions: HashMap::new(), scanned: None }
+        Api { engine, scanner, sessions: HashMap::new(), scanned: None, spinoffs: SpinoffScanner::new() }
     }
 
     /// The agents whose logs are read: every one, unless switched off in Settings.
@@ -296,30 +299,83 @@ impl Api {
         Ok(json!({ "pod": self.pod_json(updated), "steps": Self::repo_steps_json(&steps) }))
     }
 
+    /// The pods a pod's own sessions made with `git worktree add`, and the pods *those* made,
+    /// and so on. A pod is listed once, never itself, and a cycle (two pods that each made the
+    /// other) ends the walk rather than repeating it. A log read before is read only where it
+    /// has grown.
+    fn nested_pods(&mut self, pod: &Pod) -> Vec<Pod> {
+        self.refresh_activity(false);
+        let Some(scan) = self.engine.scan() else { return Vec::new() };
+        let by_folder: HashMap<String, String> = scan.worktrees.values().flatten().map(|w| (w.folder_name(), w.path.clone())).collect();
+        let slug_of = |path: &str| {
+            scan.pod_slug_by_worktree_path.get(&baboon_core::sessions::canonical(path)).or_else(|| scan.pod_slug_by_worktree_path.get(path))
+        };
+        let mut out: Vec<Pod> = Vec::new();
+        let mut seen: Vec<String> = vec![pod.slug.clone()];
+        let mut queue = std::collections::VecDeque::from([pod.clone()]);
+        while let Some(next) = queue.pop_front() {
+            let transcripts: HashMap<String, Vec<Log>> = next
+                .member_paths()
+                .into_iter()
+                .map(|path| {
+                    let logs = self.sessions.get(&path).map(Vec::as_slice).unwrap_or(&[]).iter().filter_map(|session| {
+                        let crush_session = (session.provider == Provider::Crush).then(|| session.session_id.clone());
+                        Some(Log { path: session.transcript.clone()?, crush_session })
+                    });
+                    (path.clone(), logs.collect())
+                })
+                .collect();
+            if transcripts.values().all(Vec::is_empty) {
+                continue;
+            }
+            let created = self.spinoffs.folders(&transcripts, &by_folder);
+            let mut paths: Vec<&String> = created.values().flatten().collect();
+            paths.sort();
+            for path in paths {
+                let Some(found) = slug_of(path).and_then(|slug| scan.pods.iter().find(|p| p.slug == *slug)) else { continue };
+                if seen.contains(&found.slug) {
+                    continue;
+                }
+                seen.push(found.slug.clone());
+                out.push(found.clone());
+                queue.push_back(found.clone());
+            }
+        }
+        out
+    }
+
     fn delete_pod(&mut self, args: &Args) -> Result<Value, String> {
         self.engine.select_project_if_needed(text(args, "project"))?;
-        if flag(args, "delete_nested_pods", false) {
-            return Err("delete_nested_pods is not available in the Rust build yet; nothing was deleted".into());
-        }
         let pod = self.require_pod(args)?.clone();
-        // Which transcripts go with it, read while the folders are still there — and read per
+        let sessions_too = flag(args, "delete_sessions", false);
+        // The spun-off pods are read before anything goes; they are deleted first, then the pod.
+        let nested = if flag(args, "delete_nested_pods", false) { self.nested_pods(&pod) } else { Vec::new() };
+        let mut pods: Vec<&Pod> = nested.iter().collect();
+        pods.push(&pod);
+        // Which transcripts go with them, read while the folders are still there — and read per
         // worktree, so a folder that turns out not to be removable keeps its history.
         let mut logs_by_root: Vec<(String, SessionLogSet)> = Vec::new();
-        if flag(args, "delete_sessions", false) {
+        if sessions_too {
             let providers = self.enabled_providers();
-            for root in pod.member_paths() {
+            for root in pods.iter().flat_map(|each| each.member_paths()) {
                 let logs = self.scanner.session_logs(std::slice::from_ref(&root), &providers);
                 logs_by_root.push((root, logs));
             }
         }
-        let done = self.engine.delete_pod_reporting(&pod.slug, flag(args, "delete_branches", false), flag(args, "stop_running", true))?;
-        let mut errors = done.errors;
+        let mut errors: Vec<String> = Vec::new();
+        let mut removed: Vec<String> = Vec::new();
+        for each in &pods {
+            let done =
+                self.engine.delete_pod_reporting(&each.slug, flag(args, "delete_branches", false), flag(args, "stop_running", true))?;
+            errors.extend(done.errors);
+            removed.extend(done.removed);
+        }
         // After the folders, not before: a session writing to its log up to the last moment
         // still has that log taken, and nothing is deleted for a worktree that survived.
-        if flag(args, "delete_sessions", false) {
+        if sessions_too {
             let mut logs = SessionLogSet::default();
             for (root, set) in logs_by_root {
-                if done.removed.contains(&root) {
+                if removed.contains(&root) {
                     logs.add(set);
                 }
             }
@@ -330,8 +386,11 @@ impl Api {
         if !errors.is_empty() {
             return Err(errors.join("\n"));
         }
-        let worktrees = done.worktrees;
-        Ok(json!({ "deleted": pod.slug, "worktrees": worktrees }))
+        let mut answer = json!({ "deleted": pod.slug, "worktrees": pod.member_paths() });
+        if !nested.is_empty() {
+            answer["nested_pods"] = json!(nested.iter().map(|each| each.slug.as_str()).collect::<Vec<_>>());
+        }
+        Ok(answer)
     }
 
     fn create_repo(&mut self, args: &Args) -> Result<Value, String> {
