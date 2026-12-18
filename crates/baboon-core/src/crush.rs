@@ -17,11 +17,9 @@
 //! session's spend is its cost with the tokens blank (`SpendShare::tokens_unrecorded`). A
 //! session is deleted by `crush session delete`, never by a write from here.
 
-use crate::time::seconds_of;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 pub const FILE_NAME: &str = "crush.db";
@@ -75,20 +73,7 @@ pub fn registered_projects(global: &Path) -> Vec<Project> {
 
 // MARK: Whether anything changed
 
-/// A file's identity for invalidation: size, modification time and inode. Not a content hash.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct FileStamp {
-    pub size: u64,
-    pub modified: f64,
-    pub inode: u64,
-}
-
-impl FileStamp {
-    pub fn of(path: &Path) -> Option<FileStamp> {
-        let info = std::fs::metadata(path).ok()?;
-        Some(FileStamp { size: info.len(), modified: info.modified().map(seconds_of).unwrap_or(0.0), inode: info.ino() })
-    }
-}
+pub use crate::files::FileStamp;
 
 /// The database's stamp and its write-ahead log's: Crush appends to the WAL while it works, so
 /// the main file alone can sit still through a whole turn.

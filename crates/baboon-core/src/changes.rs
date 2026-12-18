@@ -476,6 +476,63 @@ pub fn files_of_commit(hash: &str, parent: Option<&str>, worktree_path: &str) ->
     .unwrap_or_default()
 }
 
+// MARK: As a tree
+
+/// One row of the changed files shown as the folder tree they sit in, the way an editor's
+/// "View as Tree" does: folders first, files under them, and a folder holding one folder and
+/// nothing else folded into a single row ("src/app/api").
+#[derive(Debug, Clone, PartialEq)]
+pub enum TreeRow {
+    Folder { path: String, name: String, level: usize },
+    File { file: ChangedFile, level: usize },
+}
+
+#[derive(Default)]
+struct Node {
+    folders: std::collections::HashMap<String, Node>,
+    files: Vec<ChangedFile>,
+}
+
+/// The rows of the tree, in display order. `collapsed` holds the folder paths folded shut.
+pub fn tree_rows(files: &[ChangedFile], collapsed: &std::collections::HashSet<String>) -> Vec<TreeRow> {
+    let mut root = Node::default();
+    for file in files {
+        let parts: Vec<&str> = file.path.split('/').filter(|part| !part.is_empty()).collect();
+        let mut node = &mut root;
+        for part in &parts[..parts.len().saturating_sub(1)] {
+            node = node.folders.entry(part.to_string()).or_default();
+        }
+        node.files.push(file.clone());
+    }
+    let mut out = Vec::new();
+    walk(&root, "", 0, collapsed, &mut out);
+    out
+}
+
+fn walk(node: &Node, path: &str, level: usize, collapsed: &std::collections::HashSet<String>, out: &mut Vec<TreeRow>) {
+    let mut names: Vec<&String> = node.folders.keys().collect();
+    names.sort_by(|a, b| crate::files::natural_compare(a, b));
+    for name in names {
+        let mut child = &node.folders[name];
+        let mut shown = name.clone();
+        let mut full = if path.is_empty() { name.clone() } else { format!("{path}/{name}") };
+        // A folder holding one folder and nothing else reads as one row with the two names.
+        while child.files.is_empty() && child.folders.len() == 1 {
+            let (only_name, only) = child.folders.iter().next().expect("one folder");
+            shown = format!("{shown}/{only_name}");
+            full = format!("{full}/{only_name}");
+            child = only;
+        }
+        out.push(TreeRow::Folder { path: full.clone(), name: shown, level });
+        if !collapsed.contains(&full) {
+            walk(child, &full, level + 1, collapsed, out);
+        }
+    }
+    let mut files: Vec<&ChangedFile> = node.files.iter().collect();
+    files.sort_by(|a, b| crate::files::natural_compare(a.file_name(), b.file_name()));
+    out.extend(files.into_iter().map(|file| TreeRow::File { file: file.clone(), level }));
+}
+
 // MARK: Parsing
 
 fn sorted(mut files: Vec<ChangedFile>) -> Vec<ChangedFile> {
@@ -721,6 +778,28 @@ mod tests {
         );
         assert!(parse_unified_diff("Binary files a/x.png and b/x.png differ\n", "x.png").is_binary);
         assert_eq!(parse_unified_diff("", "x").hunks.len(), 0);
+    }
+
+    #[test]
+    fn the_tree_puts_folders_first_folds_single_chains_and_hides_what_is_collapsed() {
+        let file =
+            |path: &str| ChangedFile { path: path.into(), status: Status::Modified, previous_path: None, staged: false, unstaged: true };
+        let folder = |path: &str, name: &str, level| TreeRow::Folder { path: path.into(), name: name.into(), level };
+        let leaf = |path: &str, level| TreeRow::File { file: file(path), level };
+        let files = [file("src/app/api/route.ts"), file("src/app/api/util.ts"), file("README.md"), file("src/index.ts")];
+        assert_eq!(
+            tree_rows(&files, &Default::default()),
+            [
+                folder("src", "src", 0),
+                folder("src/app/api", "app/api", 1),
+                leaf("src/app/api/route.ts", 2),
+                leaf("src/app/api/util.ts", 2),
+                leaf("src/index.ts", 1),
+                leaf("README.md", 0)
+            ]
+        );
+        let collapsed = ["src".to_string()].into();
+        assert_eq!(tree_rows(&[file("src/a.ts"), file("src/b.ts"), file("x.md")], &collapsed), [folder("src", "src", 0), leaf("x.md", 0)]);
     }
 
     struct Repo(PathBuf);

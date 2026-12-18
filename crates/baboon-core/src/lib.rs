@@ -5,7 +5,9 @@
 pub mod changes;
 pub mod crush;
 pub mod engine;
+pub mod files;
 pub mod git;
+pub mod history;
 pub mod jsonbytes;
 pub mod locks;
 pub mod logreader;
