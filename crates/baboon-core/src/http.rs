@@ -81,6 +81,44 @@ pub fn send(request: &Request) -> Result<Response, String> {
     Ok(Response { status, content_type, body })
 }
 
+/// A download is not read past this.
+pub const DOWNLOAD_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
+
+/// Sends a request and writes the answer's body to `file`, reporting how much has arrived as
+/// 0...1 when the size is known (the answer's own length, else `expected_size`). A status other
+/// than 200 writes nothing. The agent never forwards `Authorization` across a redirect: GitHub
+/// answers an asset's API address with a redirect to storage that must not receive it.
+pub fn download(request: &Request, file: &std::path::Path, expected_size: u64, mut progress: impl FnMut(f64)) -> Result<u16, String> {
+    let mut call = agent().request(request.method, &request.url).timeout(request.timeout);
+    for (name, value) in &request.headers {
+        call = call.set(name, value);
+    }
+    let response = match call.call() {
+        Ok(response) | Err(ureq::Error::Status(_, response)) => response,
+        Err(ureq::Error::Transport(error)) => return Err(error.to_string()),
+    };
+    let status = response.status();
+    if status != 200 {
+        return Ok(status);
+    }
+    let total = response.header("Content-Length").and_then(|l| l.parse::<u64>().ok()).filter(|l| *l > 0).unwrap_or(expected_size);
+    let mut out = std::fs::File::create(file).map_err(|error| error.to_string())?;
+    let mut reader = response.into_reader().take(DOWNLOAD_LIMIT);
+    let (mut buffer, mut written) = (vec![0u8; 64 * 1024], 0u64);
+    loop {
+        let count = reader.read(&mut buffer).map_err(|error| error.to_string())?;
+        if count == 0 {
+            break;
+        }
+        std::io::Write::write_all(&mut out, &buffer[..count]).map_err(|error| error.to_string())?;
+        written += count as u64;
+        if total > 0 {
+            progress((written as f64 / total as f64).min(1.0));
+        }
+    }
+    Ok(status)
+}
+
 /// `a=b&c=d` with everything but letters, digits and `-._~` escaped.
 pub fn query(items: &[(&str, &str)]) -> String {
     items.iter().map(|(name, value)| format!("{}={}", escape(name), escape(value))).collect::<Vec<_>>().join("&")

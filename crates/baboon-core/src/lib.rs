@@ -3,6 +3,7 @@
 //! app are built on this.
 
 pub mod board;
+pub mod branches;
 pub mod changes;
 pub mod crush;
 pub mod documents;
@@ -39,6 +40,7 @@ pub mod stopping;
 pub mod tickets;
 pub mod time;
 pub mod transcript;
+pub mod update;
 pub mod watcher;
 
 pub use engine::Engine;

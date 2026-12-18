@@ -329,6 +329,10 @@ impl GitHub {
         GitHub { api_base: api_base.trim_end_matches('/').to_string(), token: token.to_string() }
     }
 
+    pub fn api_base(&self) -> &str {
+        &self.api_base
+    }
+
     pub(crate) fn request(&self, request: Request, accept: &str) -> Request {
         let mut request = request
             .header("Accept", accept)

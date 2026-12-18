@@ -164,7 +164,7 @@ pub struct Engine {
     dir: PathBuf,
     pub state: PersistedState,
     pub(crate) scans: HashMap<Uuid, ScanResult>,
-    statuses: HashMap<String, WorktreeStatus>,
+    pub(crate) statuses: HashMap<String, WorktreeStatus>,
     /// Who holds each worktree, by path: what its lock file said at the last scan.
     locks: HashMap<String, LockState>,
     /// The room the Mac has, when a test says what it is; unset, the Mac is read each time.
