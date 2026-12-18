@@ -167,6 +167,8 @@ pub struct Engine {
     statuses: HashMap<String, WorktreeStatus>,
     /// Who holds each worktree, by path: what its lock file said at the last scan.
     locks: HashMap<String, LockState>,
+    /// The room the Mac has, when a test says what it is; unset, the Mac is read each time.
+    pub room: Option<crate::headroom::Headroom>,
 }
 
 /// What deleting a pod did: its folders, the ones that were really removed, and what failed.
@@ -183,7 +185,7 @@ impl Engine {
         // A restore left for this launch goes into place before anything is read.
         persistence::apply_pending_restore(dir);
         let state = persistence::load(dir)?;
-        Ok(Engine { dir: dir.to_path_buf(), state, scans: HashMap::new(), statuses: HashMap::new(), locks: HashMap::new() })
+        Ok(Engine { dir: dir.to_path_buf(), state, scans: HashMap::new(), statuses: HashMap::new(), locks: HashMap::new(), room: None })
     }
 
     pub fn save(&self) -> Result<(), String> {
@@ -316,6 +318,12 @@ impl Engine {
 
     // MARK: Pods
 
+    /// Why a new worktree cannot be made now (the disk is below Settings → Headroom's minimum),
+    /// or `None`. Reads the disk.
+    pub fn worktree_room_problem(&self) -> Option<String> {
+        self.room.unwrap_or_else(crate::headroom::Headroom::current).worktree_shortage(&self.headroom_limits())
+    }
+
     /// Makes a pod: a worktree per repository on one branch. Each repository is a step; one
     /// that fails does not stop the others. A creation that makes no worktree leaves no pod.
     pub fn create_pod(&mut self, project_id: Uuid, request: &PodRequest) -> Vec<Step> {
@@ -326,6 +334,17 @@ impl Engine {
             }
             return steps;
         };
+
+        // Every worktree is a whole checkout: none is made into a disk already short of the room
+        // Settings → Headroom keeps, whoever asks.
+        if let Some(problem) = self.worktree_room_problem() {
+            let reason = format!("Not made: {problem}.");
+            for step in &mut steps {
+                step.fail(reason.clone());
+                step.log.push(reason.clone());
+            }
+            return steps;
+        }
 
         // A repository with no commit has nothing to branch from: said before anything is made,
         // and when no repository is left, no record is made at all.

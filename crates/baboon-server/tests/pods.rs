@@ -44,7 +44,8 @@ impl Fixture {
         make_repo(&root, "api");
         make_repo(&root, "web");
         let state = json!({
-            "settings": { "themeID": "ember" },
+            // A test must not depend on this disk being roomy.
+            "settings": { "themeID": "ember", "headroom": { "minimumFreeDiskGB": 0 } },
             "selectedProjectID": "11111111-1111-1111-1111-111111111111",
             "projects": [{
                 "id": "11111111-1111-1111-1111-111111111111", "name": "Demo", "rootPath": root, "createdAt": "2026-12-18T00:00:00Z",
@@ -208,6 +209,27 @@ fn a_pod_none_of_whose_worktrees_was_made_leaves_nothing_behind() {
     assert_eq!(mixed["failed"], true);
     assert_eq!((mixed["steps"][0]["status"].as_str(), mixed["steps"][1]["status"].as_str()), (Some("failed"), Some("done")));
     assert_eq!(mixed["pod"]["worktrees"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn no_worktree_is_made_into_a_disk_short_of_the_room_kept_free() {
+    let mut f = Fixture::new("room");
+    // More than any disk has.
+    f.api.engine.state.extra["settings"]["headroom"]["minimumFreeDiskGB"] = json!(1_000_000);
+    let error = f.call("create_pod", json!({ "name": "Tight" })).unwrap_err();
+    assert!(error.contains("Not made: only ") && error.contains("Settings → Headroom keeps 1000000 GB free."), "{error}");
+    assert_eq!(f.saved()["pods"], json!([]));
+    assert!(!f.path("api.worktrees").exists());
+
+    // A read of the Mac a test hands in is the one used.
+    f.api.engine.state.extra["settings"]["headroom"]["minimumFreeDiskGB"] = json!(10);
+    f.api.engine.room =
+        Some(baboon_core::headroom::Headroom { pressure: baboon_core::headroom::Pressure::Normal, free_disk: Some(2_000_000_000) });
+    let error = f.call("create_pod", json!({ "name": "Tight" })).unwrap_err();
+    assert!(error.contains("only 2 GB is free on disk"), "{error}");
+    f.api.engine.room =
+        Some(baboon_core::headroom::Headroom { pressure: baboon_core::headroom::Pressure::Critical, free_disk: Some(64 << 30) });
+    assert_eq!(f.call("create_pod", json!({ "name": "Roomy" })).unwrap()["failed"], false, "memory alone never holds a worktree");
 }
 
 #[test]
