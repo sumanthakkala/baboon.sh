@@ -14,6 +14,7 @@ pub mod crush_transcript;
 pub mod deployments;
 pub mod documents;
 pub mod engine;
+pub mod explorer;
 pub mod files;
 pub mod git;
 pub mod github;
