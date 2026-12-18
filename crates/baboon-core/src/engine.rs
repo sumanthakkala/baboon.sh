@@ -173,6 +173,10 @@ pub struct Engine {
     pub reviews: crate::board::ReviewState,
     /// What Git Ops holds between reads of GitHub.
     pub deploys: crate::deployments::Board,
+    /// The stash, while the Grotto is on; nothing of it is read while it is off.
+    pub stash: Option<crate::stash::Stash>,
+    /// What is known of each personal space's folder: there or not, git's or not, its branch.
+    pub space_folders: HashMap<String, crate::spaces::FolderInfo>,
 }
 
 /// What deleting a pod did: its folders, the ones that were really removed, and what failed.
@@ -189,7 +193,14 @@ impl Engine {
         // A restore left for this launch goes into place before anything is read.
         persistence::apply_pending_restore(dir);
         let state = persistence::load(dir)?;
-        Ok(Engine {
+        let mut engine = Engine::with(dir, state);
+        engine.take_grotto_default();
+        engine.grotto_switched();
+        Ok(engine)
+    }
+
+    fn with(dir: &Path, state: PersistedState) -> Engine {
+        Engine {
             dir: dir.to_path_buf(),
             state,
             scans: HashMap::new(),
@@ -198,11 +209,18 @@ impl Engine {
             room: None,
             reviews: Default::default(),
             deploys: Default::default(),
-        })
+            stash: None,
+            space_folders: HashMap::new(),
+        }
     }
 
     pub fn save(&self) -> Result<(), String> {
         persistence::save(&self.dir, &self.state)
+    }
+
+    /// The app's data folder.
+    pub fn data_dir(&self) -> &Path {
+        &self.dir
     }
 
     pub(crate) fn save_quietly(&self) {

@@ -987,6 +987,7 @@ pub(crate) mod tests {
             is_main: main,
             is_locked: false,
             is_prunable: false,
+            is_repository: true,
         }
     }
 

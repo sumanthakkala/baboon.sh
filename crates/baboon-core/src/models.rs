@@ -278,6 +278,8 @@ pub struct Worktree {
     pub is_main: bool,
     pub is_locked: bool,
     pub is_prunable: bool,
+    /// False for a personal space's folder git does not own: nothing of git is asked there.
+    pub is_repository: bool,
 }
 
 impl Worktree {

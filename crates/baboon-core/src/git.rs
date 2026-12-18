@@ -38,6 +38,7 @@ pub fn parse_worktree_list(text: &str, repo_name: &str) -> Vec<Worktree> {
                 is_main: result.is_empty(),
                 is_locked: done.locked,
                 is_prunable: done.prunable,
+                is_repository: true,
             });
         }
     }
