@@ -8,6 +8,7 @@ pub mod board;
 pub mod branches;
 pub mod changes;
 pub mod claude_limits;
+pub mod conversation;
 pub mod crush;
 pub mod deployments;
 pub mod documents;

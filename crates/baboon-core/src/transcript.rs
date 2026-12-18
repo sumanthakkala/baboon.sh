@@ -16,6 +16,7 @@
 //! Not yet here (the conversation page's, stage 4): the typed detail of a tool call and the
 //! framed outcome of its result. An entry carries the call's name, one-line summary and input.
 
+use crate::conversation::{self, ToolDetail, ToolOutcome};
 use crate::process::Provider;
 use crate::time::parse_iso;
 use serde_json::{Map, Value};
@@ -50,6 +51,10 @@ pub struct Entry {
     /// Typed while the agent worked and not yet delivered.
     pub queued: bool,
     pub truncated: bool,
+    /// What a tool call was, typed from its input as the log was parsed.
+    pub tool: Option<ToolDetail>,
+    /// How a tool call went, read from the framing around its result.
+    pub outcome: Option<ToolOutcome>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -275,9 +280,19 @@ pub fn tool_summary(name: &str, input: &Object) -> String {
 fn entry(id: String, kind: Kind, text: &str, stamp: Option<f64>) -> Entry {
     if text.len() > TEXT_LIMIT {
         let cut = String::from_utf8_lossy(&text.as_bytes()[..TEXT_LIMIT]).into_owned();
-        return Entry { id, kind, text: format!("{cut}\n…"), timestamp: stamp, tool_id: None, queued: false, truncated: true };
+        return Entry {
+            id,
+            kind,
+            text: format!("{cut}\n…"),
+            timestamp: stamp,
+            tool_id: None,
+            queued: false,
+            truncated: true,
+            tool: None,
+            outcome: None,
+        };
     }
-    Entry { id, kind, text: text.to_string(), timestamp: stamp, tool_id: None, queued: false, truncated: false }
+    Entry { id, kind, text: text.to_string(), timestamp: stamp, tool_id: None, queued: false, truncated: false, tool: None, outcome: None }
 }
 
 fn pretty(object: &Object) -> String {
@@ -293,7 +308,27 @@ fn tool_call(id: String, block: &Object, stamp: Option<f64>) -> Entry {
     let input = object(block, "input").unwrap_or(&empty);
     let mut made = entry(id, Kind::ToolCall { name: name.to_string(), summary: tool_summary(name, input) }, &pretty(input), stamp);
     made.tool_id = string(block, "id").map(str::to_string);
+    made.tool = ToolDetail::from(name, input);
     made
+}
+
+/// One line for a Codex custom tool whose input is a string: the command inside an `exec`
+/// cell, the first file of a patch, else the input's first line.
+fn codex_cell_summary(name: &str, raw: &str) -> String {
+    if name == "exec" {
+        if let Some(command) = conversation::command_inside_cell(raw) {
+            return prefix(command.split('\n').find(|line| !line.is_empty()).unwrap_or(&command), 200);
+        }
+    }
+    if name == "apply_patch" || (name == "exec" && raw.contains("apply_patch(")) {
+        let patch = if name == "exec" { conversation::patch_inside_cell(raw).unwrap_or_default() } else { raw.to_string() };
+        let files = conversation::patch_files(&patch);
+        if let Some(first) = files.first() {
+            let file = first.path.rsplit('/').next().unwrap_or(&first.path);
+            return if files.len() == 1 { file.to_string() } else { format!("{file} and {} more", files.len() - 1) };
+        }
+    }
+    prefix(raw.split('\n').find(|line| !line.is_empty()).unwrap_or(""), 160)
 }
 
 fn append_user(raw: &str, id: String, stamp: Option<f64>, snapshot: &mut Snapshot) {
@@ -315,8 +350,10 @@ fn remove_queued(snapshot: &mut Snapshot, text: &str) {
 
 fn tool_result(id: String, block: &Object, stamp: Option<f64>) -> Entry {
     let is_error = block.get("is_error").and_then(Value::as_bool).unwrap_or(false);
-    let mut made = entry(id, Kind::ToolResult { is_error }, &block_text(block.get("content")), stamp);
+    let text = block_text(block.get("content"));
+    let mut made = entry(id, Kind::ToolResult { is_error }, &text, stamp);
     made.tool_id = string(block, "tool_use_id").map(str::to_string);
+    made.outcome = ToolOutcome::claude(&text, is_error);
     made
 }
 
@@ -490,17 +527,23 @@ fn parse_codex(record: &Object, line_offset: usize, snapshot: &mut Snapshot) {
                 let name = string(payload, "name").unwrap_or("tool");
                 let raw = string(payload, "arguments").or_else(|| string(payload, "input")).unwrap_or("");
                 let input = decode(raw.as_bytes());
-                // A custom tool's input is one string (a patch, a cell of code): its first line.
-                let summary = input.as_ref().map(|input| tool_summary(name, input)).unwrap_or_else(|| prefix(first_line(raw), 160));
+                let summary = input.as_ref().map(|input| tool_summary(name, input)).unwrap_or_else(|| codex_cell_summary(name, raw));
                 let text = input.as_ref().map(pretty).unwrap_or_else(|| raw.to_string());
                 let mut made = entry(id, Kind::ToolCall { name: name.to_string(), summary }, &text, stamp);
                 made.tool_id = string(payload, "call_id").map(str::to_string);
+                // A custom tool's input is one string (a patch, a cell of code): typed from that.
+                made.tool = match &input {
+                    Some(input) => ToolDetail::from(name, input),
+                    None => ToolDetail::from(name, &Object::from_iter([("input".to_string(), Value::String(raw.to_string()))])),
+                };
                 snapshot.entries.push(made);
                 snapshot.turn_in_progress = true;
             }
             Some("function_call_output" | "custom_tool_call_output") => {
-                let mut made = entry(id, Kind::ToolResult { is_error: false }, &block_text(payload.get("output")), stamp);
+                let (outcome, text) = ToolOutcome::codex(&block_text(payload.get("output")));
+                let mut made = entry(id, Kind::ToolResult { is_error: false }, &text, stamp);
                 made.tool_id = string(payload, "call_id").map(str::to_string);
+                made.outcome = outcome;
                 snapshot.entries.push(made);
             }
             _ => {}
@@ -576,7 +619,7 @@ fn parse_droid(record: &Object, line_offset: usize, snapshot: &mut Snapshot) {
 
 /// Parses the complete lines of `data`, whose first byte is at `base` in the file, and returns
 /// how many bytes they were. A trailing partial line waits for the rest.
-fn parse_lines(provider: Provider, data: &[u8], base: usize, snapshot: &mut Snapshot) -> usize {
+pub(crate) fn parse_lines(provider: Provider, data: &[u8], base: usize, snapshot: &mut Snapshot) -> usize {
     let mut offset = 0;
     while offset < data.len() {
         let Some(length) = data[offset..].iter().position(|byte| *byte == b'\n') else { break };
@@ -829,7 +872,7 @@ mod tests {
         assert_eq!(kinds(&codex), ["user", "thinking", "call", "call", "result", "system"]);
         assert_eq!(codex.entries[1].text, "one\n\ntwo");
         assert_eq!(codex.entries[2].kind, Kind::ToolCall { name: "shell".into(), summary: "ls -la".into() });
-        assert_eq!(codex.entries[3].kind, Kind::ToolCall { name: "apply_patch".into(), summary: "*** Begin Patch".into() });
+        assert_eq!(codex.entries[3].kind, Kind::ToolCall { name: "apply_patch".into(), summary: "a.rs".into() });
         assert_eq!((codex.turns, codex.turn_in_progress, codex.model.as_deref()), (1, false, Some("gpt-5.5")));
 
         let droid = snapshot(
