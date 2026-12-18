@@ -95,9 +95,11 @@ pub fn scan(project: &Project, records: &[PodRecord]) -> ScanResult {
             pods.push(Pod { slug: slug.to_string(), project_id: project.id, record: Some((*record).clone()), members: Vec::new() });
         }
     }
-    // Newest first, then by slug.
-    let mut keyed: Vec<(String, Pod)> = pods.into_iter().map(|p| (p.created_at(), p)).collect();
-    keyed.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.slug.cmp(&b.1.slug)));
-    result.pods = keyed.into_iter().map(|(_, p)| p).collect();
+    // Newest first. Creation times are saved to the second, so two pods made in one second tie:
+    // records are appended as pods are made, so the later record is the newer pod. Then by slug.
+    let position = |pod: &Pod| records.iter().position(|r| r.project_id == pod.project_id && r.slug == pod.slug);
+    let mut keyed: Vec<(String, Option<usize>, Pod)> = pods.into_iter().map(|p| (p.created_at(), position(&p), p)).collect();
+    keyed.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)).then_with(|| a.2.slug.cmp(&b.2.slug)));
+    result.pods = keyed.into_iter().map(|(_, _, p)| p).collect();
     result
 }

@@ -240,3 +240,14 @@ fn tools_this_build_cannot_run_say_so_and_unknown_ones_are_unknown() {
     assert_eq!(f.api.handle("nope", &Map::new()).unwrap_err(), "unknown method: nope");
     assert_eq!(f.call("list_pods", json!({ "project": "Other" })).unwrap_err(), "unknown project Other; projects: Demo");
 }
+
+#[test]
+fn pods_are_listed_newest_first_even_when_made_in_the_same_second() {
+    let mut f = Fixture::new("order");
+    for name in ["Zeta", "Alpha", "Mid"] {
+        f.call("create_pod", json!({ "name": name, "repos": ["web"] })).unwrap();
+    }
+    let pods = f.call("list_pods", json!({})).unwrap();
+    let slugs: Vec<&str> = pods.as_array().unwrap().iter().map(|p| p["slug"].as_str().unwrap()).collect();
+    assert_eq!(slugs, ["mid", "alpha", "zeta"]);
+}
