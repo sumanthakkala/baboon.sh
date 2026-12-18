@@ -1,0 +1,393 @@
+//! Everything an agent (the command line or an MCP client) can do, as tools over the engine.
+//!
+//! The tool list is `tools.json`: one definition for the socket, the command line and MCP.
+
+use baboon_core::engine::{PodRequest, RepoRequest, RepoTemplate, Step};
+use baboon_core::models::{upper_uuid, IssueRef, Pod, Project, RepoConfig};
+use baboon_core::{naming, Engine};
+use serde_json::{json, Map, Value};
+use std::sync::LazyLock;
+
+static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
+    let list: Value = serde_json::from_str(include_str!("../tools.json")).expect("tools.json is valid JSON");
+    list.as_array().cloned().expect("tools.json is a list")
+});
+
+/// Tools the Swift app has that need the window, the editor's windows, the agents' logs or a
+/// service sign-in, none of which this build has yet.
+const NOT_YET: [&str; 10] = [
+    "open_pod",
+    "minimize_pod",
+    "restore_pod",
+    "close_pod",
+    "list_sessions",
+    "list_servers",
+    "search_linear",
+    "search_jira",
+    "list_github_repos",
+    "clone_repo",
+];
+
+pub struct Api {
+    pub engine: Engine,
+}
+
+type Args = Map<String, Value>;
+
+fn text<'a>(args: &'a Args, key: &str) -> Option<&'a str> {
+    args.get(key).and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty())
+}
+
+fn flag(args: &Args, key: &str, default: bool) -> bool {
+    args.get(key).and_then(Value::as_bool).unwrap_or(default)
+}
+
+impl Api {
+    pub fn new(engine: Engine) -> Api {
+        Api { engine }
+    }
+
+    /// The socket's entry point.
+    pub fn handle(&mut self, method: &str, params: &Args) -> Result<Value, String> {
+        match method {
+            "ping" => Ok(json!({
+                "app": baboon_ipc::APP_NAME, "version": baboon_ipc::VERSION, "pid": std::process::id(),
+                "accessibility": false, "linear": false, "jira": false, "engine": "rust",
+            })),
+            "mcp.tools" => Ok(Value::Array(TOOLS.clone())),
+            "mcp.call" => {
+                let name = text(params, "name").ok_or("mcp.call requires name")?.to_string();
+                let empty = Map::new();
+                let arguments = params.get("arguments").and_then(Value::as_object).unwrap_or(&empty);
+                self.call_tool(&name, arguments)
+            }
+            // This build has no window to add a project from, so the socket can.
+            "project.add" => {
+                let root = text(params, "root").ok_or("project.add needs root, the folder that holds the repositories")?;
+                let root = baboon_core::canonical_path(&baboon_ipc::expand_tilde(root).to_string_lossy());
+                if !std::path::Path::new(&root).is_dir() {
+                    return Err(format!("{root} is not a folder"));
+                }
+                if let Some(existing) = self.engine.state.projects.iter().find(|p| baboon_core::canonical_path(&p.root_path) == root) {
+                    return Err(format!("{} is already the project {}", root, existing.name));
+                }
+                let fallback = std::path::Path::new(&root).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let name = text(params, "name").map(str::to_string).unwrap_or(fallback);
+                let id = self.engine.add_project(&name, &root);
+                let project = self.engine.state.projects.iter().find(|p| p.id == id).ok_or("the project was not added")?;
+                Ok(self.project_json(project))
+            }
+            "terminal.open" | "workbench.open" | "workbench.close" | "workbench.resume" | "windows.list" | "update.check"
+            | "update.install" => Err(format!("{method} is not available in the Rust build yet")),
+            // Tools can be called directly by name too.
+            other if Self::is_tool(other) => self.call_tool(other, params),
+            other => Err(format!("unknown method: {other}")),
+        }
+    }
+
+    fn is_tool(name: &str) -> bool {
+        TOOLS.iter().any(|t| t["name"] == name)
+    }
+
+    pub fn call_tool(&mut self, name: &str, args: &Args) -> Result<Value, String> {
+        if !Self::is_tool(name) {
+            return Err(format!("unknown tool: {name}"));
+        }
+        if NOT_YET.contains(&name) {
+            return Err(format!("{name} is not available in the Rust build yet"));
+        }
+        match name {
+            "list_projects" => Ok(Value::Array(self.engine.state.projects.iter().map(|p| self.project_json(p)).collect())),
+            "list_pods" => {
+                self.engine.select_project_if_needed(text(args, "project"))?;
+                Ok(Value::Array(self.engine.pods().iter().map(|p| self.pod_json(p)).collect()))
+            }
+            "get_pod" => {
+                self.engine.select_project_if_needed(text(args, "project"))?;
+                let key = text(args, "pod").ok_or("pod is required")?;
+                let pod = self.engine.find_pod(key).ok_or_else(|| format!("no pod matching {key}; use create_pod"))?;
+                Ok(self.pod_json(pod))
+            }
+            "create_pod" => self.create_pod(args),
+            "add_repo_to_pod" => self.add_repo_to_pod(args),
+            "delete_pod" => self.delete_pod(args),
+            "refresh" => {
+                self.engine.select_project_if_needed(text(args, "project"))?;
+                self.engine.refresh();
+                let project = self.engine.selected_project().map(|p| p.name.clone()).unwrap_or_default();
+                Ok(json!({ "pods": self.engine.pods().len(), "project": project }))
+            }
+            "create_repo" => self.create_repo(args),
+            other => Err(format!("unknown tool: {other}")),
+        }
+    }
+
+    // MARK: Tools
+
+    fn create_pod(&mut self, args: &Args) -> Result<Value, String> {
+        self.engine.select_project_if_needed(text(args, "project"))?;
+        let project = self.engine.selected_project().cloned().ok_or("no project configured in Baboon.sh")?;
+        let mut warnings: Vec<String> = Vec::new();
+        let (mut slug, name, mut branch);
+        if let Some(ticket) = text(args, "ticket") {
+            if naming::ticket_identifier(ticket).is_none() {
+                return Err("ticket must look like DEMO-123 or PROJ-42".into());
+            }
+            // No tracker is connected in this build, so the identifier names everything.
+            slug = ticket.to_lowercase();
+            name = ticket.to_uppercase();
+            branch = slug.clone();
+            warnings.push("no ticket tracker (Linear, Jira) is connected; used the identifier as slug and branch".into());
+        } else if let Some(raw) = text(args, "name") {
+            name = raw.to_string();
+            slug = naming::slug(raw);
+            branch = slug.clone();
+        } else {
+            return Err("pass ticket (e.g. DEMO-50) or name".into());
+        }
+        if let Some(s) = text(args, "slug") {
+            slug = naming::slug(s);
+        }
+        if let Some(b) = text(args, "branch") {
+            branch = b.to_string();
+        }
+        if slug.is_empty() {
+            return Err("could not derive a slug".into());
+        }
+
+        let named: Vec<&str> =
+            args.get("repos").and_then(Value::as_array).map(|list| list.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+        let repos: Vec<RepoConfig> = if named.is_empty() {
+            let defaults = project.default_repos();
+            if defaults.is_empty() {
+                return Err("no repositories given and the project has no defaults; pass repos or set defaults in the app".into());
+            }
+            defaults
+        } else {
+            let mut found = Vec::new();
+            for repo in named {
+                let config = project.repo(repo).cloned().ok_or_else(|| {
+                    let names: Vec<&str> = project.repos.iter().map(|r| r.name.as_str()).collect();
+                    format!("unknown repository {repo}; project has: {}", names.join(", "))
+                })?;
+                found.push(config);
+            }
+            found
+        };
+
+        let request = PodRequest {
+            slug: slug.clone(),
+            name,
+            branch,
+            issues: Vec::new(),
+            repos,
+            base_branch: text(args, "base").unwrap_or("").to_string(),
+        };
+        let steps = self.engine.create_pod(project.id, &request);
+        let pod = self.engine.pod(&slug).ok_or_else(|| Self::not_created(&steps))?;
+        if flag(args, "open", false) {
+            warnings.push("opening the pod in Cursor is not available in the Rust build yet".into());
+        }
+        Ok(json!({
+            "pod": self.pod_json(pod),
+            "steps": Self::repo_steps_json(&steps),
+            "warnings": warnings,
+            "failed": steps.iter().any(Step::is_failed),
+        }))
+    }
+
+    /// A creation that made nothing has no pod to answer with; its reasons are the answer.
+    fn not_created(steps: &[Step]) -> String {
+        let reasons: Vec<String> = steps.iter().filter(|s| s.is_failed()).map(|s| format!("{}: {}", s.title, s.status.words().1)).collect();
+        if reasons.is_empty() {
+            "pod was not created; see steps".into()
+        } else {
+            format!("pod was not created. {}", reasons.join(" "))
+        }
+    }
+
+    fn add_repo_to_pod(&mut self, args: &Args) -> Result<Value, String> {
+        self.engine.select_project_if_needed(text(args, "project"))?;
+        let pod = self.require_pod(args)?.clone();
+        let project = self.engine.selected_project().cloned().ok_or("no project configured in Baboon.sh")?;
+        let repo = text(args, "repo").and_then(|name| project.repo(name)).cloned().ok_or("unknown repository; see list_projects")?;
+        let branch = pod.branch().ok_or("Cannot add a repository to a detached pod.")?;
+        let request = PodRequest {
+            slug: pod.slug.clone(),
+            name: pod.name(),
+            branch,
+            issues: pod.issues().to_vec(),
+            repos: vec![repo],
+            base_branch: String::new(),
+        };
+        let steps = self.engine.create_pod(project.id, &request);
+        let updated = self.engine.pod(&pod.slug).ok_or("pod disappeared")?;
+        Ok(json!({ "pod": self.pod_json(updated), "steps": Self::repo_steps_json(&steps) }))
+    }
+
+    fn delete_pod(&mut self, args: &Args) -> Result<Value, String> {
+        self.engine.select_project_if_needed(text(args, "project"))?;
+        for unsupported in ["delete_sessions", "delete_nested_pods"] {
+            if flag(args, unsupported, false) {
+                return Err(format!("{unsupported} is not available in the Rust build yet; nothing was deleted"));
+            }
+        }
+        let pod = self.require_pod(args)?.clone();
+        let worktrees = self.engine.delete_pod(&pod.slug, flag(args, "delete_branches", false), flag(args, "stop_running", true))?;
+        Ok(json!({ "deleted": pod.slug, "worktrees": worktrees }))
+    }
+
+    fn create_repo(&mut self, args: &Args) -> Result<Value, String> {
+        self.engine.select_project_if_needed(text(args, "project"))?;
+        let project = self.engine.selected_project().cloned().ok_or("no project configured in Baboon.sh")?;
+        let raw = text(args, "name").unwrap_or("");
+        let name = naming::sanitize_repo_name(raw);
+        let adopt = flag(args, "adopt_existing_files", false);
+        if let Some(problem) = Engine::repo_name_problem(&project, &name, adopt) {
+            return Err(problem);
+        }
+        let template_name = args.get("template").and_then(Value::as_str).unwrap_or("readme");
+        let template = RepoTemplate::parse(template_name)
+            .ok_or_else(|| format!("unknown template {template_name}; use readme, agent-ready or empty"))?;
+        if text(args, "owner").is_some() {
+            return Err(
+                "publishing to GitHub is not available in the Rust build yet; leave owner out for a repository on this Mac only".into()
+            );
+        }
+        let request = RepoRequest {
+            name: name.clone(),
+            description: text(args, "description").unwrap_or("").to_string(),
+            branch: text(args, "branch").map(str::to_string),
+            template,
+            include_by_default: flag(args, "include_by_default", false),
+            adopt_existing_files: adopt,
+            pod: Self::pod_plan(args)?,
+        };
+        let result = self.engine.create_repo(project.id, &request);
+        let mut answer = json!({
+            "repo": name, "path": result.path, "created": result.created,
+            "failed": result.steps.iter().any(Step::is_failed),
+            "github_url": null,
+            "steps": result.steps.iter().map(|s| {
+                let (status, error) = s.status.words();
+                json!({ "step": s.title, "status": status, "error": error, "log": s.log })
+            }).collect::<Vec<_>>(),
+            "pod": null,
+        });
+        if let Some(pod) = result.pod_slug.as_deref().and_then(|slug| self.engine.pod(slug)) {
+            answer["pod"] = self.pod_json(pod);
+            answer["worktrees"] = json!(result.worktrees);
+        }
+        let mut warnings: Vec<String> = Vec::new();
+        if name != raw {
+            warnings.push(format!("the name was sanitized to {name}"));
+        }
+        if flag(args, "open", false) {
+            warnings.push("opening in Cursor is not available in the Rust build yet".into());
+        }
+        if !warnings.is_empty() {
+            answer["warnings"] = json!(warnings);
+        }
+        Ok(answer)
+    }
+
+    /// The pod a `create_repo` call asks for: "First steps" unless told otherwise.
+    fn pod_plan(args: &Args) -> Result<Option<(String, String)>, String> {
+        if flag(args, "no_pod", false) || args.get("pod") == Some(&Value::Bool(false)) {
+            return Ok(None);
+        }
+        let (mut name, mut branch) = ("First steps".to_string(), "first-steps".to_string());
+        match args.get("pod") {
+            Some(Value::Object(pod)) => {
+                if let Some(pod_name) = text(pod, "name") {
+                    name = pod_name.to_string();
+                    branch = naming::slug(pod_name);
+                }
+                if let Some(pod_branch) = text(pod, "branch") {
+                    branch = pod_branch.to_string();
+                }
+            }
+            Some(Value::String(pod_name)) if !pod_name.trim().is_empty() => {
+                name = pod_name.trim().to_string();
+                branch = naming::slug(&name);
+            }
+            _ => {}
+        }
+        if naming::slug(&name).is_empty() || branch.is_empty() {
+            return Err("the pod needs a name a folder can be made from".into());
+        }
+        Ok(Some((name, branch)))
+    }
+
+    fn require_pod(&self, args: &Args) -> Result<&Pod, String> {
+        let key = text(args, "pod").ok_or("pod is required")?;
+        self.engine.find_pod(key).ok_or_else(|| format!("no pod matching {key}"))
+    }
+
+    // MARK: JSON
+
+    fn repo_steps_json(steps: &[Step]) -> Value {
+        Value::Array(
+            steps
+                .iter()
+                .map(|s| {
+                    let (status, error) = s.status.words();
+                    json!({ "repo": s.title, "status": status, "error": error, "log": s.log })
+                })
+                .collect(),
+        )
+    }
+
+    fn project_json(&self, project: &Project) -> Value {
+        json!({
+            "id": upper_uuid::string(&project.id), "name": project.name, "root": project.root_path,
+            "worktreesSuffix": project.worktrees_suffix,
+            "selected": self.engine.selected_project().map(|p| p.id) == Some(project.id),
+            "repos": project.repos.iter().map(|r| json!({
+                "name": r.name, "path": project.repo_path(&r.name), "default": r.include_by_default,
+                "baseBranch": r.base_branch, "setupCommand": r.setup_command,
+            })).collect::<Vec<_>>(),
+        })
+    }
+
+    fn issue_json(issue: &IssueRef) -> Value {
+        json!({
+            "identifier": issue.identifier, "title": issue.title, "url": issue.url, "branchName": issue.branch_name,
+            "state": issue.state_name, "assignee": issue.assignee_name, "tracker": issue.tracker,
+        })
+    }
+
+    /// A share of spend with nothing in it. This build reads no agent logs yet, so every pod's
+    /// spend is this; the shape is the Swift app's, so a client need not care which answered.
+    fn no_spend() -> Value {
+        json!({
+            "cache_read": 0, "cache_write": 0, "cost_usd": 0, "input": 0, "output": 0, "priced": true,
+            "requests": 0, "thinking": 0, "tokens": 0, "tokens_recorded": true,
+        })
+    }
+
+    pub fn pod_json(&self, pod: &Pod) -> Value {
+        let project = self.engine.state.projects.iter().find(|p| p.id == pod.project_id).map(|p| p.name.as_str()).unwrap_or("");
+        json!({
+            "slug": pod.slug, "name": pod.name(), "project": project, "branch": pod.branch(),
+            "issues": pod.issues().iter().map(Self::issue_json).collect::<Vec<_>>(),
+            "worktrees": pod.members.iter().map(|m| {
+                let status = self.engine.status(&m.worktree.path);
+                json!({
+                    "repo": m.repo_name, "path": m.worktree.path, "branch": m.worktree.branch,
+                    "changedFiles": status.map(|s| s.changed_files).unwrap_or(0),
+                    "ahead": status.map(|s| s.ahead).unwrap_or(0),
+                    "behind": status.map(|s| s.behind).unwrap_or(0),
+                    "commitsOnBranch": status.map(|s| s.commits_on_branch).unwrap_or(0),
+                    "base": status.and_then(|s| s.base.clone()),
+                    "lock": { "state": "unlocked" },
+                    "pullRequest": null, "pullRequests": [], "spinoffPods": [],
+                })
+            }).collect::<Vec<_>>(),
+            "windows": { "open": 0, "minimized": 0 },
+            "missingOnDisk": pod.is_missing_on_disk(),
+            "pinned": pod.is_pinned(),
+            "spend": { "by_provider": [], "own": Self::no_spend(), "sessions": 0, "total": Self::no_spend() },
+        })
+    }
+}

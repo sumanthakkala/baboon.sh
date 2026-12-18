@@ -1,0 +1,10 @@
+[package]
+name = "baboon-ipc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+libc.workspace = true

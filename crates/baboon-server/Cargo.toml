@@ -1,0 +1,16 @@
+[package]
+name = "baboon-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "baboond"
+path = "src/main.rs"
+
+[dependencies]
+baboon-ipc = { path = "../baboon-ipc" }
+baboon-core = { path = "../baboon-core" }
+serde_json.workspace = true
+libc.workspace = true

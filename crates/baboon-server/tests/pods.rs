@@ -1,0 +1,242 @@
+//! The API end to end against disposable git repositories: what an agent asks, and what is on
+//! disk afterwards. Nothing here touches a real project or the real data folder.
+
+use baboon_core::Engine;
+use baboon_server::api::Api;
+use serde_json::{json, Map, Value};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+struct Fixture {
+    root: PathBuf,
+    home: PathBuf,
+    api: Api,
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("git runs");
+    assert!(status.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&status.stderr));
+}
+
+fn make_repo(root: &Path, name: &str) {
+    let dir = root.join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "-q", "-b", "main"]);
+    std::fs::write(dir.join("README.md"), format!("# {name}\n")).unwrap();
+    std::fs::write(dir.join(".gitignore"), ".env\n").unwrap();
+    std::fs::write(dir.join(".env"), "SECRET=1\n").unwrap();
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "first"]);
+}
+
+impl Fixture {
+    /// A project "Demo" with repositories `api` and `web`, both pre-selected for new pods.
+    fn new(label: &str) -> Fixture {
+        let base = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("baboon-api-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (root, home) = (base.join("proj"), base.join("home"));
+        std::fs::create_dir_all(&home).unwrap();
+        make_repo(&root, "api");
+        make_repo(&root, "web");
+        let state = json!({
+            "settings": { "themeID": "ember" },
+            "selectedProjectID": "11111111-1111-1111-1111-111111111111",
+            "projects": [{
+                "id": "11111111-1111-1111-1111-111111111111", "name": "Demo", "rootPath": root, "createdAt": "2026-12-18T00:00:00Z",
+                "copyEnvFiles": true, "fetchBeforeCreate": false, "worktreesSuffix": ".worktrees",
+                "repos": [{ "name": "api", "includeByDefault": true }, { "name": "web", "includeByDefault": true }]
+            }],
+            "pods": []
+        });
+        std::fs::write(home.join("state.json"), serde_json::to_vec(&state).unwrap()).unwrap();
+        let mut engine = Engine::open(&home).unwrap();
+        engine.refresh();
+        Fixture { root, home, api: Api::new(engine) }
+    }
+
+    fn call(&mut self, tool: &str, args: Value) -> Result<Value, String> {
+        self.api.call_tool(tool, args.as_object().unwrap_or(&Map::new()))
+    }
+
+    fn saved(&self) -> Value {
+        serde_json::from_slice(&std::fs::read(self.home.join("state.json")).unwrap()).unwrap()
+    }
+
+    fn path(&self, relative: &str) -> PathBuf {
+        self.root.join(relative)
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        if let Some(base) = self.root.parent() {
+            let _ = std::fs::remove_dir_all(base);
+        }
+    }
+}
+
+#[test]
+fn a_pod_is_a_worktree_per_repository_on_one_branch() {
+    let mut f = Fixture::new("create");
+    let made = f.call("create_pod", json!({ "name": "Fix the login flow" })).unwrap();
+    assert_eq!(made["failed"], false);
+    assert_eq!(made["pod"]["slug"], "fix-the-login-flow");
+    assert_eq!(made["pod"]["branch"], "fix-the-login-flow");
+    assert_eq!(made["steps"][0]["repo"], "api");
+    assert_eq!(made["steps"][1]["log"][0], "Created branch fix-the-login-flow from main");
+    assert_eq!(made["steps"][1]["log"][2], "Copied .env", "git-ignored env files follow into the worktree");
+    for repo in ["api", "web"] {
+        let worktree = f.path(&format!("{repo}.worktrees/{repo}.fix-the-login-flow"));
+        assert!(worktree.join("README.md").is_file());
+        assert!(worktree.join(".env").is_file());
+    }
+    // The record is saved, and what the engine does not read is still in the file.
+    let saved = f.saved();
+    assert_eq!(saved["pods"][0]["slug"], "fix-the-login-flow");
+    assert_eq!(saved["pods"][0]["name"], "Fix the login flow");
+    assert_eq!(saved["settings"]["themeID"], "ember");
+
+    // Found by slug whatever the case; changes show after a refresh.
+    std::fs::write(f.path("web.worktrees/web.fix-the-login-flow/new.txt"), "x").unwrap();
+    f.call("refresh", json!({})).unwrap();
+    let pod = f.call("get_pod", json!({ "pod": " FIX-THE-LOGIN-FLOW " })).unwrap();
+    assert_eq!(pod["worktrees"][1]["changedFiles"], 1);
+    assert_eq!(pod["worktrees"][0]["changedFiles"], 0);
+    assert_eq!(pod["worktrees"][0]["base"], "main");
+}
+
+#[test]
+fn a_ticket_names_the_pod_and_a_repository_can_join_later() {
+    let mut f = Fixture::new("ticket");
+    let made = f.call("create_pod", json!({ "ticket": "DEMO-77", "repos": ["web"] })).unwrap();
+    assert_eq!((made["pod"]["slug"].as_str(), made["pod"]["name"].as_str()), (Some("demo-77"), Some("DEMO-77")));
+    assert_eq!(made["warnings"][0], "no ticket tracker (Linear, Jira) is connected; used the identifier as slug and branch");
+    assert_eq!(made["pod"]["worktrees"].as_array().unwrap().len(), 1);
+
+    let joined = f.call("add_repo_to_pod", json!({ "pod": "demo-77", "repo": "api" })).unwrap();
+    let repos: Vec<&str> = joined["pod"]["worktrees"].as_array().unwrap().iter().map(|w| w["repo"].as_str().unwrap()).collect();
+    assert_eq!(repos, ["api", "web"], "members come in the project's repository order");
+    assert_eq!(f.saved()["pods"].as_array().unwrap().len(), 1, "joining a pod makes no second record");
+
+    assert_eq!(f.call("create_pod", json!({ "ticket": "not a ticket" })).unwrap_err(), "ticket must look like DEMO-123 or PROJ-42");
+    assert_eq!(f.call("create_pod", json!({})).unwrap_err(), "pass ticket (e.g. DEMO-50) or name");
+    assert_eq!(
+        f.call("create_pod", json!({ "name": "x", "repos": ["nope"] })).unwrap_err(),
+        "unknown repository nope; project has: api, web"
+    );
+}
+
+#[test]
+fn deleting_a_pod_removes_its_folders_and_only_then_forgets_it() {
+    let mut f = Fixture::new("delete");
+    f.call("create_pod", json!({ "name": "Gone soon" })).unwrap();
+    f.call("create_pod", json!({ "name": "Stays" })).unwrap();
+    // Uncommitted work does not stop a delete: the choice was made by asking for it.
+    std::fs::write(f.path("api.worktrees/api.gone-soon/scratch.txt"), "x").unwrap();
+
+    let gone = f.call("delete_pod", json!({ "pod": "gone-soon", "delete_branches": true, "stop_running": false })).unwrap();
+    assert_eq!(gone["deleted"], "gone-soon");
+    assert_eq!(gone["worktrees"].as_array().unwrap().len(), 2);
+    assert!(!f.path("api.worktrees/api.gone-soon").exists());
+    assert!(f.path("api.worktrees/api.stays").is_dir(), "another pod's folders are left alone");
+    let branches = Command::new("git").args(["branch", "--list"]).current_dir(f.path("api")).output().unwrap();
+    let branches = String::from_utf8_lossy(&branches.stdout).into_owned();
+    assert!(!branches.contains("gone-soon") && branches.contains("stays"), "{branches}");
+    let slugs: Vec<String> = f.saved()["pods"].as_array().unwrap().iter().map(|p| p["slug"].as_str().unwrap().to_string()).collect();
+    assert_eq!(slugs, ["stays"]);
+
+    assert_eq!(f.call("delete_pod", json!({ "pod": "gone-soon" })).unwrap_err(), "no pod matching gone-soon");
+    // A choice this build cannot honour refuses before anything is deleted.
+    assert!(f.call("delete_pod", json!({ "pod": "stays", "delete_sessions": true })).unwrap_err().contains("nothing was deleted"));
+    assert!(f.path("api.worktrees/api.stays").is_dir());
+}
+
+#[test]
+fn a_pod_none_of_whose_worktrees_was_made_leaves_nothing_behind() {
+    let mut f = Fixture::new("unborn");
+    // A repository with no commit has nothing to branch from.
+    let empty = f.path("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    git(&empty, &["init", "-q", "-b", "main"]);
+    f.call("refresh", json!({})).unwrap();
+
+    let error = f.call("create_pod", json!({ "name": "Nothing", "repos": ["empty"] })).unwrap_err();
+    assert!(error.contains("empty has no commits yet"), "{error}");
+    assert_eq!(f.saved()["pods"], json!([]), "there are no pods with no members");
+    assert!(!f.path("empty.worktrees").exists());
+
+    // With a repository that can be branched, the pod is made and the other one says why not.
+    let mixed = f.call("create_pod", json!({ "name": "Half", "repos": ["empty", "web"] })).unwrap();
+    assert_eq!(mixed["failed"], true);
+    assert_eq!((mixed["steps"][0]["status"].as_str(), mixed["steps"][1]["status"].as_str()), (Some("failed"), Some("done")));
+    assert_eq!(mixed["pod"]["worktrees"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_new_repository_ends_in_a_pod() {
+    let mut f = Fixture::new("repo");
+    let made = f.call("create_repo", json!({ "name": "My Service!", "template": "agent-ready", "description": "Does things" })).unwrap();
+    assert_eq!((made["repo"].as_str(), made["created"].as_bool(), made["failed"].as_bool()), (Some("My-Service"), Some(true), Some(false)));
+    assert_eq!(made["warnings"][0], "the name was sanitized to My-Service");
+    assert_eq!(made["pod"]["slug"], "first-steps");
+    let repo = f.path("My-Service");
+    assert_eq!(std::fs::read_to_string(repo.join("README.md")).unwrap(), "# My-Service\n\nDoes things\n");
+    assert_eq!(std::fs::read_to_string(repo.join("CLAUDE.md")).unwrap(), "@AGENTS.md\n");
+    assert!(f.path("My-Service.worktrees/My-Service.first-steps/AGENTS.md").is_file());
+    let names: Vec<String> =
+        f.saved()["projects"][0]["repos"].as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap().to_string()).collect();
+    assert_eq!(names, ["api", "My-Service", "web"], "it joins the project, in name order");
+
+    // An empty template still makes a commit: a pod branches from one.
+    let bare = f.call("create_repo", json!({ "name": "bare", "template": "empty", "no_pod": true })).unwrap();
+    assert_eq!((bare["pod"].is_null(), bare["failed"].as_bool()), (true, Some(false)));
+    let log = Command::new("git").args(["log", "--oneline"]).current_dir(f.path("bare")).output().unwrap();
+    assert!(String::from_utf8_lossy(&log.stdout).contains("Initial commit"));
+
+    assert_eq!(f.call("create_repo", json!({ "name": "web" })).unwrap_err(), "Demo already has a repository called web.");
+    assert!(f.call("create_repo", json!({ "name": "x", "owner": "someone" })).unwrap_err().contains("not available in the Rust build yet"));
+
+    // A folder taken over keeps its own files.
+    let taken = f.path("taken");
+    std::fs::create_dir_all(&taken).unwrap();
+    std::fs::write(taken.join("README.md"), "mine\n").unwrap();
+    assert!(f.call("create_repo", json!({ "name": "taken" })).unwrap_err().ends_with("exists and is not empty."));
+    let adopted = f.call("create_repo", json!({ "name": "taken", "adopt_existing_files": true, "no_pod": true })).unwrap();
+    assert_eq!(adopted["failed"], false);
+    assert_eq!(std::fs::read_to_string(taken.join("README.md")).unwrap(), "mine\n");
+}
+
+#[test]
+fn a_repository_cloned_by_hand_joins_on_refresh_and_a_hand_made_worktree_is_a_pod() {
+    let mut f = Fixture::new("refresh");
+    make_repo(&f.root, "later");
+    std::fs::create_dir_all(f.path("web.worktrees")).unwrap();
+    // The bare-slug folder name older versions and people use.
+    git(&f.path("web"), &["worktree", "add", "-q", "-b", "by-hand", f.path("web.worktrees/by-hand").to_str().unwrap()]);
+
+    let answer = f.call("refresh", json!({})).unwrap();
+    assert_eq!(answer, json!({ "pods": 1, "project": "Demo" }));
+    let projects = f.call("list_projects", json!({})).unwrap();
+    let names: Vec<&str> = projects[0]["repos"].as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["api", "later", "web"]);
+    let pod = f.call("get_pod", json!({ "pod": "by-hand" })).unwrap();
+    assert_eq!((pod["name"].as_str(), pod["branch"].as_str()), (Some("by-hand"), Some("by-hand")));
+}
+
+#[test]
+fn tools_this_build_cannot_run_say_so_and_unknown_ones_are_unknown() {
+    let mut f = Fixture::new("tools");
+    assert_eq!(f.call("open_pod", json!({ "pod": "x" })).unwrap_err(), "open_pod is not available in the Rust build yet");
+    assert_eq!(f.call("nope", json!({})).unwrap_err(), "unknown tool: nope");
+    let tools = f.api.handle("mcp.tools", &Map::new()).unwrap();
+    let names: Vec<&str> = tools.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names.len(), 18);
+    assert!(names.windows(2).all(|pair| pair[0] < pair[1]), "listed in name order");
+    assert_eq!(f.api.handle("nope", &Map::new()).unwrap_err(), "unknown method: nope");
+    assert_eq!(f.call("list_pods", json!({ "project": "Other" })).unwrap_err(), "unknown project Other; projects: Demo");
+}

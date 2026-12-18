@@ -1,0 +1,21 @@
+//! The engine under Baboon: projects, repositories, pods and their git worktrees, and the
+//! state file that remembers them. No window and no socket here; the server and the
+//! app are built on this.
+
+pub mod engine;
+pub mod git;
+pub mod models;
+pub mod naming;
+pub mod persistence;
+pub mod scan;
+pub mod shell;
+pub mod stopping;
+pub mod time;
+
+pub use engine::Engine;
+
+/// A path with its symlinks resolved (`/tmp` is `/private/tmp` on macOS); the path itself when
+/// it cannot be resolved, as for a folder that is not there yet.
+pub fn canonical_path(path: &str) -> String {
+    std::fs::canonicalize(path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.to_string())
+}

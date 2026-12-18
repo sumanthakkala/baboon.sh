@@ -1,0 +1,506 @@
+[
+  {
+    "description" : "Add another repository's worktree to an existing pod, on the pod's branch.",
+    "inputSchema" : {
+      "additionalProperties" : false,
+      "properties" : {
+        "pod" : {
+          "description" : "Pod slug or ticket id",
+          "type" : "string"
+        },
+        "project" : {
+          "description" : "Project name or id",
+          "type" : "string"
+        },
+        "repo" : {
+          "description" : "Repository folder name",
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "pod",
+        "repo"
+      ],
+      "type" : "object"
+    },
+    "name" : "add_repo_to_pod"
+  },
+  {
+    "description" : "Clone a repository from GitHub into a project and, by default, start a pod in it: git clone into the project's root (origin\/HEAD comes with the clone), the project rescanned so the repository joins it, then a pod on a branch of its own. Any repository the sign-in can see, by owner\/name or URL. Refused before anything happens when the project already has a repository by that folder name or the folder exists. After the clone nothing is undone: when the pod fails, the repository is still there and the step says why. Returns the path, the pod and its worktree paths.",
+    "inputSchema" : {
+      "additionalProperties" : false,
+      "properties" : {
+        "folder" : {
+          "description" : "Folder name in the project root (defaults to the repository's name)",
+          "type" : "string"
+        },
+        "include_by_default" : {
+          "description" : "Pre-select the repository for new pods of the project (default false)",
+          "type" : "boolean"
+        },
+        "no_pod" : {
+          "description" : "Make no pod, only the clone (default false)",
+          "type" : "boolean"
+        },
+        "open" : {
+          "description" : "Open the pod (or, with no pod, the main checkout) in Cursor when done (default false)",
+          "type" : "boolean"
+        },
+        "pod" : {
+          "description" : "The pod to start in (default {\"name\": \"First steps\", \"branch\": \"first-steps\"}); see no_pod for none",
+          "properties" : {
+            "branch" : {
+              "description" : "Branch (defaults to the slug)",
+              "type" : "string"
+            },
+            "name" : {
+              "description" : "Pod name; the folder slug is derived from it",
+              "type" : "string"
+            }
+          },
+          "type" : "object"
+        },
+        "project" : {
+          "description" : "Project name or id (defaults to the selected project)",
+          "type" : "string"
+        },
+        "repo" : {
+          "description" : "owner\/name, or a GitHub URL",
+          "type" : "string"
+        },
+        "ssh" : {
+          "description" : "Clone over SSH rather than HTTPS (default false)",
+          "type" : "boolean"
+        }
+      },
+      "required" : [
+        "repo"
+      ],
+      "type" : "object"
+    },
+    "name" : "clone_repo"
+  },
+  {
+    "description" : "Close the pod's Cursor windows (the worktrees stay on disk).",
+    "inputSchema" : {
+      "additionalProperties" : false,
+      "properties" : {
+        "pod" : {
+          "description" : "Pod slug or ticket id",
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "pod"
+      ],
+      "type" : "object"
+    },
+    "name" : "close_pod"
+  },
+  {
+    "description" : "Create a pod: a git worktree per repository for one task. Pass a ticket id from Linear or Jira (folder = ticket id lowercased; branch = Linear's suggested branch, or for Jira the key and summary slugged) or a free-form name. Fetches origin, branches from the repo's base branch, copies git-ignored .env files and runs each repo's setup command. If the pod already exists, missing repositories are added to it. Returns the worktree paths.",
+    "inputSchema" : {
+      "additionalProperties" : false,
+      "properties" : {
+        "base" : {
+          "description" : "Branch to start from (defaults to origin\/HEAD, e.g. main)",
+          "type" : "string"
+        },
+        "branch" : {
+          "description" : "Override the branch name",
+          "type" : "string"
+        },
+        "name" : {
+          "description" : "Free-form name when there is no ticket; the slug is derived from it",
+          "type" : "string"
+        },
+        "open" : {
+          "description" : "Also open the pod's repositories in Cursor when done (default false)",
+          "type" : "boolean"
+        },
+        "project" : {
+          "description" : "Project name or id (defaults to the selected project)",
+          "type" : "string"
+        },
+        "repos" : {
+          "description" : "Repository folder names to include. Defaults to the project's default repositories.",
+          "items" : {
+            "type" : "string"
+          },
+          "type" : "array"
+        },
+        "slug" : {
+          "description" : "Override the worktree folder name",
+          "type" : "string"
+        },
+        "ticket" : {
+          "description" : "Ticket identifier such as DEMO-50 (Linear) or PROJ-42 (Jira); looked up in whichever tracker is connected, Linear first (preferred)",
+          "type" : "string"
+        }
+      },
+      "required" : [
+
+      ],
+      "type" : "object"
+    },
+    "name" : "create_pod"
+  },
+  {
+    "description" : "Create a new repository in a project and, by default, a pod to work in it: a folder in the project's root under git with a first commit (always — a pod branches from a commit), optionally the same repository on GitHub (owner = your login or an organization) with origin pushed and origin\/HEAD set, then a pod on a branch of its own. Steps after the first commit do not undo it: when GitHub or the pod fails, the repository is still made and the step says what is left. Returns the repository's path, its GitHub URL, the pod and its worktree paths.",
+    "inputSchema" : {
+      "additionalProperties" : false,
+      "properties" : {
+        "adopt_existing_files" : {
+          "description" : "The folder already exists with files in it: make it the repository, its files in the first commit (default false: refused)",
+          "type" : "boolean"
+        },
+        "branch" : {
+          "description" : "Default branch (defaults to git's init.defaultBranch, else main)",
+          "type" : "string"
+        },
+        "description" : {
+          "description" : "One line for the README and GitHub",
+          "type" : "string"
+        },
+        "include_by_default" : {
+          "description" : "Pre-select the repository for new pods of the project (default false)",
+          "type" : "boolean"
+        },
+        "name" : {
+          "description" : "Repository name: the folder and, on GitHub, the repository (sanitized: letters, digits, . - _)",
+          "type" : "string"
+        },
+        "no_pod" : {
+          "description" : "Make no pod, only the repository (default false)",
+          "type" : "boolean"
+        },
+        "open" : {
+          "description" : "Open the pod (or, with no pod, the main checkout) in Cursor when done (default false)",
+          "type" : "boolean"
+        },
+        "owner" : {
+          "description" : "GitHub owner (your login or an organization) to create it under; omit for a local-only repository",
+          "type" : "string"
+        },
+        "pod" : {
+          "description" : "The pod to start in (default {\"name\": \"First steps\", \"branch\": \"first-steps\"}); see no_pod for none",
+          "properties" : {
+            "branch" : {
+              "description" : "Branch (defaults to the slug)",
+              "type" : "string"
+            },
+            "name" : {
+              "description" : "Pod name; the folder slug is derived from it",
+              "type" : "string"
+            }
+          },
+          "type" : "object"
+        },
+        "project" : {
+          "description" : "Project name or id (defaults to the selected project)",
+          "type" : "string"
+        },
+        "ssh" : {
+          "description" : "Point origin at the SSH URL rather than HTTPS (default false)",
+          "type" : "boolean"
+        },
+        "template" : {
+          "description" : "The first commit: readme (default), agent-ready (README, AGENTS.md, and CLAUDE.md containing @AGENTS.md), or empty (an empty commit)",
+          "enum" : [
+            "readme",
+            "agent-ready",
+            "empty"
+          ],
+          "type" : "string"
+        },
+        "visibility" : {
+          "description" : "On GitHub (default private)",
+          "enum" : [
+            "private",
+            "public"
+          ],
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "name"
+      ],
+      "type" : "object"
+    },
+    "name" : "create_repo"
+  },
+  {
+    "description" : "Delete a pod: stops everything running in its folders (hosted terminals and their agents, agents in other windows, servers, shells — unless stop_running is false), closes its Cursor windows, removes every worktree folder (uncommitted changes are lost) and optionally the git branches, the agents' session transcripts and the pods this one spun off. A worktree locked by a running agent stops the deletion, unless force is set.",
+    "inputSchema" : {
+      "additionalProperties" : false,
+      "properties" : {
+        "delete_branches" : {
+          "description" : "Also delete the branches (default false)",
+          "type" : "boolean"
+        },
+        "delete_nested_pods" : {
+          "description" : "Also delete the pods this pod's agents made for themselves with git worktree add, and the pods those made (default false)",
+          "type" : "boolean"
+        },
+        "delete_sessions" : {
+          "description" : "Also delete the agent session transcripts written in these folders — Claude Code, Codex and Droid logs and the files beside them, and Crush's sessions (deleted with `crush session delete`), never their memory or settings (default false)",
+          "type" : "boolean"
+        },
+        "force" : {
+          "description" : "Delete the pod even if a running agent has locked one of its worktrees (default false)",
+          "type" : "boolean"
+        },
+        "pod" : {
+          "description" : "Pod slug or ticket id",
+          "type" : "string"
+        },
+        "project" : {
+          "description" : "Project name or id",
+          "type" : "string"
+        },
+        "stop_running" : {
+          "description" : "Stop everything running in the pod's folders before they go (default true)",
+          "type" : "boolean"
+        }
+      },
+      "required" : [
+        "pod"
+      ],
+      "type" : "object"
+    },
+    "name" : "delete_pod"
+  },
+  {
+    "description" : "Get one pod by slug (e.g. demo-50) or ticket id (e.g. DEMO-50 in Linear, PROJ-42 in Jira). Returns worktree paths to work in. Errors if it does not exist; create it with create_pod.",
+    "inputSchema" : {
+      "additionalProperties" : false,
+      "properties" : {
+        "pod" : {
+          "description" : "Pod slug or ticket identifier (Linear or Jira)",
+          "type" : "string"
+        },
+        "project" : {
+          "description" : "Project name or id (defaults to the selected project)",
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "pod"
+      ],
+      "type" : "object"
+    },
+    "name" : "get_pod"
+  },
+  {
+    "description" : "List the repositories on GitHub that the app's GitHub sign-in can see (the user's own, those shared with them, and their organizations'), most recently pushed first, each with where it is already cloned on this Mac (project and folder), if anywhere. Use it to find a repository to clone with clone_repo.",
+    "inputSchema" : {
+      "additionalProperties" : false,
+      "properties" : {
+        "include_archived" : {
+          "description" : "Include archived repositories (default false)",
+          "type" : "boolean"
+        },
+        "include_forks" : {
+          "description" : "Include forks (default false)",
+          "type" : "boolean"
+        },
+        "limit" : {
+          "description" : "At most this many (default 50)",
+          "type" : "integer"
+        },
+        "owner" : {
+          "description" : "Only this owner's (a login or an organization)",
+          "type" : "string"
+        },
+        "query" : {
+          "description" : "Words to match in the name or description",
+          "type" : "string"
+        }
+      },
+      "required" : [
+
+      ],
+      "type" : "object"
+    },
+    "name" : "list_github_repos"
+  },
+  {
+    "description" : "List pods (one worktree per repository, grouped by slug) with their worktree paths, branches, git status and tickets (Linear or Jira). Use this to find where to work.",
+    "inputSchema" : {
+      "additionalProperties" : false,
+      "properties" : {
+        "project" : {
+          "description" : "Project name or id. Defaults to the project selected in the app.",
+          "type" : "string"
+        }
+      },
+      "required" : [
+
+      ],
+      "type" : "object"
+    },
+    "name" : "list_pods"
+  },
+  {
+    "description" : "List the projects configured in Baboon.sh (a project = a root folder containing git repositories) and which repositories each one includes by default.",
+    "inputSchema" : {
+      "additionalProperties" : false,
+      "properties" : {
+
+      },
+      "required" : [
+
+      ],
+      "type" : "object"
+    },
+    "name" : "list_projects"
+  },
+  {
+    "description" : "List the TCP ports that processes running inside a pod's worktrees (or every worktree of the project) are listening on: localhost URLs, the command, pid and folder — the dev servers, APIs and tools up right now.",
+    "inputSchema" : {
+      "additionalProperties" : false,
+      "properties" : {
+        "pod" : {
+          "description" : "Pod slug or ticket id; omit for every worktree of the project",
+          "type" : "string"
+        },
+        "project" : {
+          "description" : "Project name or id",
+          "type" : "string"
+        }
+      },
+      "required" : [
+
+      ],
+      "type" : "object"
+    },
+    "name" : "list_servers"
+  },
+  {
+    "description" : "List the coding-agent sessions (Claude Code, Codex, Droid, Crush) found in a pod's worktrees, or in every worktree of the project: which are running now and whether they are working or waiting, their titles, last prompts, transcripts and resume commands. Read from the CLIs' own logs (Crush's own database) and the process table; nothing is started or driven.",
+    "inputSchema" : {
+      "additionalProperties" : false,
+      "properties" : {
+        "pod" : {
+          "description" : "Pod slug or ticket id; omit for every worktree of the project",
+          "type" : "string"
+        },
+        "project" : {
+          "description" : "Project name or id",
+          "type" : "string"
+        }
+      },
+      "required" : [
+
+      ],
+      "type" : "object"
+    },
+    "name" : "list_sessions"
+  },
+  {
+    "description" : "Minimize the pod's Cursor windows.",
+    "inputSchema" : {
+      "additionalProperties" : false,
+      "properties" : {
+        "pod" : {
+          "description" : "Pod slug or ticket id",
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "pod"
+      ],
+      "type" : "object"
+    },
+    "name" : "minimize_pod"
+  },
+  {
+    "description" : "Open every repository of a pod in its own Cursor window (with a terminal when enabled in settings).",
+    "inputSchema" : {
+      "additionalProperties" : false,
+      "properties" : {
+        "pod" : {
+          "description" : "Pod slug or ticket id",
+          "type" : "string"
+        },
+        "project" : {
+          "description" : "Project name or id",
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "pod"
+      ],
+      "type" : "object"
+    },
+    "name" : "open_pod"
+  },
+  {
+    "description" : "Rescan git worktrees for the selected project and pick up newly cloned repositories (call after creating worktrees or repos by hand).",
+    "inputSchema" : {
+      "additionalProperties" : false,
+      "properties" : {
+        "project" : {
+          "description" : "Project name or id",
+          "type" : "string"
+        }
+      },
+      "required" : [
+
+      ],
+      "type" : "object"
+    },
+    "name" : "refresh"
+  },
+  {
+    "description" : "Bring the pod's minimized Cursor windows back.",
+    "inputSchema" : {
+      "additionalProperties" : false,
+      "properties" : {
+        "pod" : {
+          "description" : "Pod slug or ticket id",
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "pod"
+      ],
+      "type" : "object"
+    },
+    "name" : "restore_pod"
+  },
+  {
+    "description" : "Search Jira issues (summary and text, or a key like PROJ-123). With an empty query, lists the caller's open issues (assigned to them, not done).",
+    "inputSchema" : {
+      "additionalProperties" : false,
+      "properties" : {
+        "query" : {
+          "description" : "Search text or issue key",
+          "type" : "string"
+        }
+      },
+      "required" : [
+
+      ],
+      "type" : "object"
+    },
+    "name" : "search_jira"
+  },
+  {
+    "description" : "Search Linear issues (title text or an identifier like DEMO-123). With an empty query, lists the caller's open issues.",
+    "inputSchema" : {
+      "additionalProperties" : false,
+      "properties" : {
+        "query" : {
+          "description" : "Search text or ticket identifier",
+          "type" : "string"
+        }
+      },
+      "required" : [
+
+      ],
+      "type" : "object"
+    },
+    "name" : "search_linear"
+  }
+]
