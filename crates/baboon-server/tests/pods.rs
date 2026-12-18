@@ -317,6 +317,51 @@ fn servers_are_the_ports_listened_on_inside_the_worktrees_and_a_delete_stops_the
 }
 
 #[test]
+fn a_running_agents_lock_shows_on_the_pod_and_stops_its_deletion() {
+    let mut f = Fixture::new("locks");
+    f.call("create_pod", json!({ "name": "Shared", "repos": ["api"] })).unwrap();
+    let worktree = f.path("api.worktrees/api.shared");
+    let file = worktree.join(baboon_core::locks::FILE_NAME);
+    let lock = |f: &mut Fixture| {
+        f.call("refresh", json!({})).unwrap();
+        f.call("get_pod", json!({ "pod": "shared" })).unwrap()["worktrees"][0]["lock"].clone()
+    };
+    assert_eq!(lock(&mut f), json!({ "state": "unlocked" }));
+
+    // The owner has exited: reported as stale.
+    let mut finished = Command::new("/usr/bin/true").spawn().unwrap();
+    finished.wait().unwrap();
+    std::fs::write(&file, format!("tool: crush\npid: {}\n", finished.id())).unwrap();
+    assert_eq!(lock(&mut f), json!({ "state": "stale", "tool": "crush", "session": null, "pid": finished.id(), "since": null }));
+
+    // The owner is running (this test's own process stands in for it): held, and in the way.
+    let running = std::process::id();
+    std::fs::write(&file, format!("session: s-7\ntool: codex\npid: {running}\nstarted: 2026-03-04T05:06:07Z\n")).unwrap();
+    assert_eq!(
+        lock(&mut f),
+        json!({ "state": "held", "tool": "codex", "session": "s-7", "pid": running, "since": "2026-03-04T05:06:07Z" })
+    );
+    let error = f.call("delete_pod", json!({ "pod": "shared", "stop_running": false })).unwrap_err();
+    assert_eq!(error, "Locked by a running agent: api (codex). End that session first, or call again with force.");
+    assert!(worktree.is_dir());
+    f.call("delete_pod", json!({ "pod": "shared", "stop_running": false, "force": true })).unwrap();
+    assert!(!worktree.exists());
+}
+
+#[test]
+fn a_lock_left_by_an_exited_agent_does_not_stop_a_deletion() {
+    let mut f = Fixture::new("leftover-lock");
+    f.call("create_pod", json!({ "name": "Leftover", "repos": ["api"] })).unwrap();
+    let worktree = f.path("api.worktrees/api.leftover");
+    let mut finished = Command::new("/usr/bin/true").spawn().unwrap();
+    finished.wait().unwrap();
+    std::fs::write(worktree.join(baboon_core::locks::FILE_NAME), format!("pid: {}\n", finished.id())).unwrap();
+    f.call("refresh", json!({})).unwrap();
+    f.call("delete_pod", json!({ "pod": "leftover", "stop_running": false })).unwrap();
+    assert!(!worktree.exists());
+}
+
+#[test]
 fn the_pods_an_agent_spun_off_go_with_the_pod_when_asked() {
     let mut f = Fixture::new("nested");
     for name in ["Parent", "Child", "Grandchild", "Bystander"] {

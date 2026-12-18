@@ -6,6 +6,7 @@ pub mod crush;
 pub mod engine;
 pub mod git;
 pub mod jsonbytes;
+pub mod locks;
 pub mod logreader;
 pub mod models;
 pub mod naming;

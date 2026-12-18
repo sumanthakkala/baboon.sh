@@ -3,6 +3,7 @@
 //! The tool list is `tools.json`: one definition for the socket, the command line and MCP.
 
 use baboon_core::engine::{PodRequest, RepoRequest, RepoTemplate, Step};
+use baboon_core::locks::LockState;
 use baboon_core::models::{upper_uuid, IssueRef, Pod, Project, RepoConfig};
 use baboon_core::process::Provider;
 use baboon_core::sessions::{Host, Scanner, Session, SessionLogSet};
@@ -347,6 +348,12 @@ impl Api {
     fn delete_pod(&mut self, args: &Args) -> Result<Value, String> {
         self.engine.select_project_if_needed(text(args, "project"))?;
         let pod = self.require_pod(args)?.clone();
+        if !flag(args, "force", false) {
+            let held = self.locked_members(&pod);
+            if !held.is_empty() {
+                return Err(format!("Locked by a running agent: {}. End that session first, or call again with force.", held.join(", ")));
+            }
+        }
         let sessions_too = flag(args, "delete_sessions", false);
         // The spun-off pods are read before anything goes; they are deleted first, then the pod.
         let nested = if flag(args, "delete_nested_pods", false) { self.nested_pods(&pod) } else { Vec::new() };
@@ -527,7 +534,7 @@ impl Api {
                     "behind": status.map(|s| s.behind).unwrap_or(0),
                     "commitsOnBranch": status.map(|s| s.commits_on_branch).unwrap_or(0),
                     "base": status.and_then(|s| s.base.clone()),
-                    "lock": { "state": "unlocked" },
+                    "lock": lock_json(self.engine.lock(&m.worktree.path)),
                     "pullRequest": null, "pullRequests": [], "spinoffPods": [],
                 })
             }).collect::<Vec<_>>(),
@@ -573,6 +580,17 @@ fn spend_json(spend: &SessionSpend) -> Value {
         out["carried"] = share(&spend.carried);
     }
     out
+}
+
+/// The `lock` field of a worktree in `get_pod` and `list_pods`.
+fn lock_json(lock: &LockState) -> Value {
+    let (state, owner) = match lock {
+        LockState::Unlocked => return json!({ "state": "unlocked" }),
+        LockState::Held(owner) => ("held", owner),
+        LockState::Stale(owner) => ("stale", owner),
+    };
+    let since = owner.started.map(baboon_core::time::from_unix);
+    json!({ "state": state, "tool": owner.tool, "session": owner.session, "pid": owner.pid, "since": since })
 }
 
 /// The same for a pod: every session that has ever run in its worktrees, and the split by agent.

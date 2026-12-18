@@ -4,6 +4,7 @@
 //! One `Engine` is owned by one caller at a time (the server keeps it behind a lock), so
 //! operations never interleave and every save is in order.
 
+use crate::locks::{self, LockState};
 use crate::models::{compare_names, IssueRef, PersistedState, Pod, PodRecord, Project, RepoConfig, WorktreeStatus};
 use crate::scan::{self, ScanResult};
 use crate::{git, naming, persistence, shell, stopping};
@@ -136,6 +137,8 @@ pub struct Engine {
     pub state: PersistedState,
     scans: HashMap<Uuid, ScanResult>,
     statuses: HashMap<String, WorktreeStatus>,
+    /// Who holds each worktree, by path: what its lock file said at the last scan.
+    locks: HashMap<String, LockState>,
 }
 
 /// What deleting a pod did: its folders, the ones that were really removed, and what failed.
@@ -150,7 +153,7 @@ impl Engine {
     /// Opens the data folder. A state file that cannot be read is an error, never a fresh start.
     pub fn open(dir: &Path) -> Result<Engine, String> {
         let state = persistence::load(dir)?;
-        Ok(Engine { dir: dir.to_path_buf(), state, scans: HashMap::new(), statuses: HashMap::new() })
+        Ok(Engine { dir: dir.to_path_buf(), state, scans: HashMap::new(), statuses: HashMap::new(), locks: HashMap::new() })
     }
 
     pub fn save(&self) -> Result<(), String> {
@@ -231,6 +234,11 @@ impl Engine {
                 self.statuses.insert(path, status);
             }
         }
+        // Lock files are small; read as a batch with the statuses.
+        self.locks.retain(|path, _| !paths.contains(path));
+        for path in &paths {
+            self.locks.insert(path.clone(), locks::read(path));
+        }
         self.scans.insert(id, result);
     }
 
@@ -266,6 +274,10 @@ impl Engine {
             self.scan().map(|s| s.worktrees.values().flatten().map(|w| w.path.clone()).collect()).unwrap_or_default();
         paths.sort();
         Ok(paths)
+    }
+
+    pub fn lock(&self, worktree_path: &str) -> &LockState {
+        self.locks.get(worktree_path).unwrap_or(&LockState::Unlocked)
     }
 
     pub fn status(&self, worktree_path: &str) -> Option<&WorktreeStatus> {
