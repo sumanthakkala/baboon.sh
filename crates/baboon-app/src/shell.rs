@@ -361,6 +361,10 @@ pub struct Shell {
     /// The terminal apps installed and the default among them, as last asked: what the top
     /// bar's terminal menu lists.
     pub terminals: Option<baboon_server::api::TerminalChoices>,
+    /// The column (none: the unsplit window) and half a dragged strip tab is over.
+    pub column_drop: Option<(Option<Uuid>, bool)>,
+    /// The slot of the strip a dragged tab is over.
+    pub tab_drop: Option<usize>,
     /// The pane and zone a dragged page is over.
     pub pane_drop: Option<(Uuid, baboon_core::panes::DropZone)>,
     /// The unsaved files the app is asking about before it quits.
@@ -465,6 +469,8 @@ impl Shell {
             routines: crate::routines::RoutinesView::default(),
             pulse: crate::pulse::PulseView::default(),
             terminals: None,
+            column_drop: None,
+            tab_drop: None,
             pane_drop: None,
             quit_prompt: None,
             quit_allowed: false,
@@ -1375,7 +1381,21 @@ impl Render for Shell {
             .child(backdrop::backdrop(&palette))
             .child(topbar::bar(self, window, cx))
             .child(tabstrip::strip(self, cx))
-            .child(div().relative().flex_1().min_h_0().w_full().child(content))
+            .child(
+                crate::columns::hears_tab(div().id("window-page"), None, self.selection.is_split(), cx)
+                    .on_drop(cx.listener(|this, dragged: &crate::columns::DraggedTab, window, cx| {
+                        if let Some((beside, leading)) = this.column_drop.take() {
+                            let target = dragged.target.clone();
+                            this.run(Act::Column(crate::columns::ColumnAct::Drop { target, beside, leading }), window, cx);
+                        }
+                    }))
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(content)
+                    .children(crate::columns::drop_highlight(self, None, cx)),
+            )
             .children(crate::sheets::overlay(self, cx))
             .children(crate::reviews::overlay(self, cx))
             .children(crate::repo_sheets::overlay(self, cx))

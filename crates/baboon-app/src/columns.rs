@@ -37,6 +37,82 @@ pub enum ColumnAct {
     },
     /// The split button: the first page or tab not on screen, in a new column beside this one.
     Split(Uuid),
+    /// A strip tab let go over the window: beside that column (or what the unsplit window
+    /// shows), on the half it was over.
+    Drop {
+        target: Target,
+        beside: Option<Uuid>,
+        leading: bool,
+    },
+    /// A strip tab let go on the strip: it moves to that slot.
+    MoveTab {
+        target: Target,
+        slot: usize,
+    },
+}
+
+/// A tab of the strip, dragged: along the strip it moves, down into the window it opens beside
+/// what is there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DraggedTab {
+    pub target: Target,
+    pub title: String,
+    pub glyph: &'static str,
+}
+
+/// Where a tab ends up when let go at a slot of the strip (the count of tabs before the gap):
+/// its index once it has been taken out of where it was.
+pub fn slot_index(from: usize, slot: usize) -> usize {
+    if from < slot {
+        slot - 1
+    } else {
+        slot
+    }
+}
+
+/// The half of an area a point is over: whether it is the leading one, or `None` outside.
+pub fn half(bounds: gpui::Bounds<gpui::Pixels>, at: gpui::Point<gpui::Pixels>) -> Option<bool> {
+    bounds.contains(&at).then(|| at.x < bounds.origin.x + bounds.size.width / 2.0)
+}
+
+/// Makes a column, or the unsplit window's page, hear a strip tab dragged over it.
+pub fn hears_tab<E: gpui::InteractiveElement>(element: E, column: Option<Uuid>, split: bool, cx: &mut Context<Shell>) -> E {
+    element.on_drag_move::<DraggedTab>(cx.listener(move |this, event: &gpui::DragMoveEvent<DraggedTab>, _, cx| {
+        let target = event.drag(cx).target.clone();
+        let over = half(event.bounds, event.event.position);
+        let next = match over {
+            // The window's page hears every move; split, its columns answer for themselves.
+            Some(_) if column.is_none() && split => return,
+            Some(leading) if this.selection.can_open_to_side(&ColumnContent::Workbench(target)) => Some((column, leading)),
+            Some(_) => None,
+            None if column.is_none() || this.column_drop.is_some_and(|(over, _)| over == column) => None,
+            None => return,
+        };
+        if this.column_drop != next {
+            this.column_drop = next;
+            cx.notify();
+        }
+    }))
+}
+
+/// The half a dropped tab would take, in the accent.
+pub fn drop_highlight(shell: &Shell, column: Option<Uuid>, cx: &gpui::App) -> Option<Div> {
+    let (over, leading) = shell.column_drop.filter(|_| cx.has_active_drag())?;
+    if over != column {
+        return None;
+    }
+    let palette = &shell.palette;
+    Some(
+        div()
+            .absolute()
+            .top(pt(4.0))
+            .bottom(pt(4.0))
+            .map(|this| if leading { this.left(pt(4.0)).right(gpui::relative(0.5)) } else { this.left(gpui::relative(0.5)).right(pt(4.0)) })
+            .rounded(pt(8.0))
+            .bg(palette.accent.opacity(0.16))
+            .border_1()
+            .border_color(palette.accent.opacity(0.75)),
+    )
 }
 
 /// A divider between two columns, held: the widths under the pointer, written on release.
@@ -99,6 +175,23 @@ impl Shell {
                 match content {
                     ColumnContent::Main(view) => self.run(Act::ShowMainView(view), window, cx),
                     ColumnContent::Workbench(target) => self.run(Act::SelectTab(target), window, cx),
+                }
+            }
+            ColumnAct::Drop { target, beside, leading } => {
+                let content = ColumnContent::Workbench(target);
+                if self.selection.can_open_to_side(&content) {
+                    self.selection.open_to_side(&content, beside, leading);
+                    self.keep_selection();
+                    self.column_shown(window, cx);
+                }
+            }
+            ColumnAct::MoveTab { target, slot } => {
+                if let Some(from) = self.selection.open.iter().position(|tab| *tab == target) {
+                    let index = slot_index(from, slot);
+                    if index != from {
+                        self.selection.move_tab(&target, index);
+                        self.keep_selection();
+                    }
                 }
             }
             ColumnAct::Split(id) => {
@@ -296,8 +389,11 @@ pub fn view(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div 
                 .overflow_hidden()
                 // A press anywhere in the column focuses it first, whatever the press is for.
                 .capture_any_mouse_down(cx.listener(move |this, _, _, cx| this.focus_column(id, cx)))
+                .map(|this| hears_tab(this, Some(id), true, cx))
+                .relative()
                 .child(head(shell, id, &content, focused, cx))
-                .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(body)),
+                .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(body))
+                .children(drop_highlight(shell, Some(id), cx)),
         );
         if index + 1 < columns.len() {
             let held = shell.column_drag.as_ref().is_some_and(|drag| drag.index == index);

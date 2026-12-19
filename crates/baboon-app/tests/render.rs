@@ -585,6 +585,55 @@ fn a_row_or_a_tab_dragged_onto_a_pane_becomes_a_tab_there_or_splits_it() {
     assert_eq!(tabs(&mut window), [vec![graph, Page::Overview]]);
 }
 
+#[test]
+fn a_strip_tab_dragged_along_the_strip_moves_and_down_into_the_window_opens_beside() {
+    let snapshot = busy("cursor-dark");
+    let pod = pod_target(&snapshot);
+    let worktree = Target::Worktree { path: snapshot.groups[0].pods[0].members[0].worktree.path.clone() };
+    let (first, second) = (pod.clone(), worktree.clone());
+    let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| {
+        shell.selection.activate_workbench(&second);
+        shell.selection.activate_workbench(&first);
+    });
+    let open = |window: &mut Driven| window.read(|shell| shell.selection.open.clone());
+    assert_eq!(open(&mut window), [worktree.clone(), pod.clone()]);
+    // The pod's tab let go on the leading half of the first tab goes before it.
+    window.hold((300.0, 60.0), &[(280.0, 62.0), (90.0, 60.0)]);
+    assert_eq!(window.read(|shell| shell.tab_drop), Some(0));
+    window.release((90.0, 60.0));
+    assert_eq!(open(&mut window), [pod.clone(), worktree.clone()]);
+    assert_eq!(window.read(|shell| shell.selection.workbench.clone()), Some(pod.clone()), "moving a tab selects nothing");
+
+    // The tab showing, dragged down into the window: it is already what the window shows,
+    // so no half is offered and nothing happens.
+    window.hold((150.0, 60.0), &[(160.0, 90.0), (1100.0, 500.0)]);
+    assert_eq!(window.read(|shell| shell.column_drop), None);
+    window.release((1100.0, 500.0));
+    assert!(window.read(|shell| !shell.selection.is_split()));
+
+    // The other tab, held over the window's right half: that half is marked, and let go it
+    // opens there beside what was showing, with the focus.
+    window.hold((400.0, 60.0), &[(410.0, 90.0), (1100.0, 500.0)]);
+    assert_eq!(window.read(|shell| shell.column_drop), Some((None, false)));
+    window.picture("column-drop");
+    window.release((1100.0, 500.0));
+    let shape = |window: &mut Driven| {
+        window.read(|shell| {
+            let focused = shell.selection.focused_column;
+            let columns = shell.selection.columns.iter();
+            columns.map(|column| (shell.selection.content_of(column), Some(column.id) == focused)).collect::<Vec<_>>()
+        })
+    };
+    use baboon_core::window::ColumnContent::Workbench;
+    assert_eq!(shape(&mut window), [(Workbench(pod.clone()), false), (Workbench(worktree.clone()), true)]);
+    assert_eq!(window.read(|shell| shell.column_drop), None);
+
+    // A tab already in a column, let go over another: nothing is in two columns, the focus
+    // goes to the one it is in.
+    window.drag((150.0, 60.0), &[(160.0, 90.0), (800.0, 500.0)]);
+    assert_eq!(shape(&mut window), [(Workbench(pod), true), (Workbench(worktree), false)]);
+}
+
 /// What an agent's interface looks like in a terminal: colours, a box, a prompt.
 const AGENT_SCREEN: &str = concat!(
     "\x1b[38;5;208m \u{273b} \x1b[1mWelcome back\x1b[0m\r\n\r\n",

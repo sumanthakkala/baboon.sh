@@ -44,7 +44,7 @@ impl Dragged {
 }
 
 /// The small label that follows the pointer.
-struct Label {
+pub struct Label {
     title: SharedString,
     glyph: &'static str,
     at: Point<Pixels>,
@@ -83,11 +83,17 @@ pub trait PaneDraggable {
 
 impl PaneDraggable for Stateful<gpui::Div> {
     fn pane_draggable(self, palette: &Palette, dragged: Dragged) -> Self {
-        let (ink, fill, edge) = (palette.text(), palette.editor, palette.primary(0.2));
-        self.on_drag(dragged, move |dragged: &Dragged, _, _, cx: &mut App| {
-            let (title, glyph) = (SharedString::from(dragged.title.clone()), dragged.glyph);
-            cx.new(|_| Label { title, glyph, at: Point::default(), ink, fill, edge })
-        })
+        let label = label(palette);
+        self.on_drag(dragged, move |dragged: &Dragged, _, _, cx: &mut App| label(&dragged.title, dragged.glyph, cx))
+    }
+}
+
+/// Makes the label that follows the pointer, in a theme's colours.
+pub fn label(palette: &Palette) -> impl Fn(&str, &'static str, &mut App) -> gpui::Entity<Label> + 'static {
+    let (ink, fill, edge) = (palette.text(), palette.editor, palette.primary(0.2));
+    move |title: &str, glyph: &'static str, cx: &mut App| {
+        let title = SharedString::from(title.to_string());
+        cx.new(|_| Label { title, glyph, at: Point::default(), ink, fill, edge })
     }
 }
 
