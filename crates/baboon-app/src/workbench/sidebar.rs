@@ -646,7 +646,7 @@ fn small_caps(palette: &Palette, title: &str) -> AnyElement {
         .into_any_element()
 }
 
-pub fn sidebar(shell: &Shell, target: &Target, worktrees: &[Worktree], cx: &mut Context<Shell>) -> Div {
+pub fn sidebar(shell: &Shell, target: &Target, worktrees: &[Worktree], width: f32, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
     let layout = shell.selection.layout_for(Some(target));
     let showing = layout.focused_page();
@@ -684,7 +684,7 @@ pub fn sidebar(shell: &Shell, target: &Target, worktrees: &[Worktree], cx: &mut 
         .flex()
         .flex_col()
         .flex_none()
-        .w(pt(super::SIDEBAR_WIDTH))
+        .w(pt(width))
         .h_full()
         .bg(palette.surface.opacity(0.6))
         .child(

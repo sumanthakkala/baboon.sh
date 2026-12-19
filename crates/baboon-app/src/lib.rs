@@ -50,6 +50,7 @@ pub mod session_acts;
 pub mod settings;
 pub mod sheets;
 pub mod shell;
+pub mod splits;
 pub mod stash_thumbs;
 pub mod store;
 pub mod tabstrip;

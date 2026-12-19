@@ -14,9 +14,6 @@ use baboon_core::models::Worktree;
 use baboon_core::panes::{Page, Target};
 use gpui::{div, prelude::*, Context, Div, Window};
 
-/// The sidebar's width in points.
-pub const SIDEBAR_WIDTH: f32 = 290.0;
-
 /// The worktrees a tab is about: a pod's members, or the one folder.
 pub fn worktrees(snapshot: &Snapshot, target: &Target) -> Vec<Worktree> {
     match target {
@@ -65,15 +62,17 @@ pub fn page(shell: &Shell, target: &Target, width: f32, height: f32, window: &mu
     let palette = &shell.palette;
     let worktrees = worktrees(&shell.snapshot, target);
     let head = header::header(shell, target, &worktrees, width, cx);
-    let width = width - SIDEBAR_WIDTH - 1.0;
+    let total = width;
+    let sidebar_width = shell.split_width(crate::splits::Split::Workbench, total);
+    let width = width - sidebar_width - 1.0;
     let height = height - header::HEIGHT - 1.0;
     let body = div()
         .flex()
         .flex_1()
         .min_h_0()
         .w_full()
-        .child(sidebar::sidebar(shell, target, &worktrees, cx))
-        .child(div().flex_none().w(gpui::px(1.0)).h_full().bg(palette.primary(0.12)))
+        .child(sidebar::sidebar(shell, target, &worktrees, sidebar_width, cx))
+        .child(crate::splits::divider(shell, crate::splits::Split::Workbench, total, cx))
         .child(div().relative().flex_1().min_w_0().h_full().child(panes::tree(
             shell,
             target,

@@ -634,11 +634,9 @@ fn sidebar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         .flex_col()
         .flex_none()
         .gap(pt(2.0))
-        .w(pt(230.0))
+        .w(pt(shell.split_width(crate::splits::Split::GitOps, f32::INFINITY)))
         .h_full()
         .p(pt(10.0))
-        .border_r_1()
-        .border_color(palette.primary(0.08))
         .child(
             div()
                 .flex()
@@ -912,5 +910,10 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             None,
         )),
     };
-    div().flex().size_full().child(sidebar(shell, cx)).child(content)
+    div()
+        .flex()
+        .size_full()
+        .child(sidebar(shell, cx))
+        .child(crate::splits::divider(shell, crate::splits::Split::GitOps, f32::INFINITY, cx))
+        .child(content)
 }

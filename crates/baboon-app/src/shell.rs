@@ -475,6 +475,8 @@ pub struct Shell {
     pub reviews_checked: f64,
     /// A divider between panes being dragged: the split's shares as they are under the pointer.
     pub divider_drag: Option<DividerDrag>,
+    /// A sidebar's divider, while it is held.
+    pub split_drag: Option<crate::splits::SplitDrag>,
     /// A divider between two of the window's columns, held.
     pub column_drag: Option<crate::columns::ColumnDrag>,
     /// A pod being named again.
@@ -546,6 +548,7 @@ impl Shell {
             scripts_reading: Default::default(),
             focus_terminal: None,
             divider_drag: None,
+            split_drag: None,
             column_drag: None,
             rename: None,
             page_width: std::cell::Cell::new(None),
@@ -1621,6 +1624,7 @@ impl Render for Shell {
                     .child(content)
                     .children(crate::columns::drop_highlight(self, None, cx)),
             )
+            .children(crate::splits::overlay(self, cx))
             .children(crate::sheets::overlay(self, cx))
             .children(crate::reviews::overlay(self, cx))
             .children(crate::repo_sheets::overlay(self, cx))

@@ -122,7 +122,14 @@ fn fixture(theme: &str, scope: ProjectScope) -> Snapshot {
         favorite_themes: vec!["cursor-dark".into(), "ember".into()],
         zoom: 1.0,
         // A row of a running agent opens its conversation here, as these tests were written.
-        prefs: baboon_core::window::WindowPrefs { terminal_first: false, ..Default::default() },
+        // And the sidebar is as wide as it was when their clicks were placed.
+        prefs: baboon_core::window::WindowPrefs {
+            terminal_first: false,
+            workbench_sidebar: 290.0,
+            git_ops_sidebar: 240.0,
+            grotto_sidebar: 250.0,
+            ..Default::default()
+        },
         scope,
         kind: PodKind::Work,
         sort: PodSort::Newest,
@@ -5066,4 +5073,36 @@ fn the_sidebar_folds_in_three_steps_and_lists_changes_flat_or_as_a_tree() {
     window.run(baboon_app::Act::CycleSidebarFold);
     assert_eq!(window.read(|shell| shell.sidebar_fold()), SidebarFold::TreesFolded);
     assert!(rows(&mut window).is_empty());
+}
+
+/// A sidebar's divider drags: the width follows the pointer between the page's limits, lives
+/// in the drag until release, and is the stored setting after.
+#[test]
+fn a_sidebar_divider_drags_between_its_limits_and_the_width_is_kept() {
+    use baboon_app::splits::Split;
+    let snapshot = busy("cursor-dark");
+    let target = pod_target(&snapshot);
+    let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+    let width = |window: &mut Driven| window.read(|shell| shell.split_width(Split::Workbench, 1400.0));
+    assert_eq!(width(&mut window), 290.0);
+    window.update(|shell, cx| shell.begin_split_drag(Split::Workbench, 1400.0, 290.0, cx));
+    window.update(|shell, cx| shell.drag_split(350.0, cx));
+    assert_eq!(width(&mut window), 350.0);
+    // Held, the setting has not moved yet.
+    assert_eq!(window.read(|shell| shell.snapshot.prefs.workbench_sidebar), 290.0);
+    window.picture("sidebar-dragged-wider");
+    // Past either limit the divider stops.
+    window.update(|shell, cx| shell.drag_split(900.0, cx));
+    assert_eq!(width(&mut window), 460.0);
+    window.update(|shell, cx| shell.drag_split(0.0, cx));
+    assert_eq!(width(&mut window), 260.0);
+    window.update(|shell, cx| shell.drag_split(330.0, cx));
+    window.update(|shell, cx| shell.drop_split(cx));
+    assert!(window.read(|shell| shell.split_drag.is_none()));
+    assert_eq!(window.read(|shell| shell.snapshot.prefs.workbench_sidebar), 330.0);
+    assert_eq!(width(&mut window), 330.0);
+    // A narrow column leaves the page beside it its room first.
+    assert_eq!(Split::Workbench.clamped(460.0, 800.0), 379.0);
+    assert_eq!(Split::Workbench.clamped(460.0, 500.0), 260.0);
+    assert_eq!(Split::Grotto.clamped(100.0, f32::INFINITY), 220.0);
 }

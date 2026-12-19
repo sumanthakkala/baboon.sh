@@ -633,7 +633,7 @@ pub fn zoom_percent(zoom: f64) -> String {
 }
 
 /// The settings the window reads on every draw, taken off the engine with each snapshot.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct WindowPrefs {
     /// A click on a running agent's row opens its terminal; off, its conversation.
     pub terminal_first: bool,
@@ -647,6 +647,10 @@ pub struct WindowPrefs {
     pub check_updates: bool,
     /// A worktree's changes are a tree of folders; off, a list with each file's folder beside it.
     pub changes_as_tree: bool,
+    /// How wide each page's sidebar was last dragged, in points.
+    pub workbench_sidebar: f32,
+    pub git_ops_sidebar: f32,
+    pub grotto_sidebar: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -686,6 +690,9 @@ impl Default for WindowPrefs {
             click_opens: ClickOpens::Cursor,
             check_updates: true,
             changes_as_tree: false,
+            workbench_sidebar: 360.0,
+            git_ops_sidebar: 300.0,
+            grotto_sidebar: 260.0,
         }
     }
 }
@@ -704,6 +711,9 @@ impl crate::engine::Engine {
             auto_close_log: read("autoCloseOperationLog").and_then(Value::as_bool).unwrap_or(false),
             check_updates: read("checkForUpdatesOnLaunch").and_then(Value::as_bool).unwrap_or(true),
             changes_as_tree: read("changesViewAsTree").and_then(Value::as_bool).unwrap_or(false),
+            workbench_sidebar: read("workbenchSidebarWidth").and_then(Value::as_f64).unwrap_or(360.0) as f32,
+            git_ops_sidebar: read("gitOpsSidebarWidth").and_then(Value::as_f64).unwrap_or(300.0) as f32,
+            grotto_sidebar: read("grotto").and_then(|grotto| grotto.get("sidebarWidth")).and_then(Value::as_f64).unwrap_or(260.0) as f32,
             click_opens: match read("clickOpens").and_then(Value::as_str) {
                 Some("terminal") => ClickOpens::Terminal,
                 Some("both") => ClickOpens::Both,
