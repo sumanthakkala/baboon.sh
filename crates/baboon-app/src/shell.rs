@@ -297,6 +297,10 @@ pub enum Act {
     },
     RevealInFinder(String),
     CopyText(String),
+    /// Checks the pod's branch out again in a worktree that was left on another.
+    ReturnToPodBranch(String),
+    /// Opens or shuts the Overview's "How this works".
+    OverviewNote,
     /// A button of a Workbench tab's head.
     Header(crate::workbench::header::HeaderAct),
     Sheet(crate::sheets::SheetAct),
@@ -470,6 +474,8 @@ pub struct Shell {
     pub pets: crate::pets::PetsView,
     /// Pods being chosen on the Pods page, to delete together.
     pub pod_selection: baboon_core::pod_selection::PodSelection,
+    /// The Overview's "How this works" is open: shut until asked, and shut again at launch.
+    pub overview_note: bool,
     /// The terminal apps installed and the default among them, as last asked: what the top
     /// bar's terminal menu lists.
     pub terminals: Option<baboon_server::api::TerminalChoices>,
@@ -573,6 +579,7 @@ impl Shell {
         let mut shell = Shell {
             pets: crate::pets::PetsView::new(&snapshot.pets, 7),
             pod_selection: Default::default(),
+            overview_note: false,
             snapshot: Arc::new(snapshot),
             selection,
             search: String::new(),
@@ -1212,6 +1219,26 @@ impl Shell {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                 return;
             }
+            Act::OverviewNote => self.overview_note = !self.overview_note,
+            Act::ReturnToPodBranch(path) => {
+                self.ask_then(
+                    cx,
+                    move |api| api.return_to_pod_branch(&path),
+                    |shell, answer, cx| {
+                        // Git's refusal is said; "not safe now" needs no words, the button says why.
+                        if let Err(why) = answer {
+                            shell.sheet = Some(crate::sheets::Sheet::Question(crate::sheets::Question {
+                                title: "The branch could not be checked out".into(),
+                                detail: why,
+                                confirm: "OK".into(),
+                                destructive: false,
+                                act: None,
+                            }));
+                        }
+                        cx.notify();
+                    },
+                );
+            }
             Act::Popover(popover) => {
                 // Asked for again, the account on show goes away.
                 self.popover = match (&self.popover, popover) {
@@ -1575,6 +1602,9 @@ impl Shell {
             Act::SetTheme(id) => self.set_theme(id),
             Act::Refresh => {
                 self.refresh_engine();
+                // What runs, and what the agents in the open tabs made, looked at now rather
+                // than at the clock's next turn.
+                self.ask(|api| api.refresh_activity(true));
                 for path in self.changes.keys().cloned().collect::<Vec<_>>() {
                     self.load_changes(&path, cx);
                 }

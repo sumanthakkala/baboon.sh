@@ -190,33 +190,40 @@ fn banner(palette: &Palette, glyph: &'static str, tint: gpui::Hsla, title: Strin
         .children(buttons)
 }
 
+/// Accessibility not granted: Cursor's windows cannot be read or moved until it is.
+pub(crate) fn accessibility_banner(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
+    let palette = &shell.palette;
+    if !shell.asks_accessibility || shell.snapshot.windows_readable {
+        return None;
+    }
+    let settings = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+    Some(
+        banner(
+            palette,
+            "lock",
+            palette.accent,
+            "Allow Accessibility access to toggle Cursor windows".to_string(),
+            "Click Grant…, switch on Baboon.sh in System Settings, then Re-check.",
+            vec![
+                pill_button(palette, "accessibility-grant", None, "Grant…", true)
+                    .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenUrl(settings.into()), window, cx)))
+                    .into_any_element(),
+                pill_button(palette, "accessibility-recheck", None, "Re-check", false)
+                    .on_click(cx.listener(|this, _, window, cx| this.run(Act::Refresh, window, cx)))
+                    .into_any_element(),
+            ],
+        )
+        .into_any_element(),
+    )
+}
+
 /// What the page says before its pods: Accessibility not granted, pods on the old folder
 /// naming, worktrees open outside any pod, repositories a scan could not read.
 fn notices(shell: &Shell, cx: &mut Context<Shell>) -> Vec<AnyElement> {
     let palette = &shell.palette;
     let snapshot = &shell.snapshot;
     let mut out: Vec<AnyElement> = Vec::new();
-    if shell.asks_accessibility && !snapshot.windows_readable {
-        let settings = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
-        out.push(
-            banner(
-                palette,
-                "lock",
-                palette.accent,
-                "Allow Accessibility access to toggle Cursor windows".to_string(),
-                "Click Grant…, switch on Baboon.sh in System Settings, then Re-check.",
-                vec![
-                    pill_button(palette, "accessibility-grant", None, "Grant…", true)
-                        .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenUrl(settings.into()), window, cx)))
-                        .into_any_element(),
-                    pill_button(palette, "accessibility-recheck", None, "Re-check", false)
-                        .on_click(cx.listener(|this, _, window, cx| this.run(Act::Refresh, window, cx)))
-                        .into_any_element(),
-                ],
-            )
-            .into_any_element(),
-        );
-    }
+    out.extend(accessibility_banner(shell, cx));
     let legacy: Vec<(Uuid, String)> = snapshot
         .groups
         .iter()

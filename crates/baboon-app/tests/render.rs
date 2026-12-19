@@ -5869,3 +5869,54 @@ fn a_folder_with_files_is_adopted_as_a_new_repository_on_the_branch_asked_for() 
     drop(window);
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// A pod's card on the Overview says when its worktree was left on another branch and offers
+/// the way back, and links the pod an agent there made for itself.
+#[test]
+fn an_overview_card_offers_the_way_back_to_the_pods_branch_and_links_what_an_agent_made() {
+    let (mut api, base) = live_project("overview-card");
+    for name in ["Parent", "Child"] {
+        api.call_tool("create_pod", json!({ "name": name, "repos": ["api"] }).as_object().unwrap()).unwrap();
+    }
+    let at = |slug: &str| base.join(format!("proj/api.worktrees/api.{slug}")).to_string_lossy().into_owned();
+    let (parent, child) = (at("parent"), at("child"));
+    // What the agent ran, as its log records it: the parent made the child.
+    let folder =
+        base.join("home/.claude/projects").join(baboon_core::sessions::claude_project_folder(&baboon_core::sessions::canonical(&parent)));
+    std::fs::create_dir_all(&folder).unwrap();
+    let lines = [
+        json!({ "type": "user", "cwd": parent, "timestamp": "2026-09-28T02:41:52Z", "message": { "content": "Split the work into a branch of its own" } }),
+        json!({ "type": "assistant", "timestamp": "2026-09-28T02:42:00Z", "message": { "content": [{ "type": "tool_use", "name": "Bash", "input": { "command": format!("git worktree add -b child {child}") } }] } }),
+    ];
+    std::fs::write(folder.join("0a0a0a0a-0000-4000-8000-000000000021.jsonl"), lines.map(|line| line.to_string()).join("\n") + "\n")
+        .unwrap();
+    // And left the worktree on a branch of its own.
+    git(std::path::Path::new(&parent), &["checkout", "-q", "-b", "elsewhere"]);
+
+    let project = Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap();
+    let mut window = Driven::open_live(1400.0, 900.0, api);
+    window.until("the pods", move |shell| shell.pod(project, "parent").is_some() && shell.pod(project, "child").is_some());
+    window.run(baboon_app::Act::OpenPod { project, slug: "parent".into() });
+    // Refresh looks at what runs now, as the app's clock does every few seconds.
+    window.settle();
+    window.run(baboon_app::Act::Refresh);
+    let here = parent.clone();
+    window.until("the branch it was left on", move |shell| shell.snapshot.branch_away.get(&here) == Some(&("parent".to_string(), true)));
+    let here = parent.clone();
+    window.until("what the agent made", move |shell| {
+        shell.snapshot.spinoffs.get(&here).is_some_and(|made| made.len() == 1 && made[0].1 == "child" && made[0].2 == "Child")
+    });
+    window.run(baboon_app::Act::OverviewNote);
+    window.settle();
+    window.picture("overview-card-away");
+
+    // Back to the pod's branch: the worktree is clean and nothing works there.
+    window.run(baboon_app::Act::ReturnToPodBranch(parent.clone()));
+    let here = parent.clone();
+    window.until("the pod's branch again", move |shell| !shell.snapshot.branch_away.contains_key(&here));
+    let out = std::process::Command::new("git").arg("-C").arg(&parent).args(["branch", "--show-current"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "parent");
+    assert!(window.read(|shell| shell.sheet.is_none()), "nothing went wrong, so nothing is said");
+    drop(window);
+    let _ = std::fs::remove_dir_all(&base);
+}

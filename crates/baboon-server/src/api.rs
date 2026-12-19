@@ -63,6 +63,8 @@ pub struct Api {
     window: Option<Window>,
     /// Reads the worktrees agents made for themselves out of their sessions' tool calls.
     spinoffs: SpinoffScanner,
+    /// For each worktree in an open tab, the worktrees its agents made for themselves.
+    pub spinoffs_found: HashMap<String, Vec<String>>,
     /// Where the trackers' credentials are kept: the keychain in the app, memory in tests.
     secrets: Box<dyn Secrets>,
     /// Linear's address; a test points it at a stand-in.
@@ -255,6 +257,7 @@ impl Api {
             followed: Vec::new(),
             window: None,
             spinoffs: SpinoffScanner::new(),
+            spinoffs_found: HashMap::new(),
             secrets: Box::new(MemorySecrets::default()),
             linear_endpoint: tickets::LINEAR_ENDPOINT.into(),
             credentials: None,
@@ -942,6 +945,75 @@ impl Api {
         self.activity = activity;
         self.hosting.adopt_sessions(self.sessions.clone());
         self.scanned = Some((Instant::now(), roots));
+        self.refresh_spinoffs();
+    }
+
+    /// The folders of the tabs that are open: a pod's worktrees, a worktree, a space's folders.
+    fn tab_paths(&mut self) -> Vec<String> {
+        let window = self.window();
+        let mut paths: Vec<String> = Vec::new();
+        for target in window.open.iter().chain(window.workbench.as_ref()) {
+            let found: Vec<String> = match target {
+                Target::Pod { project_id, slug } => self
+                    .engine
+                    .pod_groups()
+                    .iter()
+                    .filter(|group| group.project.id == *project_id)
+                    .flat_map(|group| &group.pods)
+                    .find(|pod| pod.slug == *slug)
+                    .map(|pod| pod.member_paths())
+                    .unwrap_or_default(),
+                Target::Worktree { path } => vec![path.clone()],
+                Target::Space { id } => self
+                    .engine
+                    .space(id)
+                    .map(|space| self.engine.space_worktrees(&space).into_iter().map(|folder| folder.path).collect())
+                    .unwrap_or_default(),
+            };
+            for path in found {
+                if !paths.contains(&path) {
+                    paths.push(path);
+                }
+            }
+        }
+        paths
+    }
+
+    /// The worktrees the agents in the open tabs made for themselves: for each worktree, the
+    /// others its sessions created with `git worktree add`, believed only when the folder is a
+    /// worktree the scan knows. A log is read once, then only where it has grown; the tabs
+    /// that are open bound what is read at all.
+    pub fn refresh_spinoffs(&mut self) {
+        let paths = self.tab_paths();
+        let transcripts: HashMap<String, Vec<Log>> = paths
+            .iter()
+            .map(|path| {
+                let logs = self.sessions_at(path).iter().filter_map(|session| {
+                    let crush_session = (session.provider == Provider::Crush).then(|| session.session_id.clone());
+                    Some(Log { path: session.transcript.clone()?, crush_session })
+                });
+                (path.clone(), logs.collect::<Vec<Log>>())
+            })
+            .filter(|(_, logs)| !logs.is_empty())
+            .collect();
+        if transcripts.is_empty() {
+            self.spinoffs_found.clear();
+            return;
+        }
+        let by_folder: HashMap<String, String> =
+            self.engine.all_worktrees().into_iter().map(|worktree| (worktree.folder_name(), worktree.path.clone())).collect();
+        self.spinoffs_found = self.spinoffs.folders(&transcripts, &by_folder);
+    }
+
+    /// Checks the pod's branch out again in a worktree left on another: only with a clean
+    /// working tree and no agent at work there. `Ok(false)` when it was not safe.
+    pub fn return_to_pod_branch(&mut self, path: &str) -> Result<bool, String> {
+        self.refresh_activity(true);
+        let Some(worktree) = self.engine.all_worktrees().into_iter().find(|worktree| worktree.path == path).cloned() else {
+            return Ok(false);
+        };
+        let sessions = self.sessions_at(path).to_vec();
+        self.engine.return_to_pod_branch(&worktree, &sessions)
     }
 
     /// What the window is showing: the sessions on screen are being watched (while the app is

@@ -45,6 +45,7 @@ pub mod markdown_edit;
 pub mod models;
 pub mod naming;
 pub mod operations;
+pub mod overview;
 pub mod palette;
 pub mod panes;
 pub mod persistence;

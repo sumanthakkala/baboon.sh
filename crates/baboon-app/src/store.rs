@@ -59,6 +59,12 @@ pub struct Snapshot {
     pub locks: HashMap<String, LockState>,
     /// The pull requests opened from a worktree's branch, by its path: open first, then newest.
     pub pulls: HashMap<String, Vec<baboon_core::github::PullRequest>>,
+    /// A pod's worktree left on another branch than the pod's: that branch, and whether going
+    /// back is safe now (nothing uncommitted, no agent at work).
+    pub branch_away: HashMap<String, (String, bool)>,
+    /// The pods an agent in a worktree made for itself: project, slug and name, by the
+    /// worktree's path. Known for the tabs that are open.
+    pub spinoffs: HashMap<String, Vec<(uuid::Uuid, String, String)>>,
     /// Whether the desktop's windows can be read at all.
     pub windows_readable: bool,
     /// What the last scans could not read.
@@ -81,6 +87,8 @@ impl Snapshot {
         let mut live = HashMap::new();
         let mut stale_locks = std::collections::HashSet::new();
         let mut locks = HashMap::new();
+        let mut branch_away = HashMap::new();
+        let mut spinoffs = HashMap::new();
         let members = groups.iter().flat_map(|group| &group.pods).flat_map(|pod| &pod.members).map(|member| &member.worktree);
         let spaces: Vec<_> = engine
             .ordered_spaces()
@@ -104,6 +112,22 @@ impl Snapshot {
             }
             if let Some(status) = engine.status(path) {
                 statuses.insert(path.clone(), status.clone());
+            }
+            if let Some(branch) = engine.pod_branch_away(worktree) {
+                branch_away.insert(path.clone(), (branch, engine.can_return_to_pod_branch(worktree, api.sessions_at(path))));
+            }
+            if api.spinoffs_found.contains_key(path) {
+                let made: Vec<(uuid::Uuid, String, String)> = engine
+                    .spinoff_pods(worktree, &api.spinoffs_found)
+                    .into_iter()
+                    .filter_map(|pod| {
+                        let project = groups.iter().find(|group| group.pods.iter().any(|other| other.slug == pod.slug))?.project.id;
+                        Some((project, pod.slug.clone(), pod.name()))
+                    })
+                    .collect();
+                if !made.is_empty() {
+                    spinoffs.insert(path.clone(), made);
+                }
             }
             let items = api.live_items(path);
             if !items.is_empty() {
@@ -141,6 +165,8 @@ impl Snapshot {
             stale_locks,
             locks,
             pulls: engine.reviews.pull_request_lists.clone(),
+            branch_away,
+            spinoffs,
             windows_readable: engine.accessibility_trusted,
             scan_errors: engine.scan_errors(),
             attention: api.attention.events(),
