@@ -69,6 +69,8 @@ pub struct Snapshot {
     pub spinoffs: HashMap<String, Vec<(uuid::Uuid, String, String)>>,
     /// Whether the desktop's windows can be read at all.
     pub windows_readable: bool,
+    /// Open tabs whose pod, worktree or space is gone since: the window closes them.
+    pub gone: Vec<baboon_core::panes::Target>,
     /// What the last scans could not read.
     pub scan_errors: Vec<String>,
     /// What agents did that has not been seen yet, newest first.
@@ -173,6 +175,7 @@ impl Snapshot {
             branch_away,
             spinoffs,
             windows_readable: engine.accessibility_trusted,
+            gone: api.gone_tabs(),
             scan_errors: engine.scan_errors(),
             reviews_at_work: engine.reviews_at_work(),
             attention: api.attention.events(),

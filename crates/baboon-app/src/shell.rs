@@ -138,6 +138,10 @@ pub enum Act {
     ShowPage(usize),
     /// Folds or unfolds a head in the Workbench's sidebar.
     ToggleFoldKey(String),
+    /// Everything the sidebar shows of one repository, read again now: the head's re-read.
+    RefreshWorktree(String),
+    /// The worktree strip's menu for one worktree, at the pointer.
+    WorktreeMenu(String),
     /// Shows a page in the panes of the tab showing.
     Open {
         page: Page,
@@ -748,6 +752,14 @@ impl Shell {
         if self.selection.set_available(snapshot.available.clone()) {
             self.keep_selection();
         }
+        // The tabs of pods deleted, worktrees removed and spaces gone since are closed.
+        let gone: Vec<_> = snapshot.gone.iter().filter(|tab| self.selection.open.contains(tab)).cloned().collect();
+        for tab in &gone {
+            self.selection.close_tab(tab);
+        }
+        if !gone.is_empty() {
+            self.keep_selection();
+        }
         self.snapshot = Arc::new(snapshot);
         self.sync_pets(cx);
         self.sync_watching();
@@ -839,6 +851,26 @@ impl Shell {
                 self.docked_icons(cx);
                 self.docked_change(cx, |_| {});
             }
+        }
+    }
+
+    /// Everything the sidebar shows of one repository, read again now: its status, its changes,
+    /// its file tree and history when they are open, its scripts if never read, what runs.
+    pub(crate) fn refresh_worktree(&mut self, path: &str, cx: &mut Context<Self>) {
+        let at = path.to_string();
+        self.ask(move |api| {
+            api.engine.refresh_status(&at);
+            api.refresh_activity(true);
+        });
+        self.load_changes(path, cx);
+        if self.open_trees().iter().any(|open| open == path) {
+            self.read_tree(path, cx);
+        }
+        if self.graphs.contains_key(path) {
+            self.load_graph(path, cx);
+        }
+        if !self.scripts.contains_key(path) {
+            self.read_scripts(path, cx);
         }
     }
 
@@ -1802,6 +1834,20 @@ impl Shell {
             }
             Act::SetTheme(id) => self.set_theme_now(id),
             Act::Refresh => self.refresh_page(cx),
+            Act::RefreshWorktree(path) => self.refresh_worktree(&path, cx),
+            Act::WorktreeMenu(path) => {
+                let Some(target) = self.selection.workbench.clone() else { return };
+                let Some(worktree) =
+                    crate::workbench::worktrees(&self.snapshot, &target).into_iter().find(|worktree| worktree.path == path)
+                else {
+                    return;
+                };
+                if self.terminals.is_none() {
+                    self.terminal_act(crate::terminal_chooser::TerminalAct::Look, cx);
+                }
+                let items = crate::workbench::header::worktree_strip(self, &worktree);
+                self.open_menu(window.mouse_position(), items, cx);
+            }
             Act::ToggleFold(project) => {
                 if !self.unfolded.remove(&project) {
                     self.unfolded.insert(project);

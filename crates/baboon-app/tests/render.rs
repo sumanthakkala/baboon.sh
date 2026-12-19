@@ -4119,6 +4119,55 @@ fn settings_keep_the_commit_instruction_and_say_how_to_hook_the_command_up() {
 }
 
 #[test]
+fn a_repository_head_offers_its_strip_reads_itself_again_and_a_removed_worktree_closes_its_tab() {
+    let (api, base) = live_project("strip");
+    let main = base.join("proj/api").to_string_lossy().into_owned();
+    let side = base.join("proj/api.worktrees/api.side");
+    git(&base.join("proj/api"), &["worktree", "add", "-q", "-b", "side", side.to_str().unwrap()]);
+    let side = side.to_string_lossy().into_owned();
+    let old = base.join("proj/api.worktrees/api.old");
+    git(&base.join("proj/api"), &["worktree", "add", "-q", "-b", "old", old.to_str().unwrap()]);
+    let old = old.to_string_lossy().into_owned();
+    let mut window = Driven::open_live(1400.0, 880.0, api);
+    window.run(baboon_app::Act::Refresh);
+    let at = side.clone();
+    window.until("the new worktrees", move |shell| shell.snapshot.worktrees.contains_key(&at) && shell.snapshot.statuses.contains_key(&at));
+
+    // The head's "+" (and its right-click) is the worktree strip.
+    window.run(baboon_app::Act::OpenWorktree { path: main.clone() });
+    window.run(baboon_app::Act::WorktreeMenu(main.clone()));
+    let titles = window.read(|shell| {
+        shell.menu.as_ref().map(|menu| menu.items.iter().map(|item| item.title().to_string()).collect::<Vec<_>>()).unwrap_or_default()
+    });
+    assert!(titles.iter().any(|title| title.ends_with("Session Here")), "{titles:?}");
+    for wanted in ["New Terminal Here", "Open in Cursor", "Reveal in Finder", "Changes", "Commit Graph", "Copy Path"] {
+        assert!(titles.iter().any(|title| title == wanted), "{wanted} in {titles:?}");
+    }
+    window.picture("worktree-strip-menu");
+    window.run(baboon_app::Act::DismissMenu);
+
+    // Its re-read: a file written since shows in the worktree's status.
+    window.run(baboon_app::Act::OpenWorktree { path: side.clone() });
+    std::fs::write(std::path::Path::new(&side).join("new.txt"), "new\n").unwrap();
+    window.run(baboon_app::Act::RefreshWorktree(side.clone()));
+    let at = side.clone();
+    window.until("the status read again", move |shell| shell.snapshot.statuses.get(&at).is_some_and(|status| status.changed_files == 1));
+
+    // A worktree removed outside: its tab goes at the next Refresh.
+    window.run(baboon_app::Act::OpenWorktree { path: old.clone() });
+    let tab = baboon_core::panes::Target::Worktree { path: old.clone() };
+    let open = tab.clone();
+    assert!(window.read(move |shell| shell.selection.open.contains(&open)));
+    git(&base.join("proj/api"), &["worktree", "remove", "--force", &old]);
+    window.run(baboon_app::Act::Refresh);
+    let gone = tab.clone();
+    window.until("the tab closed", move |shell| !shell.selection.open.contains(&gone));
+    let main_tab = baboon_core::panes::Target::Worktree { path: main.clone() };
+    assert!(window.read(move |shell| shell.selection.open.contains(&main_tab)), "the other tab stays");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
 fn launch_at_login_is_kept_only_once_the_system_has_the_login_item() {
     use baboon_app::settings::SettingsAct;
     let (api, base) = live_project("login");

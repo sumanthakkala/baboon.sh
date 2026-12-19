@@ -1174,6 +1174,27 @@ impl Api {
         }
     }
 
+    /// The open tabs whose pod was deleted, whose worktree was removed or whose space is gone
+    /// since: the window closes them. A pod is gone only once its project has been scanned (a
+    /// project not read yet says nothing); a space's missing folder leaves its tab, which says
+    /// which folder is not there. Looks at the disk: never from the window's thread.
+    pub fn gone_tabs(&self) -> Vec<baboon_core::panes::Target> {
+        use baboon_core::panes::Target;
+        let Some(window) = &self.window else { return Vec::new() };
+        window
+            .open
+            .iter()
+            .filter(|tab| match tab {
+                Target::Pod { project_id, slug } => {
+                    self.engine.scan_of(*project_id).is_some_and(|scan| !scan.pods.iter().any(|pod| pod.slug == *slug))
+                }
+                Target::Worktree { path } => !std::path::Path::new(path).exists(),
+                Target::Space { id } => self.engine.stash.is_some() && self.engine.space(id).is_none(),
+            })
+            .cloned()
+            .collect()
+    }
+
     /// Keeps the window, writing the state file only when what it would hold changed.
     pub fn keep_window(&mut self, window: Window) {
         self.engine.set_window(&window);

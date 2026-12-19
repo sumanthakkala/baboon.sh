@@ -126,6 +126,53 @@ pub fn terminal_app(shell: &Shell, worktrees: &[Worktree]) -> Vec<MenuItem> {
     items
 }
 
+/// Everything to do with one worktree, from the "+" on its head in the sidebar or a
+/// right-click on that head: a session or a shell here, Cursor, a terminal window, the
+/// Finder, its pages, and — in a space with more than one folder — taking it out.
+pub fn worktree_strip(shell: &Shell, worktree: &Worktree) -> Vec<MenuItem> {
+    let path = worktree.path.clone();
+    let mut items: Vec<MenuItem> = shell
+        .snapshot
+        .providers
+        .iter()
+        .map(|provider| {
+            MenuItem::action(format!("New {} Session Here", provider.title()), Act::StartAgent { path: path.clone(), provider: *provider })
+        })
+        .collect();
+    items.push(MenuItem::action("New Terminal Here", Act::NewTerminal { path: path.clone() }));
+    items.push(MenuItem::Separator);
+    let open = shell.snapshot.windows.get(&path).is_some_and(|state| state.is_open());
+    items.push(MenuItem::action(
+        if open { "Bring Cursor Window to Front" } else { "Open in Cursor" },
+        Act::OpenInCursor(vec![path.clone()]),
+    ));
+    let terminal = shell
+        .terminals
+        .as_ref()
+        .and_then(|choices| choices.apps.iter().find(|app| Some(&app.bundle_id) == choices.default.as_ref()))
+        .map_or("a Terminal Window".to_string(), |app| app.name.clone());
+    items.push(MenuItem::action(format!("Open in {terminal}"), Act::OpenInTerminal(vec![path.clone()])));
+    items.push(MenuItem::action("Reveal in Finder", Act::RevealInFinder(path.clone())));
+    items.push(MenuItem::Separator);
+    if worktree.is_repository {
+        items.push(MenuItem::action("Changes", Act::Open { page: baboon_core::panes::Page::changes(&path), beside: false }));
+        items.push(MenuItem::action("Commit Graph", Act::Open { page: baboon_core::panes::Page::graph(&path), beside: false }));
+    }
+    items.push(MenuItem::action("Copy Path", Act::CopyText(path.clone())));
+    if let Some(Target::Space { id }) = shell.selection.workbench.as_ref() {
+        if let Some((space, _)) = shell.snapshot.spaces.iter().find(|(space, _)| space.id == *id) {
+            if space.folders.len() > 1 && space.folders.contains(&path) {
+                items.push(MenuItem::Separator);
+                items.push(MenuItem::action(
+                    format!("Take Folder Out of {}", space.name),
+                    Act::Grotto(GrottoAct::TakeOut { id: *id, path }),
+                ));
+            }
+        }
+    }
+    items
+}
+
 /// The rest: the pod's own menu, the space's, or the one worktree's.
 pub fn more(shell: &Shell, target: &Target, worktrees: &[Worktree]) -> Vec<MenuItem> {
     match target {

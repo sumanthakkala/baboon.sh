@@ -792,22 +792,36 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 cx,
             ));
             let in_cursor = shell.snapshot.windows.get(&path).is_some_and(|state| state.open > 0);
-            let cursor = div()
-                .size_full()
-                .opacity(0.0)
-                .group_hover(group.clone(), |style| style.opacity(1.0))
-                .child(mark(
-                    format!("sidebar-cursor-{index}"),
-                    icon("code").size(pt(12.0)).text_color(palette.secondary()).into_any_element(),
-                    if in_cursor {
-                        format!("Bring the Cursor window for {} to the front", worktree.repo_name)
-                    } else {
-                        format!("Open {} in Cursor", worktree.repo_name)
-                    },
-                    Act::OpenInCursor(vec![path.clone()]),
-                    cx,
-                ))
-                .into_any_element();
+            marks = marks.child(mark(
+                format!("sidebar-cursor-{index}"),
+                icon("code").size(pt(12.0)).text_color(palette.secondary()).into_any_element(),
+                if in_cursor {
+                    format!("Bring the Cursor window for {} to the front", worktree.repo_name)
+                } else {
+                    format!("Open {} in Cursor", worktree.repo_name)
+                },
+                Act::OpenInCursor(vec![path.clone()]),
+                cx,
+            ));
+            marks = marks.child(mark(
+                format!("sidebar-reread-{index}"),
+                icon("refresh").size(pt(11.0)).text_color(palette.secondary()).into_any_element(),
+                format!("Re-read {}: changes, files, history, what runs", worktree.repo_name),
+                Act::RefreshWorktree(path.clone()),
+                cx,
+            ));
+            // The strip's menu: kept in the trailing slot whether or not the pointer is here.
+            let add = mark(
+                format!("sidebar-add-{index}"),
+                icon("plus").size(pt(12.0)).text_color(palette.secondary()).into_any_element(),
+                format!(
+                    "Start something in {}: an agent session or a terminal inside Baboon.sh, Cursor, a terminal window",
+                    worktree.repo_name
+                ),
+                Act::WorktreeMenu(path.clone()),
+                cx,
+            )
+            .into_any_element();
             let body = div()
                 .flex()
                 .items_center()
@@ -819,7 +833,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 .child(div().flex_1().min_w_0().truncate().text_size(pt(11.5)).text_color(palette.secondary()).child(branch))
                 .child(marks)
                 .into_any_element();
-            let add = cursor;
+            let menu_path = path.clone();
             row(
                 palette,
                 id,
@@ -833,6 +847,15 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
             )
             .group(group)
             .mt(pt(if index == 0 { 6.0 } else { 10.0 }))
+            // The same list the "+" opens, so a right-click on the head reaches the Finder
+            // without knowing which button carries the menu.
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.run(Act::WorktreeMenu(menu_path.clone()), window, cx)
+                }),
+            )
             .on_click(toggle(fold_key("collapsed", &path), cx))
             .into_any_element()
         }

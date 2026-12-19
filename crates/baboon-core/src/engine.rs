@@ -400,6 +400,11 @@ impl Engine {
         }
     }
 
+    /// One project's last scan, selected or not; `None` until it has been scanned.
+    pub fn scan_of(&self, project: Uuid) -> Option<&ScanResult> {
+        self.scans.get(&project)
+    }
+
     pub fn scan(&self) -> Option<&ScanResult> {
         self.selected_project().and_then(|p| self.scans.get(&p.id))
     }
