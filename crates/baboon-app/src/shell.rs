@@ -208,6 +208,7 @@ pub enum Act {
     CopyText(String),
     Sheet(crate::sheets::SheetAct),
     Repos(crate::repos::ReposAct),
+    Burn(crate::burn::BurnAct),
     StopProcess {
         pid: i32,
         force: bool,
@@ -285,6 +286,8 @@ pub struct Shell {
     pub(crate) watching_operations: bool,
     /// The Repositories page shows only worktrees with uncommitted changes.
     pub repos_dirty_only: bool,
+    /// Silicon Burn's last scan and what the page shows of it.
+    pub burn: crate::burn::BurnView,
     /// A divider between panes being dragged: the split's shares as they are under the pointer.
     pub divider_drag: Option<DividerDrag>,
     /// What the window holds about each worktree's changes, by the worktree's path.
@@ -348,6 +351,7 @@ impl Shell {
             operations: Default::default(),
             watching_operations: false,
             repos_dirty_only: false,
+            burn: crate::burn::BurnView::default(),
             changes: Default::default(),
             files: Default::default(),
             talks: Default::default(),
@@ -390,6 +394,19 @@ impl Shell {
 
     fn edit(&mut self, change: impl FnOnce(&mut Snapshot)) {
         change(Arc::make_mut(&mut self.snapshot));
+    }
+
+    /// Whether a real engine is behind this window; a window drawn from a fixed snapshot has none.
+    pub(crate) fn has_engine(&self) -> bool {
+        self.store.is_some()
+    }
+
+    /// A main page came to the front, or is still there at a tick: what it shows is brought up
+    /// to date when it has gone old.
+    fn page_shown(&mut self, view: MainView, cx: &mut Context<Self>) {
+        if view == MainView::SiliconBurn && self.burn.is_old() {
+            self.refresh_burn(false, cx);
+        }
     }
 
     pub(crate) fn ask(&self, job: impl FnOnce(&mut baboon_server::api::Api) + Send + 'static) {
@@ -724,6 +741,10 @@ impl Shell {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                 return;
             }
+            Act::Burn(act) => {
+                self.burn_act(act, cx);
+                return;
+            }
             Act::Repos(act) => {
                 self.repos_act(act, window, cx);
                 return;
@@ -762,6 +783,9 @@ impl Shell {
             Act::Tick => {
                 self.read_talks(cx);
                 self.read_graphs(cx);
+                if self.selection.workbench.is_none() {
+                    self.page_shown(self.selection.main_view, cx);
+                }
                 // An output page that lost its tab stops being followed.
                 let open: std::collections::HashSet<i32> = match self.selection.workbench {
                     Some(_) => self
@@ -848,12 +872,14 @@ impl Shell {
                     self.selection.show_main_view(view);
                     self.selection.show_all_pods();
                     self.keep_selection();
+                    self.page_shown(view, cx);
                 }
             }
             Act::ShowMainView(view) => {
                 self.selection.show_main_view(view);
                 self.selection.show_all_pods();
                 self.keep_selection();
+                self.page_shown(view, cx);
             }
             Act::ShowAll => {
                 self.selection.show_all_pods();
@@ -997,6 +1023,7 @@ impl Render for Shell {
             None => match self.selection.main_view {
                 MainView::Pods => pods::page(self, window, cx).into_any_element(),
                 MainView::Repos => crate::repos::page(self, cx).into_any_element(),
+                MainView::SiliconBurn => crate::burn::page(self, cx).into_any_element(),
                 other => crate::controls::empty_state(&palette, "grid", other.title(), "This page is on its way in the Rust app.", None)
                     .into_any_element(),
             },

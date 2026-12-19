@@ -1332,6 +1332,191 @@ fn a_pod_is_made_from_the_sheet_opened_and_deleted_again() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A provider's month, made up: a figure a day that rises towards today.
+fn burnt(provider: baboon_core::process::Provider, now: f64, scale: i64) -> baboon_core::usage::ProviderUsage {
+    use baboon_core::pricing::Tokens;
+    use baboon_core::usage::{DayUsage, LimitWindow, ModelUsage, ProjectUsage, ProviderUsage, SessionUsage};
+    let today = (now / 86_400.0).floor() * 86_400.0;
+    let days = (0..24)
+        .map(|back| {
+            let amount = scale * (30 - back) * (1 + back % 3);
+            let tokens = Tokens { input: amount, cache_read: amount * 6, cache_write: amount / 2, output: amount / 4, reasoning: 0 };
+            let model = |name: &str, share: i64| ModelUsage {
+                model: name.into(),
+                tokens: Tokens {
+                    input: tokens.input / share,
+                    cache_read: tokens.cache_read / share,
+                    cache_write: tokens.cache_write / share,
+                    output: tokens.output / share,
+                    reasoning: 0,
+                },
+                requests: 40 / share,
+                cost_usd: amount as f64 / 90_000.0 / share as f64,
+                unpriced: false,
+            };
+            DayUsage {
+                day: today - back as f64 * 86_400.0,
+                tokens,
+                requests: 40 + back,
+                cost_usd: amount as f64 / 90_000.0,
+                models: vec![model("claude-opus-5", 2), model("claude-sonnet-5", 2)],
+            }
+        })
+        .rev()
+        .collect();
+    ProviderUsage {
+        detected: true,
+        file_count: 132,
+        days,
+        sessions: (0..5)
+            .map(|index| SessionUsage {
+                id: format!("sess-{index}"),
+                project: "demo/api".into(),
+                title: Some(["Fix the login loop", "Billing export", "Search ranking", "Docs pass", "Review #42"][index].into()),
+                last_activity: now - index as f64 * 5_400.0,
+                tokens: Tokens { input: 40_000 * scale / 1000, cache_read: 900_000, cache_write: 20_000, output: 12_000, reasoning: 0 },
+                requests: 31 - index as i64 * 4,
+                cost_usd: 3.4 - index as f64 * 0.5,
+                models: vec!["claude-opus-5".into()],
+            })
+            .collect(),
+        projects: vec![
+            ProjectUsage {
+                name: "demo/api".into(),
+                tokens: Tokens { input: 4_000_000, cache_read: 90_000_000, cache_write: 2_000_000, output: 1_200_000, reasoning: 0 },
+                requests: 812,
+                cost_usd: 96.2,
+                sessions: 14,
+            },
+            ProjectUsage {
+                name: "demo/web".into(),
+                tokens: Tokens { input: 1_000_000, cache_read: 30_000_000, cache_write: 700_000, output: 400_000, reasoning: 0 },
+                requests: 301,
+                cost_usd: 31.0,
+                sessions: 6,
+            },
+        ],
+        limits: vec![
+            LimitWindow {
+                id: "five_hour".into(),
+                label: "5-hour session".into(),
+                percent_used: 38.0,
+                resets_at: Some(now + 7_800.0),
+                detail: None,
+            },
+            LimitWindow {
+                id: "seven_day".into(),
+                label: "Weekly, all models".into(),
+                percent_used: 81.0,
+                resets_at: Some(now + 200_000.0),
+                detail: None,
+            },
+        ],
+        plan_name: Some("Max".into()),
+        scanned_at: now,
+        ..ProviderUsage::new(provider)
+    }
+}
+
+#[test]
+fn silicon_burn_shows_the_overview_and_a_provider_and_takes_its_choices() {
+    use baboon_app::burn::BurnAct;
+    use baboon_core::process::Provider;
+    use baboon_core::usage::{Calendar, HistoryWindow, Page, ProviderUsage};
+    // Noon UTC on a fixed day, and a fixed calendar, so the picture is the same everywhere.
+    let now = 1_795_000_000.0_f64 - 1_795_000_000.0_f64 % 86_400.0 + 43_200.0;
+    let mut window = Driven::open(1400.0, 1000.0, fixture("cursor-dark", ProjectScope::Current), move |shell| {
+        shell.selection.main_view = MainView::SiliconBurn;
+        shell.burn.now = Some(now);
+        shell.burn.calendar = Calendar::Fixed(0);
+        shell.burn.generated_at = now - 240.0;
+        shell.burn.providers = vec![
+            burnt(Provider::Codex, now, 300_000),
+            burnt(Provider::ClaudeCode, now, 1_400_000),
+            ProviderUsage::new(Provider::Droid),
+            ProviderUsage::new(Provider::Crush),
+        ];
+    });
+    window.picture("burn-overview");
+    let today = window.read(|shell| baboon_core::usage::totals(&shell.burn.combined_days(), 1, shell.burn.now(), shell.burn.calendar));
+    assert_eq!(today.tokens.total(), (300_000 + 1_400_000) * 30 * 7 + (300_000 + 1_400_000) * 30 / 2 + (300_000 + 1_400_000) * 30 / 4);
+    // A provider's own page.
+    window.run(baboon_app::Act::Burn(BurnAct::Show(Page::Provider(Provider::ClaudeCode))));
+    assert_eq!(window.read(|shell| shell.burn.settings.page), Page::Provider(Provider::ClaudeCode));
+    window.picture("burn-claude");
+    // One that has never run here says so.
+    window.run(baboon_app::Act::Burn(BurnAct::Show(Page::Provider(Provider::Droid))));
+    window.picture("burn-not-installed");
+    // The window of days is a choice, and switching a provider off takes it out of the count
+    // and off its own page.
+    window.run(baboon_app::Act::Burn(BurnAct::Window(HistoryWindow::Week)));
+    assert_eq!(window.read(|shell| shell.burn.settings.window), HistoryWindow::Week);
+    window.run(baboon_app::Act::Burn(BurnAct::Show(Page::Provider(Provider::Codex))));
+    window.run(baboon_app::Act::Burn(BurnAct::Enable { provider: Provider::Codex, enabled: false }));
+    assert_eq!(
+        window.read(|shell| (shell.burn.settings.page, shell.burn.providers.len(), shell.burn.settings.is_enabled(Provider::Codex))),
+        (Page::Overview, 3, false)
+    );
+    let mut light = Driven::open(1400.0, 1000.0, fixture("github-light", ProjectScope::Current), move |shell| {
+        shell.selection.main_view = MainView::SiliconBurn;
+        shell.burn.now = Some(now);
+        shell.burn.calendar = Calendar::Fixed(0);
+        shell.burn.generated_at = now;
+        shell.burn.providers = vec![burnt(Provider::ClaudeCode, now, 1_400_000)];
+    });
+    light.picture("burn-overview-light");
+}
+
+#[test]
+fn silicon_burn_reads_the_logs_under_the_engines_home_and_keeps_the_scan() {
+    use baboon_app::burn::BurnAct;
+    use baboon_core::process::Provider;
+    use baboon_core::usage::{HistoryWindow, Page};
+    let (api, base) = live_project("burn");
+    let home = base.join("home");
+    // A made-up Claude Code log, written a moment ago.
+    let stamp =
+        String::from_utf8(std::process::Command::new("/bin/date").args(["-u", "+%Y-%m-%dT%H:%M:%SZ"]).output().unwrap().stdout).unwrap();
+    let stamp = stamp.trim();
+    let folder = home.join(".claude/projects/-work-demo");
+    std::fs::create_dir_all(&folder).unwrap();
+    let line = |request: &str, input: i64| {
+        format!(
+            r#"{{"type":"assistant","timestamp":"{stamp}","requestId":"{request}","message":{{"id":"msg_{request}","model":"claude-opus-5","usage":{{"input_tokens":{input},"cache_read_input_tokens":1000,"output_tokens":50}}}}}}"#
+        )
+    };
+    std::fs::write(folder.join("sess-a.jsonl"), format!("{}\n{}\n{}\n", line("req_1", 100), line("req_1", 100), line("req_2", 300)))
+        .unwrap();
+    let mut window = Driven::open_live(1400.0, 900.0, api);
+    window.run(baboon_app::Act::ShowMainView(MainView::SiliconBurn));
+    window.until("the scan", |shell| !shell.burn.scanning && !shell.burn.is_old());
+    let claude = window.read(|shell| shell.burn.provider(Provider::ClaudeCode));
+    assert!(claude.detected);
+    assert_eq!(claude.file_count, 1);
+    // One call written twice is one call.
+    assert_eq!((claude.days.len(), claude.days[0].requests, claude.days[0].tokens.total()), (1, 2, 100 + 300 + 2000 + 100));
+    assert!(!window.read(|shell| shell.burn.provider(Provider::Codex)).detected);
+    // The scan is kept beside the state, and the choices in the settings.
+    assert!(baboon_core::usage::Snapshot::path(&home).exists());
+    window.run(baboon_app::Act::Burn(BurnAct::Show(Page::Provider(Provider::ClaudeCode))));
+    window.run(baboon_app::Act::Burn(BurnAct::Window(HistoryWindow::Quarter)));
+    window.until("the longer window", |shell| !shell.burn.scanning && shell.burn.settings.window == HistoryWindow::Quarter);
+    window.run(baboon_app::Act::Burn(BurnAct::Enable { provider: Provider::Droid, enabled: false }));
+    window.settle();
+    window.until("the settings to be kept", {
+        let home = home.clone();
+        move |_| {
+            let state: serde_json::Value = serde_json::from_slice(&std::fs::read(home.join("state.json")).unwrap()).unwrap();
+            let settings = &state["settings"];
+            settings["aiHistoryWindow"] == 90
+                && settings["siliconBurnPage"] == "claudeCode"
+                && settings["disabledAIProviders"] == json!(["droid"])
+        }
+    });
+    window.picture("burn-live");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// The fixture's pods turned into the Repositories page's listing: each repository with a
 /// main checkout and the pods' worktrees of it.
 fn with_repositories(mut snapshot: Snapshot) -> Snapshot {

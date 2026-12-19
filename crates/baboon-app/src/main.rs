@@ -65,7 +65,8 @@ fn main() {
         };
         cx.open_window(options, move |window, cx| {
             cx.new(|cx| {
-                let shell = Shell::new(first, selection, Some(store.clone()), window, cx);
+                let mut shell = Shell::new(first, selection, Some(store.clone()), window, cx);
+                shell.burn.limits_api = Some(baboon_core::claude_limits::API.to_string());
                 cx.spawn(async move |this, cx| {
                     while let Some(update) = updates.next().await {
                         let applied = this.update(cx, |shell, cx| {
