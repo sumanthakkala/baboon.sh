@@ -202,6 +202,10 @@ pub enum Act {
         path: String,
         file: baboon_core::changes::ChangedFile,
     },
+    /// Asks an installed agent CLI to write the commit message from the diff.
+    WriteCommitMessage {
+        path: String,
+    },
     StageAll {
         path: String,
     },
@@ -359,6 +363,9 @@ pub struct Shell {
     pub folds: HashSet<String>,
     /// A screen per hosted terminal, kept while the terminal lives.
     pub screens: std::collections::HashMap<String, gpui::Entity<crate::terminal::TerminalView>>,
+    /// The agent CLIs installed on this Mac that can write a commit message. None until
+    /// looked for, and never looked for under test: a test hands in a stand-in.
+    pub commit_agents: Option<std::sync::Arc<baboon_core::commit_message::Agents>>,
     /// The terminal whose page should take the keys at the next draw.
     pub focus_terminal: Option<String>,
     /// The sheet over the window, when there is one.
@@ -480,6 +487,7 @@ impl Shell {
             unfolded: HashSet::new(),
             folds: HashSet::new(),
             screens: Default::default(),
+            commit_agents: None,
             focus_terminal: None,
             divider_drag: None,
             column_drag: None,
@@ -914,27 +922,8 @@ impl Shell {
                 self.run(Act::Unstage { path, files }, window, cx);
                 return;
             }
-            Act::Commit { path } => {
-                let state = self.changes_of(&path, cx);
-                let message = state.message.read(cx).text().trim().to_string();
-                // With nothing staged, a commit takes everything, as `git commit -a` with the new files.
-                let everything = state.staged().is_empty();
-                if message.is_empty() {
-                    self.changes_of(&path, cx).error = Some("Write a commit message first.".into());
-                } else {
-                    let field = path.clone();
-                    self.change_repository(
-                        &path,
-                        move |folder| baboon_core::changes::commit(&message, folder, everything),
-                        move |shell, cx| {
-                            if let Some(state) = shell.changes.get(&field) {
-                                state.message.update(cx, |input, cx| input.set_text("", cx));
-                            }
-                        },
-                        cx,
-                    );
-                }
-            }
+            Act::Commit { path } => self.commit(&path, cx),
+            Act::WriteCommitMessage { path } => self.write_commit_message(&path, cx),
             Act::ToggleFiles { path } => {
                 let key = crate::workbench::sidebar::fold_key("files", &path);
                 if !self.folds.remove(&key) {

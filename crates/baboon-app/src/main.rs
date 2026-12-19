@@ -98,6 +98,11 @@ fn main() {
                 });
                 shell.sounds = true;
                 shell.grotto.native_clipboard = true;
+                // The agent CLIs that can write a commit message: a handful of stats, once.
+                if let Some(home) = std::env::var_os("HOME") {
+                    shell.commit_agents =
+                        Some(std::sync::Arc::new(baboon_core::commit_message::Agents::installed_for(std::path::Path::new(&home))));
+                }
                 shell.docked.desktop = Some(std::sync::Arc::new(std::sync::Mutex::new(Box::new(baboon_app::docked::Mac))));
                 shell.pulse.reader = Some(Box::new(|| Box::new(baboon_core::system::Reader::default())));
                 shell.pulse.battery_reader = Some(std::sync::Arc::new(baboon_core::bluetooth::system_profile));

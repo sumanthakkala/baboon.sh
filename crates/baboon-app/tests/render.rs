@@ -2268,6 +2268,67 @@ fn live_project(label: &str) -> (baboon_server::api::Api, std::path::PathBuf) {
 }
 
 #[test]
+fn the_commit_message_is_several_lines_and_an_installed_agent_writes_it_from_the_diff() {
+    use std::os::unix::fs::PermissionsExt;
+    let (api, base) = live_project("commit-message");
+    let folder = base.join("proj/api");
+    std::fs::write(folder.join("README.md"), "# api\n\nRetries stop after three tries.\n").unwrap();
+    let path = folder.to_str().unwrap().to_string();
+    // A stand-in for the CLI: a test never runs a real agent. It keeps what it was handed.
+    let cli = base.join("codex");
+    std::fs::write(&cli, format!("#!/bin/sh\npwd > \"{0}.cwd\"\ncat > \"{0}.stdin\"\necho '```'\necho 'docs: say when retries stop'\necho\necho '- the README names the limit'\necho '```'\n", cli.display()))
+        .unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let agents = baboon_core::commit_message::Agents::at(vec![(baboon_core::commit_message::Tool::Codex, cli.clone())]);
+
+    let mut window = Driven::open_live(1400.0, 880.0, api);
+    window.update(move |shell, _| shell.commit_agents = Some(std::sync::Arc::new(agents)));
+    window.run(baboon_app::Act::OpenWorktree { path: path.clone() });
+    window.run(baboon_app::Act::ToggleChanges { path: path.clone() });
+    let at = path.clone();
+    window.until("the list of changes", move |shell| {
+        shell.changes.get(&at).is_some_and(|state| state.list.is_some() && state.shown.is_some())
+    });
+
+    // Return is a new line in the message; nothing is committed by it.
+    let at = path.clone();
+    let field = window.update(move |shell, cx| shell.changes[&at].message.read(cx).focus_handle(cx));
+    window.focus(&field);
+    window.type_text("first line");
+    window.keys("enter");
+    window.type_text("second");
+    let at = path.clone();
+    assert_eq!(window.update(move |shell, cx| shell.changes[&at].message.read(cx).text().to_string()), "first line\nsecond");
+    assert_eq!(git(&folder, &["log", "--format=%s"]).trim(), "first");
+    window.picture("commit-footer-lines");
+
+    // The agent's button: the message comes back cleaned of its fence, in place of what was typed.
+    window.run(baboon_app::Act::WriteCommitMessage { path: path.clone() });
+    let at = path.clone();
+    window.until("the written message", move |shell| !shell.changes[&at].writing);
+    let at = path.clone();
+    assert_eq!(
+        window.update(move |shell, cx| shell.changes[&at].message.read(cx).text().to_string()),
+        "docs: say when retries stop\n\n- the README names the limit"
+    );
+    // It ran in the app's own folder, never in the worktree, and was handed the diff.
+    let ran_in = std::fs::read_to_string(format!("{}.cwd", cli.display())).unwrap();
+    assert!(ran_in.trim().ends_with("/commit-message") && !ran_in.contains("/proj/"), "{ran_in}");
+    assert!(std::fs::read_to_string(format!("{}.stdin", cli.display())).unwrap().contains("Retries stop after three tries."));
+    window.picture("commit-footer-written");
+
+    // ⌘Return commits it.
+    window.focus(&field);
+    window.keys("cmd-enter");
+    let at = path.clone();
+    window.until("the commit", move |shell| {
+        !shell.changes[&at].busy && shell.changes[&at].list.as_ref().is_some_and(|list| list.files.is_empty())
+    });
+    assert_eq!(git(&folder, &["log", "-1", "--format=%B"]).trim(), "docs: say when retries stop\n\n- the README names the limit");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
 fn a_pod_is_made_from_the_sheet_opened_and_deleted_again() {
     use baboon_app::sheets::{DeleteChoice, Sheet, SheetAct};
     let (api, base) = live_project("sheets");

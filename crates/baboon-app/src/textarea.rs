@@ -31,6 +31,7 @@ actions!(
         DocumentStart,
         DocumentEnd,
         NewLine,
+        Send,
         Bold,
         Italic,
         Strikethrough,
@@ -80,6 +81,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-x", Cut, Some(CONTEXT)),
         KeyBinding::new("enter", Submit, Some(CONTEXT)),
         KeyBinding::new("shift-enter", NewLine, Some(CONTEXT)),
+        KeyBinding::new("cmd-enter", Send, Some(CONTEXT)),
         KeyBinding::new("escape", Cancel, Some(CONTEXT)),
         // Slack's formats, on Slack's keys.
         KeyBinding::new("cmd-b", Bold, Some(CONTEXT)),
@@ -235,6 +237,8 @@ pub struct TextArea {
     pub max_rows: usize,
     /// Copied files and pictures pasted here are handed on (`AreaEvent`) rather than dropped.
     pub takes_files: bool,
+    /// Return starts a new line, as in an editor, and ⌘Return submits. Off, Return submits.
+    pub return_adds_line: bool,
     selected: Range<usize>,
     reversed: bool,
     marked: Option<Range<usize>>,
@@ -272,6 +276,7 @@ impl TextArea {
             markdown: true,
             max_rows: 12,
             takes_files: false,
+            return_adds_line: false,
             selected: 0..0,
             reversed: false,
             marked: None,
@@ -575,7 +580,15 @@ impl TextArea {
         }
     }
 
-    fn submit(&mut self, _: &Submit, _: &mut Window, cx: &mut Context<Self>) {
+    fn submit(&mut self, _: &Submit, window: &mut Window, cx: &mut Context<Self>) {
+        if self.return_adds_line {
+            return self.new_line(&NewLine, window, cx);
+        }
+        cx.emit(InputEvent::Submitted(self.content.clone()));
+    }
+
+    /// ⌘Return: submits whatever Return does here.
+    fn send(&mut self, _: &Send, _: &mut Window, cx: &mut Context<Self>) {
         cx.emit(InputEvent::Submitted(self.content.clone()));
     }
 
@@ -1035,6 +1048,7 @@ impl Render for TextArea {
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::submit))
+            .on_action(cx.listener(Self::send))
             .on_action(cx.listener(Self::new_line))
             .on_action(cx.listener(Self::cancel))
             .when(self.markdown, |this| {

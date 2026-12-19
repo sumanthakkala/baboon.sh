@@ -7,9 +7,10 @@
 
 use crate::controls::{empty_state, pill_button};
 use crate::icons::icon;
-use crate::input::TextInput;
 use crate::shell::{Act, Shell};
+use crate::textarea::TextArea;
 use crate::theme::{pt, Palette};
+use crate::tip::Tipped;
 use baboon_core::changes::{self, ChangeScope, ChangedFile, DiffSide, FileDiff, Line, LineKind, SideBySideRow, Status, WorktreeChanges};
 use baboon_core::diff_fold::{self, Item};
 use baboon_core::syntax::{Language, Span, State};
@@ -122,10 +123,13 @@ pub struct Changes {
     pub expanded: HashSet<usize>,
     /// `None` follows the pane's width.
     pub side_by_side: Option<bool>,
-    pub message: Entity<TextInput>,
+    /// The commit message: a few lines, Return a new line and ⌘Return the commit.
+    pub message: Entity<TextArea>,
     /// What git said when staging or committing failed.
     pub error: Option<String>,
     pub busy: bool,
+    /// An agent is writing the message.
+    pub writing: bool,
 }
 
 impl Changes {
@@ -149,15 +153,122 @@ pub fn status_tint(palette: &Palette, status: Status) -> Hsla {
 }
 
 impl Shell {
+    /// Commits what is staged in a worktree — everything, when nothing is — with the message typed.
+    pub fn commit(&mut self, path: &str, cx: &mut Context<Self>) {
+        let state = self.changes_of(path, cx);
+        let message = state.message.read(cx).text().trim().to_string();
+        // With nothing staged, a commit takes everything, as `git commit -a` with the new files.
+        let everything = state.staged().is_empty();
+        if message.is_empty() {
+            self.changes_of(path, cx).error = Some("Write a commit message first.".into());
+            cx.notify();
+            return;
+        }
+        let field = path.to_string();
+        self.change_repository(
+            path,
+            move |folder| baboon_core::changes::commit(&message, folder, everything),
+            move |shell, cx| {
+                if let Some(state) = shell.changes.get(&field) {
+                    state.message.update(cx, |input, cx| input.set_text("", cx));
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Asks an installed agent CLI for the message of what a commit here would take. The
+    /// settings are read on the engine's worker and the CLI runs on a thread of its own, in
+    /// the app's scratch folder: neither the window nor the engine waits on it.
+    pub fn write_commit_message(&mut self, path: &str, cx: &mut Context<Self>) {
+        let Some(agents) = self.commit_agents.clone() else { return };
+        let state = self.changes_of(path, cx);
+        if state.writing {
+            return;
+        }
+        state.writing = true;
+        state.error = None;
+        let staged = !state.staged().is_empty();
+        let worktree = self.snapshot.worktrees.get(path);
+        let repo_name = worktree.map_or_else(|| path.rsplit('/').next().unwrap_or(path).to_string(), |worktree| worktree.repo_name.clone());
+        let branch = worktree.and_then(|worktree| worktree.branch.clone());
+        // The ticket the pod is for: its identifier belongs in the subject.
+        let issues: Vec<String> = self
+            .snapshot
+            .groups
+            .iter()
+            .flat_map(|group| &group.pods)
+            .find(|pod| pod.members.iter().any(|member| member.worktree.path == path))
+            .map(|pod| pod.issues().iter().map(|issue| issue.identifier.clone()).collect())
+            .unwrap_or_default();
+        let at = path.to_string();
+        self.ask_then(
+            cx,
+            |api| (api.engine.commit_message_settings(), api.engine.commit_message_scratch()),
+            move |_, (settings, scratch), cx| {
+                cx.spawn(async move |this, cx| {
+                    let folder = at.clone();
+                    let written = cx
+                        .background_executor()
+                        .spawn(async move {
+                            use baboon_core::commit_message::{Request, DIFF_BUDGET};
+                            let (stat, patch) = changes::commit_preview(&folder, staged, DIFF_BUDGET);
+                            let request = Request { repo_name, branch, issues, stat, patch };
+                            agents.generate(
+                                &request,
+                                settings.tool,
+                                Some(&settings.instruction),
+                                &scratch,
+                                std::time::Duration::from_secs(90),
+                            )
+                        })
+                        .await;
+                    let _ = this.update(cx, |shell, cx| {
+                        let Some(state) = shell.changes.get_mut(&at) else { return };
+                        state.writing = false;
+                        match written {
+                            Ok((message, _)) => state.message.update(cx, |field, cx| field.set_text(&message, cx)),
+                            Err(why) => state.error = Some(why),
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            },
+        );
+        cx.notify();
+    }
+
     /// The state for a worktree's changes, made the first time it is asked for.
     pub fn changes_of(&mut self, path: &str, cx: &mut Context<Self>) -> &mut Changes {
         if !self.changes.contains_key(path) {
-            let (placeholder, caret, selection) = (self.palette.tertiary(), self.palette.accent, self.palette.accent.opacity(0.3));
+            let inks = crate::textarea::Inks {
+                placeholder: self.palette.tertiary(),
+                caret: self.palette.accent,
+                selection: self.palette.accent.opacity(0.3),
+                accent: self.palette.accent,
+                quiet: self.palette.tertiary(),
+                code: self.palette.orange(),
+                code_ground: self.palette.primary(0.07),
+            };
+            let name = path.rsplit('/').next().unwrap_or(path).to_string();
+            let name = self.snapshot.worktrees.get(path).map_or(name, |worktree| worktree.repo_name.clone());
             let message = cx.new(|cx| {
-                let mut field = TextInput::new("Commit message", cx);
-                field.colors(placeholder, caret, selection);
+                let mut field = TextArea::new(format!("Message for {name}"), cx);
+                field.inks = inks;
+                // A commit message is plain text, two lines to four; past that it scrolls.
+                field.markdown = false;
+                field.max_rows = 4;
+                field.return_adds_line = true;
                 field
             });
+            let at = path.to_string();
+            cx.subscribe(&message, move |shell: &mut Shell, _, event: &crate::input::InputEvent, cx| {
+                if matches!(event, crate::input::InputEvent::Submitted(_)) {
+                    shell.commit(&at, cx);
+                }
+            })
+            .detach();
             self.changes.insert(
                 path.to_string(),
                 Changes {
@@ -174,6 +285,7 @@ impl Shell {
                     message,
                     error: None,
                     busy: false,
+                    writing: false,
                 },
             );
         }
@@ -592,59 +704,128 @@ pub fn page(shell: &Shell, path: &str, width: f32, cx: &mut Context<Shell>) -> A
             (count, 0) => format!("{count} staged"),
             (staged, unstaged) => format!("{staged} staged · {unstaged} not staged"),
         };
-        let (commit_at, stage_at, unstage_at) = (at.clone(), at.clone(), at.clone());
-        let mut foot = div()
+        let (commit_at, stage_at, unstage_at, write_at, dismiss_at) = (at.clone(), at.clone(), at.clone(), at.clone(), at.clone());
+        // The agent that would write the message: none installed, no button.
+        let tool = shell.commit_agents.as_ref().and_then(|agents| agents.preferred(None));
+        let mut field = div()
             .flex()
-            .flex_none()
-            .items_center()
-            .gap(pt(8.0))
-            .w_full()
-            .h(pt(46.0))
-            .px(pt(12.0))
-            .border_t_1()
-            .border_color(palette.primary(0.1))
-            .bg(palette.surface.opacity(0.5))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h(pt(28.0))
-                    .px(pt(9.0))
-                    .flex()
-                    .items_center()
-                    .rounded(pt(7.0))
-                    .bg(palette.primary(0.06))
-                    .border_1()
-                    .border_color(palette.primary(0.12))
-                    .child(state.message.clone()),
-            )
-            .child(div().flex_none().text_size(pt(11.5)).text_color(palette.secondary()).child(hint));
+            .items_start()
+            .flex_1()
+            .min_w_0()
+            .rounded(pt(7.0))
+            .bg(palette.primary(0.06))
+            .border_1()
+            .border_color(palette.primary(0.12))
+            .child(div().flex_1().min_w_0().min_h(pt(40.0)).px(pt(9.0)).py(pt(5.0)).child(state.message.clone()));
+        if let Some(tool) = tool {
+            let help = if state.writing {
+                format!("{} is writing a message…", tool.title())
+            } else {
+                format!("Write the message from this repository's diff with {} — {}", tool.title(), tool.trace())
+            };
+            field = field.child(
+                crate::controls::icon_button(palette, "changes-write-message", if state.writing { "clock" } else { "sparkles" }, 12.0)
+                    .m(pt(3.0))
+                    .when(state.writing, |this| this.opacity(0.5))
+                    .tip(palette, help)
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.run(Act::WriteCommitMessage { path: write_at.clone() }, window, cx)),
+                    ),
+            );
+        }
+        let mut buttons = div().flex().flex_none().items_center().gap(pt(8.0));
+        buttons = buttons.child(div().flex_none().text_size(pt(11.5)).text_color(palette.secondary()).child(hint));
         if unstaged > 0 {
-            foot = foot.child(
+            buttons = buttons.child(
                 pill_button(palette, "changes-stage-all", Some("plus"), "Stage All", false)
                     .on_click(cx.listener(move |this, _, window, cx| this.run(Act::StageAll { path: stage_at.clone() }, window, cx))),
             );
         }
         if staged > 0 {
-            foot = foot.child(
+            buttons = buttons.child(
                 pill_button(palette, "changes-unstage-all", Some("minus"), "Unstage All", false)
                     .on_click(cx.listener(move |this, _, window, cx| this.run(Act::UnstageAll { path: unstage_at.clone() }, window, cx))),
             );
         }
-        foot = foot.child(
+        buttons = buttons.child(
             pill_button(palette, "changes-commit", Some("check"), if state.busy { "Working…" } else { "Commit" }, true)
+                .tip(
+                    palette,
+                    if staged == 0 {
+                        "Nothing is staged, so this stages every change and commits it (⌘↩)"
+                    } else {
+                        "Commit what is staged; the rest stays as it is (⌘↩)"
+                    },
+                )
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Commit { path: commit_at.clone() }, window, cx))),
         );
+        let mut foot = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(pt(4.0))
+            .w_full()
+            .px(pt(12.0))
+            .py(pt(8.0))
+            .border_t_1()
+            .border_color(palette.primary(0.1))
+            .bg(palette.surface.opacity(0.5))
+            .child(div().flex().items_end().gap(pt(8.0)).w_full().child(field).child(buttons));
+        if let Some(tool) = tool {
+            // Who writes the message, and that what they are asked for is the user's to change.
+            foot = foot.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(pt(4.0))
+                    .text_size(pt(11.0))
+                    .text_color(palette.tertiary())
+                    .child(icon("sparkles").size(pt(9.0)).text_color(palette.tertiary()))
+                    .child(format!("asks {}", tool.title()))
+                    .child("·")
+                    .child(
+                        div()
+                            .id("changes-edit-prompt")
+                            .cursor_pointer()
+                            .underline()
+                            .child("edit the prompt")
+                            .tip(palette, "Settings → Commits: change what the agent is asked for, or put it back")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.run(
+                                    Act::Settings(crate::settings::SettingsAct::Open(Some(baboon_core::settings_catalog::Tab::Commits))),
+                                    window,
+                                    cx,
+                                )
+                            })),
+                    ),
+            );
+        }
         page = page.children(state.error.as_ref().map(|error| {
             div()
+                .flex()
                 .flex_none()
+                .items_start()
+                .gap(pt(8.0))
                 .w_full()
                 .px(pt(12.0))
                 .py(pt(6.0))
                 .bg(palette.red().opacity(0.12))
                 .text_size(pt(12.0))
                 .text_color(palette.red())
-                .child(error.clone())
+                .child(div().flex_1().min_w_0().child(error.clone()))
+                .child(
+                    div()
+                        .id("changes-dismiss-error")
+                        .flex_none()
+                        .cursor_pointer()
+                        .child(icon("x").size(pt(9.0)).text_color(palette.red()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(state) = this.changes.get_mut(&dismiss_at) {
+                                state.error = None;
+                                cx.notify();
+                            }
+                        })),
+                )
         }));
         page = page.child(foot);
     }
