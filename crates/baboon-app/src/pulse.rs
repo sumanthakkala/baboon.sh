@@ -499,8 +499,12 @@ pub fn bar_clocks(shell: &Shell, faces: &[ClockFace], cx: &mut Context<Shell>) -
                 ),
         );
     }
-    let mut lines: Vec<String> =
-        faces.iter().map(|face| format!("{}: {}, {}", face.title, face.hour_minute(now), face.zone.civil(now).short_date())).collect();
+    let mut lines: Vec<String> = faces
+        .iter()
+        .map(|face| {
+            format!("{}: {}, {} ({})", face.title, face.hour_minute(now), face.zone.civil(now).short_date(), face.zone.abbreviation(now))
+        })
+        .collect();
     lines.push("Click for the Pulse Deck".into());
     strip
         .tip(palette, lines.join("\n"))

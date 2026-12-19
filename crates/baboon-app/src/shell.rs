@@ -935,6 +935,7 @@ impl Shell {
         if pages.is_empty() || self.selection.workbench.is_none() {
             return;
         }
+        baboon_core::trace::event(c"Workbench page selected");
         for page in pages {
             if let Page::Terminal { id } = &page {
                 self.focus_terminal = Some(id.to_string().to_uppercase());
@@ -1487,6 +1488,7 @@ impl Shell {
             }),
             Act::Pane { pane, page, action } => self.panes(|layout| layout.perform(action, &page, pane)),
             Act::SplitPane { pane, axis } => self.panes(|layout| {
+                baboon_core::trace::event(c"Workbench pane split");
                 layout.split_pane(Some(pane), axis);
             }),
             Act::ClosePane(pane) => self.panes(|layout| {
@@ -1535,6 +1537,7 @@ impl Shell {
                 }
             }
             Act::ShowMainView(view) => {
+                baboon_core::trace::event(c"Main view selected");
                 self.selection.show_main_view(view);
                 self.selection.show_all_pods();
                 self.keep_selection();
@@ -1555,6 +1558,7 @@ impl Shell {
             Act::OpenAttention(session) => self.open_attention(session, cx),
             Act::Session(act) => self.session_act(act, cx),
             Act::SelectTab(target) => {
+                baboon_core::trace::event(c"Workbench selected");
                 self.selection.activate_workbench(&target);
                 self.keep_selection();
             }

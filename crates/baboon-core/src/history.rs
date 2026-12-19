@@ -103,6 +103,7 @@ pub struct CommitHistory {
 const FORMAT: &str = "--format=%H%x1f%P%x1f%an%x1f%at%x1f%D%x1f%s%x1e";
 
 pub fn read(worktree_path: &str, scope: Scope, limit: usize) -> CommitHistory {
+    let _trace = crate::trace::span(c"Commit history");
     let mut out = CommitHistory { scope, commits: Vec::new(), rows: Vec::new(), head: None, base: None, may_have_more: false, error: None };
     let revisions: Vec<String> = match scope {
         Scope::Branch => {

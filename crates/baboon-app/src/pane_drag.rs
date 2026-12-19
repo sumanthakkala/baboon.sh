@@ -153,6 +153,7 @@ impl Shell {
     }
 
     pub fn drop_page(&mut self, dragged: Dragged, pane: Uuid, zone: DropZone, cx: &mut Context<Self>) {
+        baboon_core::trace::event(c"Workbench page dropped");
         use baboon_core::panes::Page;
         // The diff a changed file's row stands for is the one that opens.
         if let Some((worktree, file, side)) = dragged.change {

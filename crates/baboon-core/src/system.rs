@@ -478,6 +478,7 @@ impl Reading for Reader {
     }
 
     fn sample(&mut self, include_thermal_details: bool) -> Snapshot {
+        let _trace = crate::trace::span(c"PulseDeck.Sample");
         self.prepare();
         let now = uptime();
         let mut snapshot = Snapshot { chip: self.chip.clone().unwrap_or_else(|| "This Mac".into()), uptime: now, ..Default::default() };

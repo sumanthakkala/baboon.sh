@@ -251,6 +251,7 @@ pub fn working(worktree_path: &str) -> WorktreeChanges {
 /// sidebar count and the list cannot disagree and navigation does not start a second
 /// `git status`.
 pub fn working_snapshot(worktree_path: &str) -> (WorktreeChanges, Option<WorktreeStatus>) {
+    let _trace = crate::trace::span(c"Changes refresh");
     let mut out = WorktreeChanges { scope: ChangeScope::Working, files: Vec::new(), base: None, error: None };
     match shell::git_checked(&["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"], worktree_path, 30) {
         Ok(result) => {

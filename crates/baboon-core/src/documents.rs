@@ -258,6 +258,7 @@ impl Default for FilePreviewStore {
 
 impl FilePreviewStore {
     pub fn load(&mut self, path: &str, force: bool) -> FilePreview {
+        let _trace = crate::trace::span(c"File preview");
         let Some(stamp) = FileStamp::of(Path::new(path)) else {
             self.cache.remove(&path.to_string());
             return FilePreview::of(PreviewKind::Missing("The file is not there any more.".into()), None);
@@ -344,6 +345,7 @@ impl Default for DiffContentStore {
 
 impl DiffContentStore {
     pub fn load(&mut self, key: &DiffKey, still_wanted: impl Fn() -> bool) -> Contents {
+        let _trace = crate::trace::span(c"Diff contents");
         if let Some(cached) = self.cache.value(key) {
             return cached;
         }

@@ -914,6 +914,7 @@ impl Api {
     /// Navigation asks with `force: false` and gets what a scan within the last two seconds
     /// found; an agent asking what is running gets a fresh read.
     pub fn refresh_activity(&mut self, force: bool) {
+        let _trace = baboon_core::trace::span(c"Activity refresh");
         self.refresh_windows(false);
         // Every project scanned, not only the one in the switcher: a pod of another project
         // can be open in a tab, and its rows are read from the same scan.

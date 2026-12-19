@@ -320,6 +320,7 @@ impl Engine {
     /// Rescans the selected project: repositories newly cloned into its root join it, and its
     /// pods are rebuilt from what git says. One click does all of it.
     pub fn refresh(&mut self) {
+        let _trace = crate::trace::span(c"Workspace refresh");
         if let Some(id) = self.selected_project().map(|p| p.id) {
             self.refresh_project(id);
         }

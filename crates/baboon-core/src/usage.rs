@@ -1687,6 +1687,7 @@ impl<'a> Scanner<'a> {
     /// Scans every requested provider. Providers are independent, so one unreadable log
     /// directory never costs the others their numbers.
     pub fn scan(&mut self, providers: &[Provider]) -> Vec<ProviderUsage> {
+        let _trace = crate::trace::span(c"Usage history");
         providers
             .iter()
             .map(|provider| match provider {
