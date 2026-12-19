@@ -10,6 +10,7 @@ pub mod burn;
 pub mod changes;
 pub mod controls;
 pub mod conversation;
+pub mod docked;
 pub mod files;
 pub mod gitops;
 pub mod graph;

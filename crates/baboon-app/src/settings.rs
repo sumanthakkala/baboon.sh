@@ -166,7 +166,18 @@ fn rows(tab: Tab, view: &SettingsView) -> Vec<Row> {
         Tab::SiliconBurn => vec![Row::Note("Providers are switched on the Silicon Burn page itself, beside what each has cost.".into())],
         Tab::Appearance | Tab::Shortcuts => Vec::new(),
         Tab::Reviews => vec![Row::Note("Whose review requests notify you, and the skills a review uses, are set from Git Ops for now.".into())],
-        Tab::Tickets | Tab::GitHub | Tab::DockedApps | Tab::Pets => vec![Row::Note("This pane is on its way in the Rust app.".into())],
+        Tab::DockedApps => vec![
+            toggle("Show the Docked Apps tab", &["dockedApps", "showTab"], true),
+            Row::Toggle {
+                title: "Keep docked windows in place",
+                path: &["dockedApps", "locked"],
+                default: true,
+                note: Some("Locked, a docked window is put back over its area; unlocked, a pick only brings the app forward."),
+            },
+            Row::Note("Apps are added from the tab's own row, or here once one is docked: the tab appears when there is an app to show.".into()),
+            Row::Button { title: "Add App…", act: Act::Docked(crate::docked::DockedAct::Choose) },
+        ],
+        Tab::Tickets | Tab::GitHub | Tab::Pets => vec![Row::Note("This pane is on its way in the Rust app.".into())],
     }
 }
 

@@ -1799,6 +1799,102 @@ fn settings_find_a_setting_by_name_and_write_it_where_the_state_file_keeps_it() 
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A desktop that moves nothing: it writes down what it was asked.
+struct WrittenDesktop {
+    asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl baboon_app::docked::Desktop for WrittenDesktop {
+    fn running(&mut self, entry: &baboon_core::docked::Entry) -> bool {
+        self.asked.lock().unwrap().iter().any(|line| *line == format!("show {}", entry.name))
+    }
+    fn show(&mut self, entry: &baboon_core::docked::Entry) {
+        self.asked.lock().unwrap().push(format!("show {}", entry.name));
+    }
+    fn place(&mut self, entry: &baboon_core::docked::Entry, frame: baboon_core::windows::Rect) -> bool {
+        self.asked.lock().unwrap().push(format!("place {} {:.0}x{:.0}", entry.name, frame.width, frame.height));
+        true
+    }
+    fn quit(&mut self, entry: &baboon_core::docked::Entry, force: bool) {
+        self.asked.lock().unwrap().push(format!("quit {} {force}", entry.name));
+    }
+}
+
+/// An application bundle with nothing in it but its name.
+fn made_up_app(base: &std::path::Path, name: &str, identifier: &str) -> String {
+    let bundle = base.join(format!("{name}.app"));
+    std::fs::create_dir_all(bundle.join("Contents")).unwrap();
+    let plist = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n<key>CFBundleIdentifier</key><string>{identifier}</string>\n<key>CFBundleName</key><string>{name}</string>\n</dict></plist>\n"
+    );
+    std::fs::write(bundle.join("Contents/Info.plist"), plist).unwrap();
+    bundle.to_string_lossy().into_owned()
+}
+
+#[test]
+fn docked_apps_keep_their_windows_over_their_panes_only_while_locked_and_showing() {
+    use baboon_app::docked::DockedAct;
+    use baboon_core::docked::Edge;
+    let (api, base) = live_project("docked");
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut window = Driven::open_live(1400.0, 900.0, api);
+    let desk: Box<dyn baboon_app::docked::Desktop> = Box::new(WrittenDesktop { asked: asked.clone() });
+    window.update(|shell, _| shell.docked.desktop = Some(std::sync::Arc::new(std::sync::Mutex::new(desk))));
+    let said = |asked: &std::sync::Arc<std::sync::Mutex<Vec<String>>>, start: &str| {
+        asked.lock().unwrap().iter().filter(|line| line.starts_with(start)).count()
+    };
+
+    // No tab until an app is docked; docking one brings the tab and shows the app.
+    assert!(window.read(|shell| !shell.snapshot.available.contains(&MainView::DockedApps)));
+    window.run(baboon_app::Act::Docked(DockedAct::Add(made_up_app(&base, "Notes", "test.notes"))));
+    window.run(baboon_app::Act::Docked(DockedAct::Add(made_up_app(&base, "Mail", "test.mail"))));
+    window.until("the tab", |shell| shell.snapshot.available.contains(&MainView::DockedApps) && shell.docked.settings.apps.len() == 2);
+    assert_eq!(window.read(|shell| shell.docked.settings.selected_id.clone()), Some("test.mail".to_string()));
+    window.until("both to be shown", |_| said(&asked, "show") == 2);
+    // Nothing was placed: the page is not showing.
+    assert_eq!(said(&asked, "place"), 0);
+
+    // On the page, locked, the picked app's window is put over the area.
+    window.run(baboon_app::Act::ShowMainView(MainView::DockedApps));
+    window.settle();
+    window.run(baboon_app::Act::Tick);
+    window.until("the window to be placed", |_| said(&asked, "place Mail") > 0);
+    assert_eq!(said(&asked, "place Notes"), 0);
+    window.until("the running dots", |shell| shell.docked.running.len() == 2);
+
+    // Beside: both apps have a pane and both windows are placed, each narrower than the area.
+    window.run(baboon_app::Act::Docked(DockedAct::Beside { id: "test.notes".into(), edge: Edge::Right }));
+    window.until("a split", |shell| shell.docked.settings.layout.is_split());
+    window.run(baboon_app::Act::Tick);
+    window.until("both windows to be placed", |_| said(&asked, "place Notes") > 0);
+    window.picture("docked-apps");
+
+    // Unlocked, nothing more is placed; a pick still brings the app forward (docking it and
+    // showing it beside were the first two times).
+    window.run(baboon_app::Act::Docked(DockedAct::Lock(false)));
+    window.until("the lock to be off", |shell| !shell.docked.settings.locked);
+    window.settle();
+    let placed = said(&asked, "place");
+    window.run(baboon_app::Act::Docked(DockedAct::Pick("test.notes".into())));
+    window.run(baboon_app::Act::Tick);
+    window.until("the pick", |_| said(&asked, "show Notes") == 3);
+    window.settle();
+    assert_eq!(said(&asked, "place"), placed);
+
+    // The top bar choice, Quit and Remove; the last app gone takes the tab with it.
+    window.run(baboon_app::Act::Docked(DockedAct::TopBar { id: "test.mail".into(), on: true }));
+    window.run(baboon_app::Act::Docked(DockedAct::Quit { id: "test.mail".into(), force: false }));
+    window.until("the quit", |_| said(&asked, "quit Mail false") == 1);
+    let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(base.join("home/state.json")).unwrap()).unwrap();
+    let docked = &kept["settings"]["dockedApps"];
+    assert_eq!((docked["locked"].clone(), docked["topBar"].clone()), (json!(false), json!(["test.mail"])));
+    assert_eq!(docked["apps"].as_array().map(Vec::len), Some(2));
+    window.run(baboon_app::Act::Docked(DockedAct::Remove("test.mail".into())));
+    window.run(baboon_app::Act::Docked(DockedAct::Remove("test.notes".into())));
+    window.until("the tab to go", |shell| !shell.snapshot.available.contains(&MainView::DockedApps));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A Mac made up: every reading is given, and the processor climbs a little each time.
 struct MadeUpMac {
     reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
