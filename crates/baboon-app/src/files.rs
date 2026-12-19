@@ -10,6 +10,7 @@ use crate::changes::head_button;
 use crate::controls::empty_state;
 use crate::editor::{Colors, Editor, EditorEvent};
 use crate::icons::icon;
+use crate::input::{InputEvent, TextInput};
 use crate::markdown::{self, Block};
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
@@ -40,6 +41,19 @@ pub struct Doc {
 pub struct SaveConflict {
     pub path: String,
     pub text: String,
+}
+
+/// The name being typed for a new file or folder: a row that stands in the tree where the
+/// thing will be, with a field in it, until it is named or given up on — an editor's explorer,
+/// where a new file is made in the tree rather than in a window of its own.
+pub struct NewEntry {
+    pub worktree: String,
+    /// The folder it will be made in.
+    pub parent: String,
+    pub directory: bool,
+    pub input: Entity<TextInput>,
+    /// Why the name typed could not be made.
+    pub problem: Option<String>,
 }
 
 /// What reading a file gives, made off the interface's thread.
@@ -109,6 +123,8 @@ pub struct Files {
     pub conflict: Option<SaveConflict>,
     /// Why the last save of a file did not happen, in words.
     pub problems: HashMap<String, String>,
+    /// The file or folder being named in a tree.
+    pub new_entry: Option<NewEntry>,
     reading: HashSet<String>,
     generations: HashMap<String, u64>,
     store: Arc<Mutex<FilePreviewStore>>,
@@ -224,6 +240,88 @@ impl Shell {
         self.files.docs.retain(|path, _| open.contains(path));
         self.files.generations.retain(|path, _| open.contains(path));
         self.files.editors.retain(|path, _| open.contains(path));
+    }
+
+    // MARK: A new file or folder
+
+    /// Starts naming something in `parent`: the tree and the folder are unfolded so the row
+    /// has somewhere to be, and the field takes the keyboard.
+    pub fn start_new_entry(&mut self, worktree: &str, parent: &str, directory: bool, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if self.folds.insert(crate::workbench::sidebar::fold_key("files", worktree)) {
+            self.read_tree(worktree, cx);
+        }
+        if parent != worktree && self.files.expanded.insert(parent.to_string()) {
+            self.read_folders(worktree, parent, false, cx);
+        }
+        let input = cx.new(|cx| TextInput::new(if directory { "Folder name" } else { "File name" }, cx));
+        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::Submitted(name) => this.create_entry(name.clone(), window, cx),
+            InputEvent::Cancelled => {
+                this.files.new_entry = None;
+                cx.notify();
+            }
+            // Typing again takes the complaint about the last name away.
+            InputEvent::Changed(_) => {
+                if this.files.new_entry.as_mut().and_then(|draft| draft.problem.take()).is_some() {
+                    cx.notify();
+                }
+            }
+        })
+        .detach();
+        window.focus(&gpui::Focusable::focus_handle(input.read(cx), cx), cx);
+        self.files.new_entry =
+            Some(NewEntry { worktree: worktree.to_string(), parent: parent.to_string(), directory, input, problem: None });
+        cx.notify();
+    }
+
+    /// Makes what is being named. A name with folders in it (`models/user.rs`) makes them
+    /// along the way; a file opens as a page, a folder unfolds. Nothing is ever made over
+    /// something that is there: the row stays and says why.
+    fn create_entry(&mut self, name: String, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let Some(draft) = &self.files.new_entry else { return };
+        // Return on an empty field is a change of mind, not an error to be told about.
+        if name.trim().is_empty() {
+            self.files.new_entry = None;
+            cx.notify();
+            return;
+        }
+        let (worktree, parent, directory) = (draft.worktree.clone(), draft.parent.clone(), draft.directory);
+        cx.spawn_in(window, async move |this, cx| {
+            let within = parent.clone();
+            let made = cx.background_executor().spawn(async move { files::create(&name, &within, directory) }).await;
+            let _ = this.update_in(cx, |shell: &mut Shell, window, cx| {
+                match made {
+                    Ok(path) => {
+                        shell.files.new_entry = None;
+                        // Folders the name carried are unfolded down to what was made.
+                        let mut folder = path.rsplit_once('/').map_or(String::new(), |(folder, _)| folder.to_string());
+                        while folder.len() > parent.len() && folder.starts_with(&parent) {
+                            shell.files.expanded.insert(folder.clone());
+                            folder = folder.rsplit_once('/').map_or(String::new(), |(folder, _)| folder.to_string());
+                        }
+                        if directory {
+                            shell.files.expanded.insert(path.clone());
+                        }
+                        shell.files.reading.remove(&format!("tree:{worktree}"));
+                        shell.read_tree(&worktree, cx);
+                        // A new file is an untracked change: the tree colours it and Changes lists it.
+                        if shell.changes.contains_key(&worktree) {
+                            shell.load_changes(&worktree, cx);
+                        }
+                        if !directory {
+                            shell.run(Act::OpenFile { path, beside: false, keep: true }, window, cx);
+                        }
+                    }
+                    Err(error) => {
+                        if let Some(draft) = shell.files.new_entry.as_mut() {
+                            draft.problem = Some(error.to_string());
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     // MARK: Editing and saving

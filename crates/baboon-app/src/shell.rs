@@ -208,6 +208,12 @@ pub enum Act {
         beside: bool,
         keep: bool,
     },
+    /// Starts naming a new file or folder in a folder of a tree.
+    NewEntry {
+        worktree: String,
+        parent: String,
+        directory: bool,
+    },
     /// ⌘S and a page's Save: the file named, or the one the focused pane shows.
     SaveFile(Option<String>),
     /// The answer to a save that found the file changed on disk: write over it.
@@ -825,6 +831,7 @@ impl Shell {
                 let page = Page::file(&path);
                 self.panes(|layout| layout.display(&page, beside, !keep));
             }
+            Act::NewEntry { worktree, parent, directory } => self.start_new_entry(&worktree, &parent, directory, window, cx),
             Act::SaveFile(path) => {
                 if let Some(path) = path.or_else(|| self.focused_file()) {
                     self.save_file(&path, false, cx);

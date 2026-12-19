@@ -84,6 +84,11 @@ pub enum Item {
         holds_changes: bool,
     },
     FileNote(String),
+    /// The row a new file or folder is being named in.
+    NewEntry {
+        level: usize,
+        directory: bool,
+    },
     PastHead {
         worktree: Worktree,
         count: usize,
@@ -173,17 +178,32 @@ fn file_rows(shell: &Shell, worktree: &Worktree, out: &mut Vec<Item>) {
         out.push(Item::FileNote("Reading…".into()));
         return;
     };
-    if rows.is_empty() {
+    // The row being named stands first inside its folder.
+    let draft = shell.files.new_entry.as_ref().filter(|draft| draft.worktree == worktree.path);
+    let naming = |level: usize, out: &mut Vec<Item>| {
+        let Some(draft) = draft else { return };
+        out.push(Item::NewEntry { level, directory: draft.directory });
+        if let Some(problem) = &draft.problem {
+            out.push(Item::FileNote(problem.clone()));
+        }
+    };
+    if draft.is_some_and(|draft| draft.parent == worktree.path) {
+        naming(0, out);
+    } else if rows.is_empty() {
         out.push(Item::FileNote("Empty folder".into()));
         return;
     }
     // The working tree's changes, when they have been read.
     let working = shell.changes.get(&worktree.path).and_then(|state| state.list.as_ref()).filter(|list| list.scope == ChangeScope::Working);
     let (statuses, folders) = working.map(|list| baboon_core::explorer::Explorer::file_statuses(&list.files)).unwrap_or_default();
-    out.extend(rows.into_iter().map(|row| {
+    for row in rows {
         let (status, holds_changes) = (statuses.get(&row.relative).copied(), folders.contains(&row.relative));
-        Item::FileRow { worktree: worktree.clone(), row, status, holds_changes }
-    }));
+        let inside = draft.filter(|draft| draft.parent == row.entry.path).map(|_| row.level + 1);
+        out.push(Item::FileRow { worktree: worktree.clone(), row, status, holds_changes });
+        if let Some(level) = inside {
+            naming(level, out);
+        }
+    }
 }
 
 /// The rows under an open Changes head: what is staged, then what is not, each as a tree.
@@ -655,7 +675,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
             .into_any_element()
         }
         Item::FilesHead { worktree, open } => {
-            let path = worktree.path.clone();
+            let (path, root) = (worktree.path.clone(), worktree.path.clone());
             row(
                 palette,
                 id,
@@ -668,6 +688,21 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 false,
             )
             .on_click(cx.listener(move |this, _, window, cx| this.run(Act::ToggleFiles { path: path.clone() }, window, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| {
+                    let mut items: Vec<MenuItem> = [("New File…", false), ("New Folder…", true)]
+                        .into_iter()
+                        .map(|(title, directory)| {
+                            MenuItem::action(title, Act::NewEntry { worktree: root.clone(), parent: root.clone(), directory })
+                        })
+                        .collect();
+                    items.push(MenuItem::Separator);
+                    items.push(MenuItem::action("Reveal in Finder", Act::RevealInFinder(root.clone())));
+                    items.push(MenuItem::action("Copy Path", Act::CopyText(root.clone())));
+                    this.open_menu(window.mouse_position(), items, cx);
+                }),
+            )
             .into_any_element()
         }
         Item::FileNote(text) => row(
@@ -683,6 +718,34 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
         )
         .cursor_default()
         .into_any_element(),
+        Item::NewEntry { level, directory } => {
+            let glyph = if directory { icon("folder").text_color(palette.blue()) } else { icon("file").text_color(palette.secondary()) };
+            let field = shell.files.new_entry.as_ref().map(|draft| draft.input.clone());
+            row(
+                palette,
+                id,
+                m::ONE_LINE_ROW,
+                2 + level,
+                None,
+                glyph.size(pt(12.0)).into_any_element(),
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h(pt(18.0))
+                    .px(pt(4.0))
+                    .items_center()
+                    .rounded(pt(4.0))
+                    .border_1()
+                    .border_color(palette.accent.opacity(0.7))
+                    .children(field)
+                    .into_any_element(),
+                None,
+                false,
+            )
+            .cursor_default()
+            .into_any_element()
+        }
         Item::FileRow { worktree, row: file, status, holds_changes } => {
             let (at, path, relative) = (worktree.path.clone(), file.entry.path.clone(), file.relative.clone());
             let is_folder = file.entry.is_directory;
@@ -740,6 +803,16 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                                 .push(MenuItem::action("Open to the Side", Act::OpenFile { path: path.clone(), beside: true, keep: true }));
                             items.push(MenuItem::Separator);
                         }
+                        // A new thing goes into the folder, or beside the file.
+                        let parent = if is_folder {
+                            path.clone()
+                        } else {
+                            path.rsplit_once('/').map_or(at.clone(), |(folder, _)| folder.to_string())
+                        };
+                        for (title, directory) in [("New File…", false), ("New Folder…", true)] {
+                            items.push(MenuItem::action(title, Act::NewEntry { worktree: at.clone(), parent: parent.clone(), directory }));
+                        }
+                        items.push(MenuItem::Separator);
                         items.push(MenuItem::action("Reveal in Finder", Act::RevealInFinder(path.clone())));
                         items.push(MenuItem::action("Copy Path", Act::CopyText(path.clone())));
                         items.push(MenuItem::action("Copy Relative Path", Act::CopyText(relative.clone())));

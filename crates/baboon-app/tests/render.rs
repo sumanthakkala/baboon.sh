@@ -1214,6 +1214,66 @@ fn a_file_is_typed_into_saved_in_place_and_a_save_over_someone_elses_write_asks_
 }
 
 #[test]
+fn a_new_file_is_named_in_the_tree_made_with_its_folders_and_opened() {
+    let folder = repository("naming");
+    let (snapshot, target, path) = on_repository("cursor-dark", &folder);
+    let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+    let rows = |window: &mut Driven| {
+        let at = path.clone();
+        window.update(move |shell, _| {
+            baboon_app::files::tree_rows(&shell.files, &at)
+                .unwrap_or_default()
+                .iter()
+                .map(|row| format!("{}{}", "  ".repeat(row.level), row.entry.name))
+                .collect::<Vec<_>>()
+        })
+    };
+    // Asking unfolds the tree, and the row being named takes the keyboard.
+    window.run(baboon_app::Act::NewEntry { worktree: path.clone(), parent: path.clone(), directory: false });
+    let at = path.clone();
+    window.until("the tree", move |shell| shell.files.listings.contains_key(&at));
+    assert!(window.read(|shell| shell.files.new_entry.is_some()));
+    window.type_text("models/user.rs");
+    window.picture("file-naming");
+    window.keys("enter");
+    let made = format!("{path}/models/user.rs");
+    let at = made.clone();
+    window.until("the new file's page", move |shell| shell.files.new_entry.is_none() && shell.files.editors.contains_key(&at));
+    assert!(std::path::Path::new(&made).is_file());
+    assert_eq!(window.read(|shell| shell.selection.layout_for(None).focused_page()), Page::file(&made));
+    let at = format!("{path}/models");
+    window.until("the folder it made, unfolded", move |shell| shell.files.listings.contains_key(&at));
+    assert_eq!(rows(&mut window)[..2], ["models".to_string(), "  user.rs".to_string()]);
+
+    // Nothing is ever made over something that is there, and a name cannot leave its folder.
+    window.run(baboon_app::Act::NewEntry { worktree: path.clone(), parent: format!("{path}/models"), directory: false });
+    window.type_text("user.rs");
+    window.keys("enter");
+    window.until("the refusal", |shell| shell.files.new_entry.as_ref().is_some_and(|draft| draft.problem.is_some()));
+    assert_eq!(window.read(|shell| shell.files.new_entry.as_ref().unwrap().problem.clone()).unwrap(), "user.rs is already there.");
+    window.picture("file-naming-refused");
+    // Escape gives up and leaves nothing behind.
+    window.keys("escape");
+    assert!(window.read(|shell| shell.files.new_entry.is_none()));
+    window.run(baboon_app::Act::NewEntry { worktree: path.clone(), parent: format!("{path}/models"), directory: true });
+    window.type_text("../out");
+    window.keys("enter");
+    window.until("the refusal", |shell| shell.files.new_entry.as_ref().is_some_and(|draft| draft.problem.is_some()));
+    assert!(!std::path::Path::new(&format!("{path}/out")).exists());
+    // Return on an empty field is a change of mind.
+    window.keys("cmd-a backspace enter");
+    assert!(window.read(|shell| shell.files.new_entry.is_none()));
+    // A folder is made and unfolds.
+    window.run(baboon_app::Act::NewEntry { worktree: path.clone(), parent: format!("{path}/models"), directory: true });
+    window.type_text("drafts");
+    window.keys("enter");
+    let at = format!("{path}/models/drafts");
+    window.until("the folder", move |shell| shell.files.new_entry.is_none() && shell.files.expanded.contains(&at));
+    assert!(std::path::Path::new(&format!("{path}/models/drafts")).is_dir());
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
 fn the_commit_graph_draws_lanes_and_a_commit_shows_its_files_and_diff() {
     let folder = repository("graph");
     // A side branch merged back, so that there are two lanes and a merge.
