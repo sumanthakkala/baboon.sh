@@ -454,6 +454,8 @@ pub struct Shell {
     pub unfolded: HashSet<Uuid>,
     /// What is folded or unfolded in the Workbench's sidebar, by a key per head.
     pub folds: HashSet<String>,
+    /// The explorer's icon theme, when the app was built with it.
+    pub file_icons: Option<crate::files::FileIcons>,
     /// The sidebar's rows, scrolled by hand and, once, to a file that was just revealed.
     pub sidebar_scroll: gpui::ScrollHandle,
     /// The file whose row the sidebar goes to the next time it is there to go to.
@@ -641,6 +643,7 @@ impl Shell {
             gitops: crate::gitops::GitOpsView::default(),
             // Git Ops opens on the pull requests across every project.
             pulls: crate::pulls::PullsView { all: true, ..Default::default() },
+            file_icons: None,
             sidebar_scroll: gpui::ScrollHandle::new(),
             sidebar_reveal: std::cell::RefCell::new(None),
             grotto: crate::grotto::GrottoView::default(),

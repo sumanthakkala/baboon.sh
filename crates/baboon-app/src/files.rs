@@ -569,6 +569,48 @@ pub fn tree_rows(files: &Files, worktree: &str) -> Option<Vec<TreeRow>> {
     Some(out)
 }
 
+/// The explorer's icons: the bundled Material Icon Theme and which of its pictures are at
+/// hand. The folder is listed once, when the theme is read, so that drawing a row never asks
+/// the disk whether a picture exists. Owner: the shell, for as long as the app runs; nothing
+/// is evicted, since the theme does not change under a running app.
+pub struct FileIcons {
+    theme: baboon_core::file_icons::Theme,
+    available: HashSet<String>,
+}
+
+impl FileIcons {
+    /// The theme in a `file-icons` folder; none when the app was built without it.
+    pub fn at(root: &std::path::Path) -> Option<FileIcons> {
+        let theme = baboon_core::file_icons::Theme::at(root)?;
+        let available = std::fs::read_dir(theme.icons_directory.as_ref()?)
+            .ok()?
+            .filter_map(|entry| entry.ok()?.file_name().to_str()?.strip_suffix(".svg").map(str::to_string))
+            .collect();
+        Some(FileIcons { theme, available })
+    }
+
+    /// The picture for a file or a folder by its name, when the theme has one.
+    pub fn picture(&self, name: &str, directory: bool, open: bool) -> Option<std::path::PathBuf> {
+        let icon = if directory { self.theme.icon_name_for_folder(name, open) } else { self.theme.icon_name_for_file(name) };
+        self.available.contains(icon).then(|| self.theme.icons_directory.as_ref().map(|folder| folder.join(format!("{icon}.svg"))))?
+    }
+}
+
+/// What stands for a file or a folder in a row, a tab or a page's head: the icon theme's
+/// picture, as an editor's explorer shows it; without the theme, a glyph and a colour by kind.
+pub fn entry_icon(shell: &Shell, name: &str, directory: bool, open: bool, size: f32, dim: bool) -> AnyElement {
+    let palette = &shell.palette;
+    let fade = if dim { 0.5 } else { 1.0 };
+    if let Some(picture) = shell.file_icons.as_ref().and_then(|icons| icons.picture(name, directory, open)) {
+        return gpui::img(picture).flex_none().size(pt(size + 2.0)).opacity(fade).into_any_element();
+    }
+    if directory {
+        return icon("folder").size(pt(size)).text_color(palette.blue().opacity(fade)).into_any_element();
+    }
+    let (glyph, tint) = file_glyph(palette, name);
+    icon(glyph).size(pt(size)).text_color(tint.opacity(fade)).into_any_element()
+}
+
 /// The glyph and colour that stand for a kind of file.
 pub fn file_glyph(palette: &Palette, name: &str) -> (&'static str, Hsla) {
     use baboon_core::file_icons::Tint;
@@ -617,7 +659,6 @@ pub fn page(shell: &Shell, path: &str, worktrees: &[baboon_core::models::Worktre
         let within = root.map_or(path, |root| &path[root.len() + 1..]);
         within.rsplit_once('/').map_or(String::new(), |(folder, _)| folder.to_string())
     };
-    let (glyph, tint) = file_glyph(palette, &name);
     let dirty = shell.files.edits.is_dirty(path);
     let mut head = div()
         .flex()
@@ -629,7 +670,7 @@ pub fn page(shell: &Shell, path: &str, worktrees: &[baboon_core::models::Worktre
         .px(pt(12.0))
         .border_b_1()
         .border_color(palette.primary(0.09))
-        .child(icon(glyph).size(pt(13.0)).text_color(tint))
+        .child(entry_icon(shell, &name, false, false, 13.0, false))
         .child(div().flex_none().text_size(pt(13.0)).font_weight(FontWeight::SEMIBOLD).child(name.clone()))
         // The editor's dot: this file has been typed into and not saved.
         .children(dirty.then(|| div().flex_none().size(pt(8.0)).rounded_full().bg(palette.text())))

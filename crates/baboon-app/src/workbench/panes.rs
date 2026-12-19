@@ -171,6 +171,12 @@ fn strip(shell: &Shell, layout: &Layout, pane: &Pane, worktrees: &[Worktree], ma
         let title = page_title(&shell.snapshot, worktrees, page);
         let glyph: AnyElement = match live_item(&shell.snapshot, worktrees, page) {
             Some(item) if matches!(page, Page::Agent { .. }) => live_glyph(palette, item, 11.0),
+            // A file's tab wears the file's own icon when the theme has one.
+            _ if matches!(page, Page::File { path } if shell.file_icons.as_ref().is_some_and(|icons| icons.picture(path.rsplit('/').next().unwrap_or(path), false, false).is_some())) =>
+            {
+                let Page::File { path } = page else { unreachable!() };
+                crate::files::entry_icon(shell, path.rsplit('/').next().unwrap_or(path), false, false, 11.5, false)
+            }
             _ => icon(page_glyph(page)).size(pt(11.5)).text_color(if selected { palette.accent } else { ink }).into_any_element(),
         };
         let (select, close, middle, menu) = (page.clone(), page.clone(), page.clone(), page.clone());

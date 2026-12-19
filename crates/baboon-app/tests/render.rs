@@ -2097,6 +2097,61 @@ fn a_file_is_typed_into_saved_in_place_and_a_save_over_someone_elses_write_asks_
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// With the icon theme at hand a file, a folder, a tab and a page's head wear the theme's
+/// pictures, looked up as the theme does (whole name, then each suffix); a name the theme has
+/// no picture for keeps its glyph. Which pictures exist is read once, with the theme.
+#[test]
+fn the_tree_wears_the_icon_theme_when_the_app_has_one() {
+    let folder = repository("icons");
+    std::fs::create_dir_all(folder.join("src")).unwrap();
+    std::fs::write(folder.join("src/main.ts"), "export const answer = 42;\n").unwrap();
+    std::fs::write(folder.join("notes.txt"), "plain\n").unwrap();
+    let theme = std::env::temp_dir().join(format!("baboon-icons-{}", std::process::id()));
+    std::fs::create_dir_all(theme.join("icons")).unwrap();
+    std::fs::write(
+        theme.join("material-icons.json"),
+        r#"{"iconDefinitions":{"file":{},"folder":{},"folder-open":{},"typescript":{},"folder-src":{},"folder-src-open":{},"readme":{}},
+            "fileExtensions":{"ts":"typescript"},"fileNames":{"readme.md":"readme"},
+            "folderNames":{"src":"folder-src"},"folderNamesExpanded":{"src":"folder-src-open"},
+            "file":"file","folder":"folder","folderExpanded":"folder-open"}"#,
+    )
+    .unwrap();
+    let svg = |fill: &str| {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="12" rx="3" fill="{fill}"/></svg>"#
+        )
+    };
+    for (name, fill) in
+        [("typescript", "#3178c6"), ("folder-src", "#4caf50"), ("folder-src-open", "#81c784"), ("file", "#90a4ae"), ("folder", "#ffb300")]
+    {
+        std::fs::write(theme.join("icons").join(format!("{name}.svg")), svg(fill)).unwrap();
+    }
+    let icons = baboon_app::files::FileIcons::at(&theme).unwrap();
+    let named = |name: &str, directory: bool, open: bool| {
+        icons.picture(name, directory, open).map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+    };
+    assert_eq!(named("main.ts", false, false).as_deref(), Some("typescript.svg"));
+    assert_eq!(named("main.test.ts", false, false).as_deref(), Some("typescript.svg"));
+    assert_eq!(named("notes.txt", false, false).as_deref(), Some("file.svg"));
+    assert_eq!(named("src", true, false).as_deref(), Some("folder-src.svg"));
+    assert_eq!(named("src", true, true).as_deref(), Some("folder-src-open.svg"));
+    assert_eq!(named("docs", true, true), None, "the open folder has no picture here: the glyph stands in");
+    assert_eq!(named("README.md", false, false), None, "named in the theme, but its picture is not at hand");
+
+    let (snapshot, target, path) = on_repository("cursor-dark", &folder);
+    let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| {
+        shell.file_icons = Some(icons);
+        shell.selection.activate_workbench(&target)
+    });
+    window.run(baboon_app::Act::RevealFile { path: format!("{path}/src/main.ts"), beside: false });
+    let at = format!("{path}/src");
+    window.until("the folder listed", move |shell| shell.files.listings.contains_key(&at));
+    window.settle();
+    window.picture("file-icons");
+    let _ = std::fs::remove_dir_all(&theme);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 /// A file opened from somewhere that is not the tree (a change's Open File, a link ⌘-clicked
 /// in a terminal) is shown where it lives: the tree unfolds down to it, every folder on the
 /// way listed, and the sidebar goes to its row.

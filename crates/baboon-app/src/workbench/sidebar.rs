@@ -1052,7 +1052,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 m::ONE_LINE_ROW,
                 2 + level,
                 Some(open),
-                icon("folder").size(pt(12.0)).text_color(palette.blue()).into_any_element(),
+                crate::files::entry_icon(shell, &name, true, open, 12.0, false),
                 one_line(palette, name, false),
                 None,
                 false,
@@ -1163,7 +1163,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 m::ONE_LINE_ROW,
                 2 + level,
                 None,
-                icon("file").size(pt(12.0)).text_color(palette.secondary()).into_any_element(),
+                crate::files::entry_icon(shell, file.path.rsplit('/').next().unwrap_or(&file.path), false, false, 12.0, false),
                 name,
                 Some(letter),
                 picked,
@@ -1306,7 +1306,10 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
         .cursor_default()
         .into_any_element(),
         Item::NewEntry { level, directory } => {
-            let glyph = if directory { icon("folder").text_color(palette.blue()) } else { icon("file").text_color(palette.secondary()) };
+            // The icon follows the name as it is typed, as the tree will show it.
+            let typed = shell.files.new_entry.as_ref().map(|draft| draft.input.read(cx).text().to_string()).unwrap_or_default();
+            let standing = if directory { "new" } else { "file.txt" };
+            let glyph = crate::files::entry_icon(shell, if typed.is_empty() { standing } else { &typed }, directory, false, 12.0, false);
             let field = shell.files.new_entry.as_ref().map(|draft| draft.input.clone());
             row(
                 palette,
@@ -1314,7 +1317,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 m::ONE_LINE_ROW,
                 2 + level,
                 None,
-                glyph.size(pt(12.0)).into_any_element(),
+                glyph,
                 div()
                     .flex()
                     .flex_1()
@@ -1343,12 +1346,8 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 Some(status) => crate::changes::status_tint(palette, status),
                 None => palette.text(),
             };
-            let glyph = if is_folder {
-                icon("folder").size(pt(12.0)).text_color(palette.blue().opacity(if file.ignored { 0.5 } else { 1.0 })).into_any_element()
-            } else {
-                let (glyph, tint) = crate::files::file_glyph(palette, &file.entry.name);
-                icon(glyph).size(pt(12.0)).text_color(tint.opacity(if file.ignored { 0.5 } else { 1.0 })).into_any_element()
-            };
+            let unfolded = is_folder && shell.files.expanded.contains(&file.entry.path);
+            let glyph = crate::files::entry_icon(shell, &file.entry.name, is_folder, unfolded, 12.0, file.ignored);
             let name = div()
                 .truncate()
                 .text_color(ink)

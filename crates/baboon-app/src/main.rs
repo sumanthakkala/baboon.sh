@@ -15,6 +15,14 @@ fn menu_bar_icon() -> Option<std::path::PathBuf> {
     bundled.into_iter().chain([built]).find(|path| path.is_file())
 }
 
+/// The explorer's icon theme: the bundle's, or the repository's vendored copy when the app is
+/// run from a build folder; none when neither is there.
+fn file_icons() -> Option<baboon_app::files::FileIcons> {
+    let bundled = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/file-icons")));
+    let built = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/file-icons");
+    bundled.into_iter().chain([built]).find_map(|root| baboon_app::files::FileIcons::at(&root))
+}
+
 fn main() {
     // Opened from anywhere, often inside a pod's folder: an app that stayed there would hold
     // the folder, and be one of the things a delete stops.
@@ -98,6 +106,7 @@ fn main() {
                     real_machine: true,
                 });
                 shell.sounds = true;
+                shell.file_icons = file_icons();
                 shell.asks_accessibility = true;
                 shell.sets_menus = true;
                 // Reset & Grant Again: macOS forgets what it holds for this identifier (an
