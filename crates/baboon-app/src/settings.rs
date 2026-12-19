@@ -667,6 +667,7 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         Tab::Appearance => detail.child(appearance(shell, cx)),
         Tab::Shortcuts => detail.child(shortcuts(palette)),
         Tab::Reviews => detail.child(crate::review_pane::view(shell, cx)),
+        Tab::SiliconBurn => detail.child(crate::burn::settings_pane(shell, cx)),
         _ => {
             let mut list = card(palette, 12.0).flex().flex_col().w_full().py(pt(4.0));
             for (index, each) in rows(tab, view).into_iter().enumerate() {

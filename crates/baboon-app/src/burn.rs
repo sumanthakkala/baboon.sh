@@ -22,7 +22,12 @@ const FRESH_FOR: f64 = 300.0;
 pub enum BurnAct {
     Show(Page),
     Window(HistoryWindow),
-    Enable { provider: Provider, enabled: bool },
+    Enable {
+        provider: Provider,
+        enabled: bool,
+    },
+    /// Whether Claude's plan limits are asked of Anthropic.
+    Limits(bool),
     Rescan,
 }
 
@@ -191,6 +196,14 @@ impl Shell {
                     self.refresh_burn(true, cx);
                 }
             }
+            BurnAct::Limits(on) => {
+                self.burn.settings.claude_limits = on;
+                self.ask(move |api| {
+                    api.engine.update_burn_settings(|settings| settings.claude_limits = on);
+                });
+                // Switched off, the gauges go at the next read; switched on, they are asked for.
+                self.refresh_burn(true, cx);
+            }
             BurnAct::Rescan => self.refresh_burn(true, cx),
         }
         cx.notify();
@@ -198,6 +211,189 @@ impl Shell {
 }
 
 // MARK: Drawing
+
+/// What a provider's row in Settings says under its name: where its logs are, how many were
+/// in the window, the plan, and what its logs do not record.
+pub fn provider_detail(usage: &ProviderUsage) -> String {
+    let provider = usage.provider;
+    let mut text = provider.log_location().to_string();
+    if usage.detected {
+        text += &if provider == Provider::Crush {
+            format!(" · {} project databases in window", usage.file_count)
+        } else {
+            format!(" · {} files in window", usage.file_count)
+        };
+        if let Some(plan) = &usage.plan_name {
+            text += &format!(" · {plan} plan");
+        }
+    }
+    if !provider.tracks_tokens() {
+        text += if provider.tracks_cost() { " · cost recorded, token counts not" } else { " · no token counts in these logs" };
+    }
+    text
+}
+
+/// Settings → Silicon Burn: the providers, how far back the history reaches, the one request
+/// that leaves the Mac, and the last scan.
+pub fn settings_pane(shell: &Shell, cx: &mut Context<Shell>) -> Div {
+    let palette = &shell.palette;
+    let view = &shell.burn;
+    let caption = |text: &'static str| div().text_size(pt(11.5)).text_color(palette.secondary()).child(text);
+    let rule = || div().h(gpui::px(1.0)).w_full().bg(palette.primary(0.1));
+    let mut providers = div().flex().flex_col().gap(pt(10.0));
+    for provider in Provider::ALL {
+        let usage = view.provider(provider);
+        let enabled = view.settings.is_enabled(provider);
+        providers =
+            providers.child(
+                div()
+                    .id(SharedString::from(format!("burn-setting-{}", provider.raw())))
+                    .flex()
+                    .items_start()
+                    .gap(pt(10.0))
+                    .p(pt(10.0))
+                    .rounded(pt(10.0))
+                    .bg(palette.primary(0.04))
+                    .cursor_pointer()
+                    .when(!enabled, |this| this.opacity(0.55))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .justify_center()
+                            .w(pt(22.0))
+                            .pt(pt(4.0))
+                            .child(div().size(pt(10.0)).rounded_full().bg(tint_of(provider))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(pt(2.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(pt(6.0))
+                                    .child(div().text_size(pt(13.0)).font_weight(FontWeight::MEDIUM).child(provider.title()))
+                                    .child(div().text_size(pt(10.5)).text_color(palette.tertiary()).child(provider.vendor()))
+                                    .child(if usage.detected {
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(pt(3.0))
+                                            .text_size(pt(10.5))
+                                            .text_color(palette.green())
+                                            .child(icon("check").size(pt(9.0)).text_color(palette.green()))
+                                            .child("detected")
+                                    } else {
+                                        div().text_size(pt(10.5)).text_color(palette.tertiary()).child("not installed")
+                                    }),
+                            )
+                            .child(div().text_size(pt(11.5)).text_color(palette.secondary()).child(provider_detail(&usage))),
+                    )
+                    .child(crate::settings::switch(palette, enabled))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.run(Act::Burn(BurnAct::Enable { provider, enabled: !enabled }), window, cx)
+                    })),
+            );
+    }
+    let mut history = segmented_well(palette);
+    for choice in HistoryWindow::ALL {
+        let one = Segment {
+            id: SharedString::from(format!("burn-setting-window-{}", choice.days())),
+            title: choice.title().into(),
+            icon: None,
+            selected: view.settings.window == choice,
+        };
+        history = history.child(
+            segment(palette, &one, false, 22.0)
+                .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Burn(BurnAct::Window(choice)), window, cx))),
+        );
+    }
+    let limits = view.settings.claude_limits;
+    let limits_error = view.provider(Provider::ClaudeCode).limits_error.filter(|_| limits);
+    let scanned = if view.generated_at == usage::DISTANT_PAST {
+        "never".to_string()
+    } else {
+        crate::graph::ago(view.now() as i64, view.generated_at as i64)
+    };
+    let scanning = view.scanning;
+    card(palette, 12.0)
+        .flex()
+        .flex_col()
+        .gap(pt(18.0))
+        .w_full()
+        .p(pt(20.0))
+        .text_size(pt(13.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(pt(6.0))
+                .child(div().text_size(pt(14.0)).font_weight(FontWeight::SEMIBOLD).child("Providers"))
+                .child(caption("Silicon Burn reads the logs each CLI already writes under your home folder. A provider switched off is neither scanned nor counted anywhere in the tab.")),
+        )
+        .child(providers)
+        .child(rule())
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(pt(8.0))
+                .child(div().flex().items_center().gap(pt(12.0)).child(div().flex_1().child("History")).child(history))
+                .child(caption("How far back the charts and totals reach. It also bounds the scan: log files last written before the window are never opened, which is what keeps a rescan quick.")),
+        )
+        .child(rule())
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(pt(8.0))
+                .child(
+                    div()
+                        .id("burn-setting-limits")
+                        .flex()
+                        .items_center()
+                        .gap(pt(12.0))
+                        .cursor_pointer()
+                        .child(div().flex_1().child("Read the Claude plan's limits from Anthropic"))
+                        .child(crate::settings::switch(palette, limits))
+                        .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Burn(BurnAct::Limits(!limits)), window, cx))),
+                )
+                .child(caption("Claude Code's logs record tokens but never quota, so the session, weekly and Extra usage gauges come from one read-only request to api.anthropic.com — the same one Claude Code's own /usage makes, with the sign-in it already keeps. Off, nothing on this page leaves the Mac."))
+                .children(limits_error.map(|error| {
+                    div().flex().items_center().gap(pt(6.0)).text_size(pt(11.5)).text_color(palette.orange()).child(icon("warning").size(pt(11.0)).text_color(palette.orange())).child(error)
+                })),
+        )
+        .child(rule())
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(pt(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(pt(12.0))
+                        .child(div().flex_1().font_weight(FontWeight::MEDIUM).child("Last scan"))
+                        .child(div().text_color(palette.secondary()).child(scanned))
+                        .child(
+                            pill_button(palette, "burn-setting-rescan", None, if scanning { "Scanning…" } else { "Rescan Now" }, false)
+                                .when(scanning, |this| this.opacity(0.5))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if !scanning {
+                                        this.run(Act::Burn(BurnAct::Rescan), window, cx)
+                                    }
+                                })),
+                        ),
+                )
+                .child(caption("Costs are estimated from tokens at published API list rates. A model with no published price still has its tokens counted, and its cost is left out and marked.")),
+        )
+}
 
 fn tint_of(provider: Provider) -> Hsla {
     hex(u32::from_str_radix(provider.accent(), 16).unwrap_or(0x888888))

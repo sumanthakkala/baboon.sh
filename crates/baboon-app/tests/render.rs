@@ -3046,6 +3046,22 @@ fn silicon_burn_reads_the_logs_under_the_engines_home_and_keeps_the_scan() {
         }
     });
     window.picture("burn-live");
+
+    // The same choices in Settings → Silicon Burn, with where each provider's logs are.
+    assert_eq!(
+        baboon_app::burn::provider_detail(&window.read(|shell| shell.burn.provider(Provider::ClaudeCode))),
+        "~/.claude/projects · 1 files in window"
+    );
+    window.run(baboon_app::Act::Settings(baboon_app::settings::SettingsAct::Open(Some(baboon_core::settings_catalog::Tab::SiliconBurn))));
+    window.run(baboon_app::Act::Burn(BurnAct::Limits(false)));
+    window.until("the limits choice to be kept", {
+        let home = home.clone();
+        move |shell| {
+            let state: serde_json::Value = serde_json::from_slice(&std::fs::read(home.join("state.json")).unwrap()).unwrap();
+            !shell.burn.scanning && state["settings"]["claudeLimitsEnabled"] == json!(false)
+        }
+    });
+    window.picture("settings-burn");
     let _ = std::fs::remove_dir_all(&base);
 }
 
