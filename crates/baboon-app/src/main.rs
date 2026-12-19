@@ -120,6 +120,8 @@ fn main() {
                 shell.grotto.who = baboon_core::system::account_name();
                 shell.faces.base = Some("https://github.com".to_string());
                 shell.asks_accessibility = true;
+                // Settings in a window of their own.
+                shell.settings_windowed = true;
                 shell.sets_menus = true;
                 shell.login_item = baboon_app::login_item_native::for_this_app();
                 // Reset & Grant Again: macOS forgets what it holds for this identifier (an

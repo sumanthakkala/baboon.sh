@@ -150,7 +150,9 @@ impl Shell {
     }
 
     fn show_attention(&mut self, target: baboon_core::panes::Target, page: Page, cx: &mut Context<Self>) {
-        self.settings.open = false;
+        if !self.settings_windowed {
+            self.settings.open = false;
+        }
         self.selection.activate_workbench(&target);
         self.keep_selection();
         self.panes(|layout| layout.display(&page, false, false));

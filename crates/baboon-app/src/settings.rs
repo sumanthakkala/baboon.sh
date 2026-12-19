@@ -36,6 +36,11 @@ pub enum SettingsAct {
 #[derive(Default)]
 pub struct SettingsView {
     pub open: bool,
+    /// The window of their own, in the app (`Shell::settings_windowed`).
+    pub window: Option<gpui::WindowHandle<crate::settings_window::SettingsRoot>>,
+    pub(crate) window_opening: bool,
+    /// The menu showing was opened from the settings window, and is drawn there.
+    pub menu_here: bool,
     pub tab: Option<Tab>,
     /// The engine's settings object, as last kept.
     pub values: Value,
@@ -320,6 +325,14 @@ impl Shell {
                     });
                     let subscription = cx.subscribe_in(&input, window, |this: &mut Shell, _, event: &InputEvent, window, cx| match event {
                         InputEvent::Changed(text) => this.settings_search(text, cx),
+                        // In a window of their own, Escape clears the search; over the main
+                        // window, it puts the settings away.
+                        InputEvent::Cancelled if this.settings_windowed => {
+                            if let Some(search) = this.settings.search.clone() {
+                                search.update(cx, |input, cx| input.set_text("", cx));
+                            }
+                            this.settings_search("", cx);
+                        }
                         InputEvent::Cancelled => this.run(Act::Settings(SettingsAct::Close), window, cx),
                         InputEvent::Submitted(_) => {}
                     });
@@ -327,8 +340,14 @@ impl Shell {
                     self.settings.search = Some(input);
                 }
                 self.read_settings(cx);
+                if self.settings_windowed {
+                    self.settings_window_show(cx);
+                }
             }
-            SettingsAct::Close => self.settings.open = false,
+            SettingsAct::Close => {
+                self.settings.open = false;
+                self.settings_window_close(cx);
+            }
             SettingsAct::Show(tab) => {
                 self.settings.tab = Some(tab);
                 if tab == Tab::Reviews {
@@ -884,10 +903,11 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                     .child(div().text_size(pt(19.0)).font_weight(FontWeight::SEMIBOLD).child(pane.title))
                     .child(div().text_size(pt(12.5)).text_color(palette.secondary()).child(pane.summary)),
             )
-            .child(
+            // A window of their own is put away as any window is.
+            .children((!shell.settings_windowed).then(|| {
                 pill_button(palette, "settings-done", None, "Done", true)
-                    .on_click(cx.listener(|this, _, window, cx| this.run(Act::Settings(SettingsAct::Close), window, cx))),
-            ),
+                    .on_click(cx.listener(|this, _, window, cx| this.run(Act::Settings(SettingsAct::Close), window, cx)))
+            })),
     );
     detail = match tab {
         Tab::Appearance => detail.child(appearance(shell, cx)),

@@ -8597,3 +8597,63 @@ fn the_juice_card_asks_other_makers_devices_only_once_bluetooth_is_allowed() {
     window.picture("pulse-bluetooth-denied");
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn settings_open_in_a_window_of_their_own_and_go_with_it() {
+    use baboon_app::settings::SettingsAct;
+    use baboon_core::settings_catalog::Tab;
+    let (api, base) = live_project("settings-window");
+    let mut window = Driven::open_live(1400.0, 900.0, api);
+    window.update(|shell, _| shell.settings_windowed = true);
+
+    // Asked for, a window opens, titled with its pane; the main window keeps its page.
+    window.run(baboon_app::Act::Settings(SettingsAct::Open(None)));
+    window.until("the settings window", |shell| shell.settings_window().is_some());
+    window.until("the settings to be read", |shell| !shell.settings.data_folder.is_empty());
+    assert!(window.read(|shell| shell.settings.open && !shell.settings_cover()));
+    assert_eq!(window.read(|shell| shell.settings_title()), "General");
+    let settings = window.read(|shell| shell.settings_window().unwrap());
+    let size = window.cx.update_window(settings, |_, settings, _| settings.bounds().size).unwrap();
+    assert_eq!((f32::from(size.width), f32::from(size.height)), (880.0, 640.0));
+    let shot = |window: &mut Driven, name: &str| {
+        window.settle();
+        let settings = window.read(|shell| shell.settings_window().unwrap());
+        window.cx.capture_screenshot(settings).unwrap().save(out(name)).unwrap();
+    };
+    shot(&mut window, "settings-window");
+    window.picture("settings-window-main");
+
+    // Asked for again, the same window comes forward on the pane asked for.
+    window.run(baboon_app::Act::Settings(SettingsAct::Open(Some(Tab::Headroom))));
+    assert_eq!(window.read(|shell| shell.settings_window()), Some(settings));
+    assert_eq!(window.read(|shell| shell.settings_title()), "Headroom");
+
+    // A menu a pane opens is drawn in the settings window, not the main one.
+    let shell = window.window.entity(&window.cx).unwrap();
+    let choose = SettingsAct::Choose { path: vec!["headroom".into(), "minimumFreeDiskGB".into()] };
+    window
+        .cx
+        .update_window(settings, |_, settings, cx| shell.update(cx, |shell, cx| shell.run(baboon_app::Act::Settings(choose), settings, cx)))
+        .unwrap();
+    window.settle();
+    assert!(window.read(|shell| shell.menu.is_some() && shell.settings.menu_here));
+    shot(&mut window, "settings-window-menu");
+    window.run(baboon_app::Act::DismissMenu);
+
+    // Going elsewhere in the main window leaves the settings window open.
+    window.run(baboon_app::Act::ShowMainView(MainView::Repos));
+    assert!(window.read(|shell| shell.settings.open && shell.settings_window().is_some()));
+
+    // ⌘W in it puts it away.
+    let keystroke = gpui::Keystroke::parse("cmd-w").unwrap();
+    window.cx.update_window(settings, |_, settings, cx| settings.dispatch_keystroke(keystroke, cx)).unwrap();
+    window.settle();
+    assert!(window.read(|shell| !shell.settings.open && shell.settings_window().is_none()));
+
+    // Opened again and put away by the act: the window goes with it.
+    window.run(baboon_app::Act::Settings(SettingsAct::Open(Some(Tab::Appearance))));
+    window.until("the settings window again", |shell| shell.settings_window().is_some());
+    window.run(baboon_app::Act::Settings(SettingsAct::Close));
+    assert!(window.read(|shell| !shell.settings.open && shell.settings_window().is_none()));
+    let _ = std::fs::remove_dir_all(&base);
+}

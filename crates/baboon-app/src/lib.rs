@@ -69,6 +69,7 @@ pub mod reviews;
 pub mod routines;
 pub mod session_acts;
 pub mod settings;
+pub mod settings_window;
 pub mod setup_panes;
 pub mod sheets;
 pub mod shell;

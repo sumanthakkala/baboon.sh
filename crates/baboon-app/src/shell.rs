@@ -562,6 +562,11 @@ pub struct Shell {
     pub heard: Vec<baboon_core::attention::Alert>,
     pub(crate) looking: crate::alerts::Looking,
     pub settings: crate::settings::SettingsView,
+    /// Settings open in a window of their own, as in the app; under test they cover the main
+    /// window's content unless a test asks for the window.
+    pub settings_windowed: bool,
+    /// The window the act being run came from: a menu it opens is drawn there.
+    pub(crate) acting_window: Option<gpui::AnyWindowHandle>,
     pub docked: crate::docked::DockedView,
     pub review: Option<crate::reviews::ReviewSheet>,
     pub reviewer_question: Option<crate::reviews::ReviewerQuestion>,
@@ -709,6 +714,8 @@ impl Shell {
             heard: Vec::new(),
             looking: Default::default(),
             settings: crate::settings::SettingsView::default(),
+            settings_windowed: false,
+            acting_window: None,
             docked: crate::docked::DockedView::default(),
             review: None,
             reviewer_question: None,
@@ -1154,6 +1161,8 @@ impl Shell {
     pub fn open_menu(&mut self, position: Point<Pixels>, items: Vec<MenuItem>, cx: &mut Context<Self>) {
         self.menu = Some(Menu { position, items, open: None });
         self.menu_bar.menu_here = false;
+        self.settings.menu_here =
+            self.settings.window.is_some_and(|settings| Some(gpui::AnyWindowHandle::from(settings)) == self.acting_window);
         cx.notify();
     }
 
@@ -1162,8 +1171,9 @@ impl Shell {
         if self.hand_to_window(&act, window, cx) {
             return;
         }
-        // Going anywhere else in the window puts the settings away.
-        if self.settings.open
+        // Going anywhere else in the window puts the settings away, unless they have a window.
+        self.acting_window = Some(window.window_handle());
+        if self.settings_cover()
             && matches!(
                 act,
                 Act::ShowMainView(_)
@@ -1662,7 +1672,7 @@ impl Shell {
                 self.reviews_tick(cx);
                 // Locked, a docked window another hand moved is put back at the next look.
                 let on_docked =
-                    self.selection.workbench.is_none() && !self.settings.open && self.selection.main_view == MainView::DockedApps;
+                    self.selection.workbench.is_none() && !self.settings_cover() && self.selection.main_view == MainView::DockedApps;
                 self.docked_visible(on_docked, window, cx);
                 if self.selection.workbench.is_none() {
                     self.page_shown(self.selection.main_view, window, cx);
@@ -1947,7 +1957,7 @@ impl Render for Shell {
         self.prepare_pets(window, cx);
         let content = match &self.selection.workbench {
             // Settings take the window's content while they are open; the tabs wait behind.
-            _ if self.settings.open => crate::settings::page(self, cx).into_any_element(),
+            _ if self.settings_cover() => crate::settings::page(self, cx).into_any_element(),
             // Split, the window is its columns side by side: the selection is the focused one.
             _ if self.selection.is_split() => crate::columns::view(self, window, cx).into_any_element(),
             Some(target) => {
@@ -2112,7 +2122,12 @@ impl Render for Shell {
             .children(crate::pod_menu::overlay(self, cx))
             .children(crate::app_menu::overlay(self, cx))
             // A menu opened in the menu bar's panel is drawn there.
-            .children(self.menu.as_ref().filter(|_| !self.menu_bar.menu_here).map(|menu| crate::menu::overlay(menu, &palette, cx)))
+            .children(
+                self.menu
+                    .as_ref()
+                    .filter(|_| !self.menu_bar.menu_here && !self.settings.menu_here)
+                    .map(|menu| crate::menu::overlay(menu, &palette, cx)),
+            )
             .into_any_element();
         // Looked at once the frame is built, so whatever it set moving is seen.
         self.motion_frame(window, cx);

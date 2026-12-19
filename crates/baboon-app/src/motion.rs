@@ -307,8 +307,8 @@ impl Shell {
     /// clock started when it should run and is not running.
     pub(crate) fn motion_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.motion.active = window.is_window_active();
-        let page =
-            (self.selection.workbench.is_none() && !self.settings.open).then_some((self.selection.main_view, self.docked.settings.locked));
+        let page = (self.selection.workbench.is_none() && !self.settings_cover())
+            .then_some((self.selection.main_view, self.docked.settings.locked));
         self.motion.note_page(page);
         self.motion_splash_step();
         if !self.motion.runs || self.motion.ticking || !self.motion_wanted() {
@@ -363,7 +363,7 @@ impl Shell {
         // A deploy's clock on the Git Ops page counts seconds: one frame a second, whatever
         // Reduce Motion says, since it is a reading and not an animation.
         let clock = (self.selection.workbench.is_none()
-            && !self.settings.open
+            && !self.settings_cover()
             && !self.menu_bar.alone
             && self.selection.main_view == MainView::GitOps
             && self.gitops.ticking())
@@ -375,7 +375,7 @@ impl Shell {
             return Some(FPS);
         }
         let on_page = |view: MainView| {
-            self.selection.workbench.is_none() && !self.settings.open && self.selection.main_view == view && !self.menu_bar.alone
+            self.selection.workbench.is_none() && !self.settings_cover() && self.selection.main_view == view && !self.menu_bar.alone
         };
         let looping = !self.snapshot.attention.is_empty()
             || on_page(MainView::PulseDeck)
@@ -390,7 +390,7 @@ impl Shell {
 
     /// An agent at work in the tab showing, whose mark spins in its rows and heads.
     fn agent_working_in_view(&self) -> bool {
-        let Some(target) = self.selection.workbench.as_ref().filter(|_| !self.settings.open && !self.menu_bar.alone) else {
+        let Some(target) = self.selection.workbench.as_ref().filter(|_| !self.settings_cover() && !self.menu_bar.alone) else {
             return false;
         };
         crate::workbench::worktrees(&self.snapshot, target)
