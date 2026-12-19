@@ -1739,6 +1739,66 @@ fn a_routine_is_made_scheduled_run_in_a_terminal_and_deleted() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+#[test]
+fn settings_find_a_setting_by_name_and_write_it_where_the_state_file_keeps_it() {
+    use baboon_app::settings::SettingsAct;
+    use baboon_core::settings_catalog::Tab;
+    let (api, base) = live_project("settings");
+    let mut window = Driven::open_live(1400.0, 900.0, api);
+    window.run(baboon_app::Act::Settings(SettingsAct::Open(None)));
+    window.until("the settings to be read", |shell| !shell.settings.data_folder.is_empty());
+    assert_eq!(window.read(|shell| (shell.settings.open, shell.settings.tab)), (true, Some(Tab::General)));
+    window.picture("settings-general");
+
+    // A search moves to the pane that holds the setting.
+    window.update(|shell, cx| shell.settings.search.clone().unwrap().update(cx, |input, cx| input.set_text("free on disk", cx)));
+    window.update(|shell, cx| {
+        let text = shell.settings.search.as_ref().unwrap().read(cx).text().to_string();
+        shell.settings.query = text;
+    });
+    window.run(baboon_app::Act::Settings(SettingsAct::Show(Tab::Headroom)));
+    window.run(baboon_app::Act::Settings(SettingsAct::Choose { path: vec!["headroom".into(), "minimumFreeDiskGB".into()] }));
+    assert_eq!(window.read(|shell| shell.menu.as_ref().map(|menu| menu.items.len())), Some(7));
+    window.run(baboon_app::Act::DismissMenu);
+    window.run(baboon_app::Act::Settings(SettingsAct::Set { path: vec!["headroom".into(), "minimumFreeDiskGB".into()], value: json!(30) }));
+    window.picture("settings-headroom");
+
+    // The Pulse Deck's switch puts its tab in the bar; the Grotto's takes its tab out.
+    assert!(window
+        .read(|shell| !shell.snapshot.available.contains(&MainView::PulseDeck) && shell.snapshot.available.contains(&MainView::Grotto)));
+    window.update(|shell, cx| shell.settings.search.clone().unwrap().update(cx, |input, cx| input.set_text("", cx)));
+    window.update(|shell, _| shell.settings.query.clear());
+    window.run(baboon_app::Act::Settings(SettingsAct::Show(Tab::PulseDeck)));
+    window.run(baboon_app::Act::Settings(SettingsAct::Set { path: vec!["pulseDeck".into(), "enabled".into()], value: json!(true) }));
+    window.run(baboon_app::Act::Settings(SettingsAct::Set { path: vec!["pulseDeck".into(), "showSeconds".into()], value: json!(false) }));
+    window.run(baboon_app::Act::Settings(SettingsAct::Set { path: vec!["grotto".into(), "enabled".into()], value: json!(false) }));
+    window.until("the tabs to follow", |shell| {
+        shell.snapshot.available.contains(&MainView::PulseDeck) && !shell.snapshot.available.contains(&MainView::Grotto)
+    });
+    assert!(window.read(|shell| !shell.pulse.settings.show_seconds && shell.pulse.settings.enabled));
+    window.picture("settings-pulse-deck");
+
+    // Appearance: a theme is chosen and a favourite kept.
+    window.run(baboon_app::Act::Settings(SettingsAct::Show(Tab::Appearance)));
+    window.run(baboon_app::Act::SetTheme("ember".into()));
+    window.run(baboon_app::Act::Settings(SettingsAct::FavoriteTheme("ember".into())));
+    // Ember is a favourite from the start, so the pin lets it go.
+    window.until("the favourite to go", |shell| {
+        shell.snapshot.theme_id == "ember" && !shell.snapshot.favorite_themes.iter().any(|id| id == "ember")
+    });
+    window.picture("settings-appearance");
+
+    // Going to a page puts the settings away; what was set is in the state file under its old keys.
+    window.run(baboon_app::Act::ShowMainView(MainView::Repos));
+    assert!(window.read(|shell| !shell.settings.open));
+    let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(base.join("home/state.json")).unwrap()).unwrap();
+    let settings = &kept["settings"];
+    assert_eq!(settings["headroom"]["minimumFreeDiskGB"], json!(30));
+    assert_eq!((settings["pulseDeck"]["enabled"].clone(), settings["pulseDeck"]["showSeconds"].clone()), (json!(true), json!(false)));
+    assert_eq!((settings["grotto"]["enabled"].clone(), settings["themeID"].clone()), (json!(false), json!("ember")));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A Mac made up: every reading is given, and the processor climbs a little each time.
 struct MadeUpMac {
     reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,

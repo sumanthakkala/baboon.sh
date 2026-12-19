@@ -22,6 +22,7 @@ actions!(
     shell,
     [
         ZoomIn,
+        ShowSettings,
         ZoomOut,
         ZoomReset,
         Find,
@@ -51,6 +52,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd--", ZoomOut, Some(CONTEXT)),
         KeyBinding::new("cmd-0", ZoomReset, Some(CONTEXT)),
         KeyBinding::new("cmd-f", Find, Some(CONTEXT)),
+        KeyBinding::new("cmd-,", ShowSettings, Some(CONTEXT)),
         KeyBinding::new("cmd-r", Reload, Some(CONTEXT)),
         KeyBinding::new("cmd-shift-]", NextTab, Some(CONTEXT)),
         KeyBinding::new("cmd-shift-[", PreviousTab, Some(CONTEXT)),
@@ -214,6 +216,7 @@ pub enum Act {
     Grotto(crate::grotto::GrottoAct),
     Routines(crate::routines::RoutinesAct),
     Pulse(crate::pulse::PulseAct),
+    Settings(crate::settings::SettingsAct),
     StopProcess {
         pid: i32,
         force: bool,
@@ -301,6 +304,7 @@ pub struct Shell {
     pub grotto: crate::grotto::GrottoView,
     pub routines: crate::routines::RoutinesView,
     pub pulse: crate::pulse::PulseView,
+    pub settings: crate::settings::SettingsView,
     /// A divider between panes being dragged: the split's shares as they are under the pointer.
     pub divider_drag: Option<DividerDrag>,
     /// What the window holds about each worktree's changes, by the worktree's path.
@@ -370,6 +374,7 @@ impl Shell {
             grotto: crate::grotto::GrottoView::default(),
             routines: crate::routines::RoutinesView::default(),
             pulse: crate::pulse::PulseView::default(),
+            settings: crate::settings::SettingsView::default(),
             changes: Default::default(),
             files: Default::default(),
             talks: Default::default(),
@@ -592,6 +597,21 @@ impl Shell {
     }
 
     pub fn run(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
+        // Going anywhere else in the window puts the settings away.
+        if self.settings.open
+            && matches!(
+                act,
+                Act::ShowMainView(_)
+                    | Act::ShowAll
+                    | Act::SelectTab(_)
+                    | Act::OpenPod { .. }
+                    | Act::OpenWorktree { .. }
+                    | Act::ShowPage(_)
+                    | Act::StepTab(_)
+            )
+        {
+            self.settings.open = false;
+        }
         self.menu = None;
         match act {
             Act::DismissMenu => {}
@@ -767,6 +787,10 @@ impl Shell {
             }
             Act::CopyText(text) => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                return;
+            }
+            Act::Settings(act) => {
+                self.settings_act(act, window, cx);
                 return;
             }
             Act::Pulse(act) => {
@@ -1074,6 +1098,8 @@ impl Render for Shell {
         }
         let palette = self.palette.clone();
         let content = match &self.selection.workbench {
+            // Settings take the window's content while they are open; the tabs wait behind.
+            _ if self.settings.open => crate::settings::page(self, cx).into_any_element(),
             Some(target) => crate::workbench::page(self, target, window, cx).into_any_element(),
             None => match self.selection.main_view {
                 MainView::Pods => pods::page(self, window, cx).into_any_element(),
@@ -1095,6 +1121,9 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &ZoomReset, window, cx| this.run(Act::SetZoom(1.0), window, cx)))
             .on_action(cx.listener(|this, _: &Find, window, cx| this.run(Act::FocusFilter, window, cx)))
             .on_action(cx.listener(|this, _: &Reload, window, cx| this.run(Act::Refresh, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowSettings, window, cx| {
+                this.run(Act::Settings(crate::settings::SettingsAct::Open(None)), window, cx)
+            }))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.run(Act::StepTab(1), window, cx)))
             .on_action(cx.listener(|this, _: &PreviousTab, window, cx| this.run(Act::StepTab(-1), window, cx)))
             .on_action(cx.listener(|this, _: &CloseCurrentTab, window, cx| this.run(Act::CloseShowingTab, window, cx)))

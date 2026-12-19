@@ -24,6 +24,7 @@ pub mod pulls;
 pub mod pulse;
 pub mod repos;
 pub mod routines;
+pub mod settings;
 pub mod sheets;
 pub mod shell;
 pub mod store;

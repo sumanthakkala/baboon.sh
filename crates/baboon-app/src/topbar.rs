@@ -187,7 +187,10 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
             icon_button(palette, "refresh-button", "refresh", 15.0)
                 .on_click(cx.listener(|this, _, window, cx| this.run(Act::Refresh, window, cx))),
         )
-        .child(icon_button(palette, "settings-button", "gear", 16.0));
+        .child(
+            icon_button(palette, "settings-button", "gear", 16.0)
+                .on_click(cx.listener(|this, _, window, cx| this.run(Act::Settings(crate::settings::SettingsAct::Open(None)), window, cx))),
+        );
 
     div()
         .flex()

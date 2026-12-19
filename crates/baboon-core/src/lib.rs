@@ -60,6 +60,7 @@ pub mod scan;
 pub mod scripts;
 pub mod secrets;
 pub mod sessions;
+pub mod settings_catalog;
 pub mod shell;
 pub mod skills;
 pub mod spaces;
