@@ -5300,6 +5300,104 @@ fn made_up_app(base: &std::path::Path, name: &str, identifier: &str) -> String {
 }
 
 #[test]
+fn docked_apps_are_laid_out_from_the_row_reordered_by_drag_and_kept_as_presets() {
+    use baboon_app::docked::DockedAct;
+    use baboon_core::docked::{Edge, Layout};
+    let (api, base) = live_project("docked-layout");
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut window = Driven::open_live(1400.0, 900.0, api);
+    let desk: Box<dyn baboon_app::docked::Desktop> = Box::new(WrittenDesktop { asked: asked.clone() });
+    window.update(move |shell, _| shell.docked.desktop = Some(std::sync::Arc::new(std::sync::Mutex::new(desk))));
+    for (name, id) in [("Notes", "test.notes"), ("Mail", "test.mail"), ("Slack", "test.slack")] {
+        window.run(baboon_app::Act::Docked(DockedAct::Add(made_up_app(&base, name, id))));
+    }
+    window.until("three apps", |shell| shell.docked.settings.apps.len() == 3);
+    window.run(baboon_app::Act::ShowMainView(MainView::DockedApps));
+    window.settle();
+    let order =
+        |window: &mut Driven| window.read(|shell| shell.docked.settings.apps.iter().map(|app| app.name.clone()).collect::<Vec<_>>());
+    let leaves = |window: &mut Driven| {
+        window
+            .read(|shell| shell.docked.settings.layout.leaves().into_iter().map(|leaf| leaf.unwrap_or("").to_string()).collect::<Vec<_>>())
+    };
+
+    // Side by side: the app picked (the last docked) and the next in the row, wrapping round.
+    window.run(baboon_app::Act::Docked(DockedAct::Split { stacked: false }));
+    window.until("the split", |shell| shell.docked.settings.layout.is_split());
+    assert_eq!(leaves(&mut window), ["test.slack", "test.notes"]);
+
+    // The grip in the seam drags the split's share; the windows follow, and it is written once.
+    window.settle();
+    let area = window.read(|shell| shell.docked_area_bounds()).expect("the area is drawn");
+    let (ax, ay, aw, ah) = (f32::from(area.origin.x), f32::from(area.origin.y), f32::from(area.size.width), f32::from(area.size.height));
+    let seam = ax + ((aw - 16.0) * 0.5).round() + 8.0;
+    window.drag((seam, ay + ah / 2.0), &[(seam - 40.0, ay + ah / 2.0), (ax + aw * 0.3, ay + ah / 2.0)]);
+    window.until("the new share", |shell| match &shell.docked.settings.layout {
+        Layout::Split(split) => (split.ratio - 0.3).abs() < 0.03,
+        Layout::App(_) => false,
+    });
+    assert!(window.read(|shell| shell.docked.dividing.is_none()));
+
+    // Along the row, a tile dragged past the others moves there, Dock-style.
+    let tile = |window: &mut Driven, name: &'static str| {
+        window.read(move |shell| {
+            let id = shell.docked.settings.apps.iter().find(|app| app.name == name).unwrap().id().to_string();
+            shell.docked_tile_bounds(&id).unwrap()
+        })
+    };
+    let (notes, slack) = (tile(&mut window, "Notes"), tile(&mut window, "Slack"));
+    let (nx, ny) = (f32::from(notes.center().x), f32::from(notes.center().y));
+    let past = f32::from(slack.origin.x + slack.size.width) + 10.0;
+    window.drag((nx, ny), &[(nx + 10.0, ny), (past, ny)]);
+    window.until("the new order", |shell| {
+        shell.docked.settings.apps.iter().map(|app| app.name.as_str()).collect::<Vec<_>>() == ["Mail", "Slack", "Notes"]
+    });
+    assert_eq!(order(&mut window), ["Mail", "Slack", "Notes"]);
+
+    // Into the area: let go over the right half of the right pane, Mail splits it.
+    let mail = tile(&mut window, "Mail");
+    let (mx, my) = (f32::from(mail.center().x), f32::from(mail.center().y));
+    let right = (ax + aw * 0.95, ay + ah / 2.0);
+    window.drag((mx, my), &[(mx, my + 20.0), (ax + aw * 0.8, ay + ah / 2.0), right]);
+    window.until("Mail in a pane", |shell| shell.docked.settings.layout.contains("test.mail"));
+    assert_eq!(leaves(&mut window), ["test.slack", "test.notes", "test.mail"]);
+    window.picture("docked-layout");
+
+    // Kept by name; another layout; the preset brings it back; forgotten, it is gone.
+    window.run(baboon_app::Act::Docked(DockedAct::NamePreset));
+    window.update(|shell, cx| shell.docked.naming.clone().unwrap().update(cx, |input, cx| input.set_text("Three", cx)));
+    window.picture("docked-preset-name");
+    window.run(baboon_app::Act::Docked(DockedAct::SavePreset));
+    window.until("the preset", |shell| shell.docked.settings.presets.len() == 1);
+    let kept = window.read(|shell| shell.docked.settings.presets[0].clone());
+    assert_eq!(kept.name, "Three");
+    window.run(baboon_app::Act::Docked(DockedAct::Split { stacked: true }));
+    window.until("stacked", |shell| shell.docked.settings.layout.top_level_stacked());
+    window.run(baboon_app::Act::Docked(DockedAct::Presets));
+    let menu: Vec<String> = window.read(|shell| shell.menu.as_ref().unwrap().items.iter().map(|item| item.title().to_string()).collect());
+    assert_eq!(menu, ["Three", "", "Save Layout as Preset…", "Forget Preset"]);
+    window.update(|shell, _| shell.menu = None);
+    window.run(baboon_app::Act::Docked(DockedAct::ApplyPreset(kept.id)));
+    window.until("the preset's layout", |shell| shell.docked.settings.layout == kept.layout);
+
+    // A pane's own menu closes it; an emptied pane offers to be filled.
+    window.run(baboon_app::Act::Docked(DockedAct::ClosePane(vec![1, 1])));
+    window.until("two panes", |shell| shell.docked.settings.layout.leaves().len() == 2);
+    window.run(baboon_app::Act::Docked(DockedAct::Place { id: "test.notes".into(), path: vec![1], edge: Some(Edge::Bottom) }));
+    window.until("Notes below", |shell| shell.docked.settings.layout.leaves().len() == 3);
+    window.run(baboon_app::Act::Docked(DockedAct::PaneMenu(vec![0])));
+    let menu: Vec<String> = window.read(|shell| shell.menu.as_ref().unwrap().items.iter().map(|item| item.title().to_string()).collect());
+    assert_eq!(menu, ["Slack", "", "Close This Pane", "Quit Slack"]);
+    window.update(|shell, _| shell.menu = None);
+    window.run(baboon_app::Act::Docked(DockedAct::ForgetPreset(kept.id)));
+    window.until("no presets", |shell| shell.docked.settings.presets.is_empty());
+    // One pane again: the reset.
+    window.run(baboon_app::Act::Docked(DockedAct::Single));
+    window.until("one pane", |shell| !shell.docked.settings.layout.is_split());
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
 fn docked_apps_keep_their_windows_over_their_panes_only_while_locked_and_showing() {
     use baboon_app::docked::DockedAct;
     use baboon_core::docked::Edge;

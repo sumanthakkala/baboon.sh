@@ -9,14 +9,19 @@
 
 use crate::controls::{empty_state, icon_button, pill_button};
 use crate::icons::icon;
+use crate::input::{InputEvent, TextInput};
 use crate::menu::MenuItem;
 use crate::shell::{Act, Shell};
-use crate::theme::pt;
+use crate::theme::{pt, Palette};
 use crate::tip::Tipped;
-use baboon_core::docked::{Edge, Entry, Layout, Settings};
+use baboon_core::docked::{Drop, Edge, Entry, Layout, Path, Preset, Settings, PANE_GAP};
 use baboon_core::windows::Rect;
-use gpui::{canvas, div, prelude::*, px, AnyElement, Bounds, Context, Div, FontWeight, MouseButton, Pixels, SharedString, Window};
+use gpui::{
+    canvas, div, prelude::*, AnyElement, Bounds, Context, Div, Entity, FontWeight, MouseButton, Pixels, SharedString, Subscription, Window,
+};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use uuid::Uuid;
 
 /// What the page asks of the Mac. The app's is Accessibility and LaunchServices; a test's
 /// writes down what it was asked and touches nothing.
@@ -72,10 +77,6 @@ impl Desktop for Mac {
     }
 }
 
-/// The side of the square the page resolves the layout into for its placeholders: large
-/// enough that a split's smallest pane, kept in points, does not swallow it.
-const UNIT: f64 = 10_000.0;
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum DockedAct {
     /// Asks for an application and docks it.
@@ -103,6 +104,46 @@ pub enum DockedAct {
     /// From a launcher in the top bar: the tab, on this app.
     Open(String),
     BarMenu(String),
+    /// The area divided between the app picked and the next in the row, side by side or stacked.
+    Split {
+        stacked: bool,
+    },
+    /// An app put into a pane: on an edge it splits the pane, in the middle it takes it over.
+    Place {
+        id: String,
+        path: Path,
+        edge: Option<Edge>,
+    },
+    /// The pane at a path closed, its neighbour taking the room.
+    ClosePane(Path),
+    PaneMenu(Path),
+    /// A tile let go along the row, at this slot.
+    Reorder {
+        id: String,
+        index: usize,
+    },
+    /// The presets menu: the layouts kept by name, save this one, forget one.
+    Presets,
+    ApplyPreset(Uuid),
+    ForgetPreset(Uuid),
+    /// Asks for a name to keep the layout under, and keeps it.
+    NamePreset,
+    SavePreset,
+    CancelPreset,
+}
+
+/// A tile on its way somewhere: along the row to another slot, or into a pane of the area.
+#[derive(Clone)]
+pub struct DraggedApp {
+    pub id: String,
+    pub name: String,
+}
+
+/// A divider held: the path of its split, and the layout as the drag has it so far.
+#[derive(Clone)]
+pub struct Dividing {
+    pub path: Path,
+    pub layout: Layout,
 }
 
 #[derive(Default)]
@@ -118,6 +159,18 @@ pub struct DockedView {
     placing: bool,
     again: bool,
     showing: bool,
+    /// Each tile's place in the window as last drawn, for a drag along the row to find its slot.
+    tiles: Arc<Mutex<HashMap<String, Bounds<Pixels>>>>,
+    /// The row's order while a tile is dragged along it: the tile already in the slot it would
+    /// land in, the others moved aside, as the Dock does.
+    pub row_preview: Option<Vec<String>>,
+    /// Where a tile dragged over the area would land.
+    pub drop_zone: Option<Drop>,
+    /// A divider being dragged; the real windows follow it before it is written back.
+    pub dividing: Option<Dividing>,
+    /// The name being typed for a preset, while it is asked for.
+    pub naming: Option<Entity<TextInput>>,
+    naming_subscription: Option<Subscription>,
 }
 
 impl Shell {
@@ -186,7 +239,7 @@ impl Shell {
         let settings = &self.docked.settings;
         let area = window.and_then(|window| self.docked_area(window));
         let targets: Vec<(Entry, Rect)> = match area {
-            Some(area) if self.docked.showing && settings.locked => baboon_core::docked::targets(&settings.effective_layout(), area)
+            Some(area) if self.docked.showing && settings.locked => baboon_core::docked::targets(&self.docked_layout(), area)
                 .into_iter()
                 .filter_map(|(id, frame)| Some((settings.apps.iter().find(|app| app.id() == id)?.clone(), frame)))
                 .collect(),
@@ -217,6 +270,102 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    /// A tile as last drawn, in the window's coordinates.
+    pub fn docked_tile_bounds(&self, id: &str) -> Option<Bounds<Pixels>> {
+        self.docked.tiles.lock().ok()?.get(id).copied()
+    }
+
+    /// The area under the row as last drawn, in the window's coordinates.
+    pub fn docked_area_bounds(&self) -> Option<Bounds<Pixels>> {
+        *self.docked.area.lock().ok()?
+    }
+
+    /// The layout as laid out now: a divider's drag before it is written back, else the settings'.
+    pub fn docked_layout(&self) -> Layout {
+        self.docked.dividing.as_ref().map_or_else(|| self.docked.settings.effective_layout(), |dividing| dividing.layout.clone())
+    }
+
+    /// The area as last drawn, in the window's coordinates.
+    fn docked_area_in_window(&self) -> Option<Rect> {
+        let area = (*self.docked.area.lock().ok()?)?;
+        Some(Rect::new(
+            f64::from(f32::from(area.origin.x)),
+            f64::from(f32::from(area.origin.y)),
+            f64::from(f32::from(area.size.width)),
+            f64::from(f32::from(area.size.height)),
+        ))
+    }
+
+    /// A divider's grip pressed: the drag begins from the layout as it is.
+    pub fn docked_hold_divider(&mut self, path: Path, cx: &mut Context<Self>) {
+        self.docked.dividing = Some(Dividing { path, layout: self.docked.settings.effective_layout() });
+        cx.notify();
+    }
+
+    /// The held divider follows the pointer, and the windows with it.
+    pub fn docked_drag_divider(&mut self, point: gpui::Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        let Some(area) = self.docked_area_in_window() else { return };
+        let Some(dividing) = self.docked.dividing.as_mut() else { return };
+        let at = (f64::from(f32::from(point.x)), f64::from(f32::from(point.y)));
+        let Some(ratio) = dividing.layout.ratio_for_divider(&dividing.path, at, area, PANE_GAP) else { return };
+        let next = dividing.layout.with_ratio(ratio, &dividing.path);
+        if next != dividing.layout {
+            dividing.layout = next;
+            self.docked_place(Some(window), cx);
+            cx.notify();
+        }
+    }
+
+    /// The divider let go: what it was dragged to is written back, once.
+    pub fn docked_drop_divider(&mut self, cx: &mut Context<Self>) {
+        let Some(dividing) = self.docked.dividing.take() else { return };
+        if dividing.layout != self.docked.settings.effective_layout() {
+            let layout = dividing.layout.clone();
+            self.docked.settings.apply(&dividing.layout);
+            self.docked_change(cx, move |settings| settings.apply(&layout));
+        }
+        cx.notify();
+    }
+
+    /// A tile dragged along the row: the slot it would take, shown before it is let go.
+    pub fn docked_drag_in_row(&mut self, id: &str, point: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        let slot = self.docked_slot(id, point);
+        let next = slot.map(|slot| self.docked.settings.order_moving(id, slot));
+        if self.docked.row_preview != next {
+            self.docked.row_preview = next;
+            cx.notify();
+        }
+    }
+
+    /// The slot a tile let go at `point` takes, from where the tiles were last drawn.
+    fn docked_slot(&self, id: &str, point: gpui::Point<Pixels>) -> Option<usize> {
+        let tiles = self.docked.tiles.lock().ok()?;
+        let rect = |bounds: &Bounds<Pixels>| {
+            Rect::new(
+                f64::from(f32::from(bounds.origin.x)),
+                f64::from(f32::from(bounds.origin.y)),
+                f64::from(f32::from(bounds.size.width)),
+                f64::from(f32::from(bounds.size.height)),
+            )
+        };
+        let known: Vec<(&str, Rect)> =
+            self.docked.settings.apps.iter().filter_map(|app| tiles.get(app.id()).map(|bounds| (app.id(), rect(bounds)))).collect();
+        baboon_core::docked::row_slot(id, (f64::from(f32::from(point.x)), f64::from(f32::from(point.y))), &known)
+    }
+
+    /// A tile dragged over the area: the pane under it and the part of it.
+    pub fn docked_drag_in_area(&mut self, point: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        let next = self.docked_area_in_window().and_then(|area| {
+            let (panes, _) = self.docked.settings.effective_layout().resolve(area, PANE_GAP);
+            let panes: Vec<(Path, Rect)> = panes.into_iter().map(|pane| (pane.path, pane.rect)).collect();
+            baboon_core::docked::zone((f64::from(f32::from(point.x)), f64::from(f32::from(point.y))), &panes)
+        });
+        if self.docked.drop_zone != next {
+            self.docked.drop_zone = next;
+            cx.notify();
+        }
     }
 
     fn docked_desktop(&self, cx: &mut Context<Self>, work: impl FnOnce(&mut dyn Desktop) + Send + 'static) {
@@ -309,6 +458,172 @@ impl Shell {
                 self.run(Act::Docked(DockedAct::Pick(id)), window, cx);
                 return;
             }
+            DockedAct::Split { stacked } => {
+                let settings = &self.docked.settings;
+                let Some(first) = settings.selected().map(|app| app.id().to_string()) else { return };
+                let index = settings.apps.iter().position(|app| app.id() == first).unwrap_or(0);
+                let second = settings
+                    .apps
+                    .iter()
+                    .skip(index + 1)
+                    .chain(settings.apps.iter())
+                    .find(|app| app.id() != first)
+                    .map(|app| app.id().to_string());
+                let layout = Layout::split(stacked, 0.5, Layout::App(Some(first)), Layout::App(second));
+                self.docked_change(cx, move |settings| settings.apply(&layout));
+            }
+            DockedAct::Place { id, path, edge } => {
+                self.docked.row_preview = None;
+                self.docked.drop_zone = None;
+                if let Some(entry) = entry(self, &id) {
+                    self.docked_desktop(cx, move |desktop| desktop.show(&entry));
+                }
+                self.docked_change(cx, move |settings| {
+                    let current = settings.effective_layout();
+                    // Either way the app leaves the pane it was in, so it is in one pane at most.
+                    let next = match edge {
+                        Some(edge) => current.splitting(&path, &id, edge),
+                        None => current.placing(&id, &path),
+                    };
+                    settings.apply(&next);
+                    settings.selected_id = Some(id.clone());
+                    settings.reconcile();
+                });
+            }
+            DockedAct::ClosePane(path) => self.docked_change(cx, move |settings| {
+                let current = settings.effective_layout();
+                let next = current.replacing(&path, Layout::App(None)).removing_empty_pane(&path);
+                settings.apply(&next);
+            }),
+            DockedAct::PaneMenu(path) => {
+                let layout = self.docked.settings.effective_layout();
+                let app = match layout.at(&path) {
+                    Some(Layout::App(Some(id))) => entry(self, id),
+                    _ => None,
+                };
+                let mut items = Vec::new();
+                match &app {
+                    Some(app) => items.push(MenuItem::Header(app.name.clone())),
+                    None => {
+                        for each in &self.docked.settings.apps {
+                            items.push(MenuItem::action(
+                                format!("Fill with {}", each.name),
+                                Act::Docked(DockedAct::Place { id: each.id().to_string(), path: path.clone(), edge: None }),
+                            ));
+                        }
+                    }
+                }
+                if layout.is_split() {
+                    if !items.is_empty() {
+                        items.push(MenuItem::Separator);
+                    }
+                    items.push(MenuItem::action("Close This Pane", Act::Docked(DockedAct::ClosePane(path.clone()))));
+                }
+                if let Some(app) = app.filter(|app| self.docked.running.contains(app.id())) {
+                    items.push(MenuItem::action(
+                        format!("Quit {}", app.name),
+                        Act::Docked(DockedAct::Quit { id: app.id().to_string(), force: false }),
+                    ));
+                }
+                if !items.is_empty() {
+                    self.open_menu(window.mouse_position(), items, cx);
+                }
+                return;
+            }
+            DockedAct::Reorder { id, index } => {
+                self.docked.row_preview = None;
+                self.docked.settings.move_to(&id, index);
+                self.docked_change(cx, move |settings| settings.move_to(&id, index));
+            }
+            DockedAct::Presets => {
+                let settings = &self.docked.settings;
+                let mut items = Vec::new();
+                if settings.presets.is_empty() {
+                    items.push(MenuItem::Action {
+                        title: "No Presets Yet".into(),
+                        glyph: None,
+                        checked: false,
+                        enabled: false,
+                        act: Act::Docked(DockedAct::Presets),
+                    });
+                }
+                for preset in &settings.presets {
+                    items.push(MenuItem::checked(
+                        preset.name.clone(),
+                        preset.layout == settings.layout,
+                        Act::Docked(DockedAct::ApplyPreset(preset.id)),
+                    ));
+                }
+                items.push(MenuItem::Separator);
+                items.push(MenuItem::Action {
+                    title: "Save Layout as Preset…".into(),
+                    glyph: None,
+                    checked: false,
+                    enabled: settings.layout.is_split(),
+                    act: Act::Docked(DockedAct::NamePreset),
+                });
+                if !settings.presets.is_empty() {
+                    items.push(MenuItem::Submenu {
+                        title: "Forget Preset".into(),
+                        items: settings
+                            .presets
+                            .iter()
+                            .map(|preset| MenuItem::action(preset.name.clone(), Act::Docked(DockedAct::ForgetPreset(preset.id))))
+                            .collect(),
+                    });
+                }
+                self.open_menu(window.mouse_position(), items, cx);
+                return;
+            }
+            DockedAct::ApplyPreset(id) => {
+                let Some(layout) = self.docked.settings.presets.iter().find(|preset| preset.id == id).map(|preset| preset.layout.clone())
+                else {
+                    return;
+                };
+                self.docked_change(cx, move |settings| settings.apply(&layout));
+            }
+            DockedAct::ForgetPreset(id) => self.docked_change(cx, move |settings| settings.presets.retain(|preset| preset.id != id)),
+            DockedAct::NamePreset => {
+                if !self.docked.settings.layout.is_split() {
+                    return;
+                }
+                let (hint, caret, selection) = (self.palette.tertiary(), self.palette.accent, self.palette.accent.opacity(0.3));
+                let field = cx.new(|cx| {
+                    let mut input = TextInput::new("Name", cx);
+                    input.colors(hint, caret, selection);
+                    input
+                });
+                self.docked.naming_subscription =
+                    Some(cx.subscribe_in(&field, window, |this: &mut Shell, _, event: &InputEvent, window, cx| match event {
+                        InputEvent::Submitted(_) => this.run(Act::Docked(DockedAct::SavePreset), window, cx),
+                        InputEvent::Cancelled => this.run(Act::Docked(DockedAct::CancelPreset), window, cx),
+                        InputEvent::Changed(_) => cx.notify(),
+                    }));
+                window.focus(&gpui::Focusable::focus_handle(&field, cx), cx);
+                self.docked.naming = Some(field);
+            }
+            DockedAct::SavePreset => {
+                let Some(field) = &self.docked.naming else { return };
+                let name = field.read(cx).text().trim().to_string();
+                if name.is_empty() {
+                    return;
+                }
+                self.docked.naming = None;
+                self.docked.naming_subscription = None;
+                // A preset is kept under its name: saving one again replaces it.
+                self.docked_change(cx, move |settings| {
+                    if !settings.layout.is_split() {
+                        return;
+                    }
+                    let layout = settings.layout.clone();
+                    settings.presets.retain(|preset| preset.name != name);
+                    settings.presets.push(Preset { id: Uuid::new_v4(), name, layout });
+                });
+            }
+            DockedAct::CancelPreset => {
+                self.docked.naming = None;
+                self.docked.naming_subscription = None;
+            }
             DockedAct::BarMenu(id) => {
                 let Some(app) = entry(self, &id) else { return };
                 let mut items = vec![MenuItem::action(format!("Open {}", app.name), Act::Docked(DockedAct::Open(id.clone())))];
@@ -376,6 +691,25 @@ fn tile(shell: &Shell, app: &Entry, cx: &mut Context<Shell>) -> AnyElement {
     let id = app.id().to_string();
     let showing = view.settings.showing().iter().any(|entry| entry.id() == id);
     let running = view.running.contains(&id);
+    // Where the tile is drawn, for a drag along the row to count the tiles left of the pointer.
+    let (tiles, probe_id) = (view.tiles.clone(), id.clone());
+    let probe = canvas(
+        move |bounds: Bounds<Pixels>, _, _| {
+            if let Ok(mut tiles) = tiles.lock() {
+                tiles.insert(probe_id.clone(), bounds);
+            }
+        },
+        |_, _, _, _| (),
+    )
+    .absolute()
+    .size_full();
+    let make = crate::pane_drag::label(palette);
+    let dragged = DraggedApp { id: id.clone(), name: app.name.clone() };
+    let tip = match (running, showing) {
+        (true, true) => format!("{} — running, docked", app.name),
+        (true, false) => format!("{} — running", app.name),
+        _ => app.name.clone(),
+    };
     let (pick, menu) = (id.clone(), id.clone());
     let face = match shell.app_icons.image(&app.path) {
         // The app's own icon, with the accent around it while it shows.
@@ -393,6 +727,7 @@ fn tile(shell: &Shell, app: &Entry, cx: &mut Context<Shell>) -> AnyElement {
     };
     let tile = div()
         .id(SharedString::from(format!("docked-tile-{id}")))
+        .relative()
         .flex()
         .flex_col()
         .flex_none()
@@ -400,9 +735,13 @@ fn tile(shell: &Shell, app: &Entry, cx: &mut Context<Shell>) -> AnyElement {
         .gap(pt(2.0))
         .px(pt(4.0))
         .cursor_pointer()
+        .child(probe)
         .child(face)
         .child(div().size(pt(4.0)).rounded_full().bg(if running { palette.secondary() } else { gpui::transparent_black() }))
+        .tip(palette, tip)
         .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Docked(DockedAct::Pick(pick.clone())), window, cx)))
+        // Dragged along the row it moves there; into the area, it takes a pane.
+        .on_drag(dragged, move |dragged: &DraggedApp, _, _, cx| make(&dragged.name, "dock", cx))
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, _, window, cx| this.run(Act::Docked(DockedAct::Menu(menu.clone())), window, cx)),
@@ -503,44 +842,243 @@ pub fn bar_apps(shell: &Shell, cx: &mut Context<Shell>) -> Option<Div> {
     Some(row)
 }
 
+/// One of the row's layout buttons: the layout's glyph, at full strength while it is in use.
+fn layout_button(
+    palette: &Palette,
+    id: &'static str,
+    glyph: &'static str,
+    current: bool,
+    tip: &'static str,
+    act: DockedAct,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    icon_button(palette, id, glyph, 26.0)
+        .when(current, |this| this.bg(palette.primary(0.1)).text_color(palette.text()))
+        .tip(palette, tip)
+        .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Docked(act.clone()), window, cx)))
+        .into_any_element()
+}
+
+/// The little card that asks for a preset's name, under the row's end.
+fn naming_card(palette: &Palette, field: &Entity<TextInput>, cx: &mut Context<Shell>) -> Div {
+    let typed = !field.read(cx).text().trim().is_empty();
+    div()
+        .absolute()
+        .top(pt(54.0))
+        .right(pt(14.0))
+        .w(pt(280.0))
+        .flex()
+        .flex_col()
+        .gap(pt(8.0))
+        .p(pt(12.0))
+        .rounded(pt(10.0))
+        .bg(palette.editor)
+        .border_1()
+        .border_color(palette.primary(0.16))
+        .shadow_lg()
+        .occlude()
+        .child(div().text_size(pt(13.0)).font_weight(FontWeight::SEMIBOLD).child("Save this layout as a preset"))
+        .child(
+            div()
+                .text_size(pt(11.5))
+                .text_color(palette.secondary())
+                .child("The panes and which app is in each. Presets are in the layouts menu at the row's end."),
+        )
+        .child(crate::sheets::boxed(palette, field))
+        .child(
+            div()
+                .flex()
+                .justify_end()
+                .gap(pt(6.0))
+                .child(
+                    pill_button(palette, "docked-preset-cancel", None, "Cancel", false)
+                        .on_click(cx.listener(|this, _, window, cx| this.run(Act::Docked(DockedAct::CancelPreset), window, cx))),
+                )
+                .child(
+                    pill_button(palette, "docked-preset-save", None, "Save", true)
+                        .when(!typed, |this| this.opacity(0.5))
+                        .on_click(cx.listener(|this, _, window, cx| this.run(Act::Docked(DockedAct::SavePreset), window, cx))),
+                ),
+        )
+}
+
+/// A pane of the area: the app docked there and how it is, or an empty place to fill.
+fn pane_placeholder(shell: &Shell, pane: &baboon_core::docked::Pane, split: bool, cx: &mut Context<Shell>) -> Div {
+    let palette = &shell.palette;
+    let view = &shell.docked;
+    let settings = &view.settings;
+    let app = pane.app.as_deref().and_then(|id| settings.apps.iter().find(|app| app.id() == id));
+    let running = app.is_some_and(|app| view.running.contains(app.id()));
+    let menu_path = pane.path.clone();
+    let mut card = div()
+        .id(SharedString::from(format!("docked-pane-{:?}", pane.path)))
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(pt(8.0))
+        .rounded(pt(10.0))
+        .border_1()
+        .border_color(palette.primary(0.1))
+        .bg(palette.primary(0.03))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, _, window, cx| this.run(Act::Docked(DockedAct::PaneMenu(menu_path.clone())), window, cx)),
+        );
+    match app {
+        Some(app) => {
+            let words = match (running, settings.locked) {
+                (true, true) => format!("{} is docked here", app.name),
+                (true, false) => format!("{} is in front; unlocked, its window is where you left it", app.name),
+                (false, _) => format!("{} is not running — click it in the row to launch it", app.name),
+            };
+            card = card
+                .child(icon("dock").size(pt(22.0)).text_color(palette.tertiary()))
+                .child(div().text_size(pt(12.5)).text_color(palette.secondary()).child(words));
+        }
+        None => {
+            let (fill_path, close_path) = (pane.path.clone(), pane.path.clone());
+            card = card
+                .child(icon("plus").size(pt(24.0)).text_color(palette.tertiary()))
+                .child(div().text_size(pt(12.5)).text_color(palette.secondary()).child(if split {
+                    "Drop an app here"
+                } else {
+                    "Empty — pick an app in the row"
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .gap(pt(8.0))
+                        .when(!settings.apps.is_empty() && split, |this| {
+                            this.child(
+                                pill_button(palette, SharedString::from(format!("docked-fill-{:?}", fill_path)), None, "Fill with…", false)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.run(Act::Docked(DockedAct::PaneMenu(fill_path.clone())), window, cx)
+                                    })),
+                            )
+                        })
+                        .when(split, |this| {
+                            this.child(
+                                pill_button(
+                                    palette,
+                                    SharedString::from(format!("docked-close-{:?}", close_path)),
+                                    None,
+                                    "Close Pane",
+                                    false,
+                                )
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.run(Act::Docked(DockedAct::ClosePane(close_path.clone())), window, cx)
+                                })),
+                            )
+                        }),
+                );
+        }
+    }
+    // Where a tile dragged over this pane would land: its middle takes it over, an edge splits it.
+    let zone = view.drop_zone.as_ref().filter(|zone| zone.path == pane.path && cx.has_active_drag());
+    let tint = zone.map(|zone| {
+        let part = baboon_core::docked::zone_rect(zone.edge, (1.0, 1.0));
+        div()
+            .absolute()
+            .left(gpui::relative(part.x as f32))
+            .top(gpui::relative(part.y as f32))
+            .w(gpui::relative(part.width as f32))
+            .h(gpui::relative(part.height as f32))
+            .rounded(pt(10.0))
+            .bg(palette.accent.opacity(0.22))
+            .border_2()
+            .border_color(palette.accent)
+    });
+    div().relative().size_full().child(card).children(tint)
+}
+
 pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
     let view = &shell.docked;
     let settings = &view.settings;
-    let mut row = div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(pt(6.0))
-        .w_full()
-        .h(pt(52.0))
-        .px(pt(14.0))
-        .border_b_1()
-        .border_color(palette.primary(0.08));
-    for app in &settings.apps {
-        row = row.child(tile(shell, app, cx));
+    let dragging = cx.has_active_drag();
+    // The row's order, or the order a drag along it would leave.
+    let order: Vec<&Entry> = match view.row_preview.as_ref().filter(|_| dragging) {
+        Some(ids) => ids.iter().filter_map(|id| settings.apps.iter().find(|app| app.id() == id)).collect(),
+        None => settings.apps.iter().collect(),
+    };
+    let mut tiles = div().flex().items_center().gap(pt(6.0));
+    for app in order {
+        tiles = tiles.child(tile(shell, app, cx));
     }
+    tiles = tiles.child(
+        icon_button(palette, "docked-add", "plus", 26.0)
+            .tip(palette, "Add an app: choose one on this Mac and it is docked here at once")
+            .on_click(cx.listener(|this, _, window, cx| this.run(Act::Docked(DockedAct::Choose), window, cx))),
+    );
     let locked = settings.locked;
-    row = row
+    let split = settings.layout.is_split();
+    let stacked = settings.layout.top_level_stacked();
+    // The layout, one click each — one pane (also the reset), side by side, stacked — then the
+    // presets and the lock.
+    let controls = div()
+        .absolute()
+        .right(pt(14.0))
+        .top_0()
+        .bottom_0()
+        .flex()
+        .items_center()
+        .gap(pt(2.0))
+        .child(layout_button(palette, "docked-one", "window", !split, "One pane: the app picked alone. Resets the layout, closing every other pane.", DockedAct::Single, cx))
+        .child(layout_button(
+            palette,
+            "docked-side",
+            "split-right",
+            split && !stacked,
+            "Side by side: the app picked on the left, the next in the row on the right. Drag the grip between them to resize; drag icons from the row to place more.",
+            DockedAct::Split { stacked: false },
+            cx,
+        ))
+        .child(layout_button(palette, "docked-stacked", "split-down", split && stacked, "Stacked: the app picked above, the next in the row below.", DockedAct::Split { stacked: true }, cx))
         .child(
-            icon_button(palette, "docked-add", "plus", 26.0)
-                .tip(palette, "Dock an app…")
-                .on_click(cx.listener(|this, _, window, cx| this.run(Act::Docked(DockedAct::Choose), window, cx))),
+            icon_button(palette, "docked-presets", if settings.presets.is_empty() { "star" } else { "pin" }, 26.0)
+                .tip(palette, "Presets: keep the layout as it is now under a name, and bring a kept one back")
+                .on_click(cx.listener(|this, _, window, cx| this.run(Act::Docked(DockedAct::Presets), window, cx))),
         )
-        .child(div().flex_1())
-        .children(settings.selected().map(|app| div().text_size(pt(12.0)).text_color(palette.secondary()).child(app.name.clone())))
         .child(
             icon_button(palette, "docked-lock", if locked { "lock" } else { "circle" }, 26.0)
+                .when(!locked, |this| this.text_color(palette.orange()))
                 .tip(
                     palette,
                     if locked {
-                        "Locked: docked windows are kept in place\nClick to unlock"
+                        "Locked: every docked window follows this window and is kept in place. Click to unlock them (a double-click on the Docked Apps tab does the same)."
                     } else {
-                        "Unlocked: windows stay where you put them\nClick to lock them to the layout"
+                        "Unlocked: the docked windows stay wherever they are put, free to move. Click to lock them back into place (a double-click on the Docked Apps tab does the same)."
                     },
                 )
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Docked(DockedAct::Lock(!locked)), window, cx))),
         );
+    let row = div()
+        .id("docked-row")
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .w_full()
+        .h(pt(52.0))
+        .px(pt(14.0))
+        .border_b_1()
+        .border_color(palette.primary(0.08))
+        .child(tiles)
+        .child(controls)
+        .on_drag_move::<DraggedApp>(cx.listener(|this, event: &gpui::DragMoveEvent<DraggedApp>, _, cx| {
+            let id = event.drag(cx).id.clone();
+            this.docked_drag_in_row(&id, event.event.position, cx);
+        }))
+        .on_drop::<DraggedApp>(cx.listener(|this, dragged: &DraggedApp, window, cx| {
+            match this.docked_slot(&dragged.id, window.mouse_position()) {
+                Some(index) => this.run(Act::Docked(DockedAct::Reorder { id: dragged.id.clone(), index }), window, cx),
+                None => this.docked.row_preview = None,
+            }
+        }));
+
     // The area's place in the window is read where it is drawn, for the real windows.
     let cell = view.area.clone();
     let probe = canvas(
@@ -553,7 +1091,20 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     )
     .absolute()
     .size_full();
-    let mut area = div().relative().flex_1().min_h_0().w_full().child(probe);
+    let mut area = div()
+        .id("docked-area")
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .child(probe)
+        .on_drag_move::<DraggedApp>(cx.listener(|this, event: &gpui::DragMoveEvent<DraggedApp>, _, cx| {
+            this.docked_drag_in_area(event.event.position, cx);
+        }))
+        .on_drop::<DraggedApp>(cx.listener(|this, dragged: &DraggedApp, window, cx| match this.docked.drop_zone.take() {
+            Some(zone) => this.run(Act::Docked(DockedAct::Place { id: dragged.id.clone(), path: zone.path, edge: zone.edge }), window, cx),
+            None => cx.notify(),
+        }));
     if settings.apps.is_empty() {
         area = area.child(empty_state(
             palette,
@@ -567,42 +1118,88 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             ),
         ));
     } else {
-        // The same tree the windows are placed by, resolved into a unit square for the placeholders.
-        let (panes, _) = settings.effective_layout().resolve(Rect::new(0.0, 0.0, UNIT, UNIT), 0.0);
-        for pane in panes {
-            let app = pane.app.as_deref().and_then(|id| settings.apps.iter().find(|app| app.id() == id));
-            let running = app.is_some_and(|app| view.running.contains(app.id()));
-            let words = match (app, running, locked) {
-                (None, _, _) => "Empty — pick an app in the row".to_string(),
-                (Some(app), true, true) => format!("{} is docked here", app.name),
-                (Some(app), true, false) => format!("{} is in front; unlocked, its window is where you left it", app.name),
-                (Some(app), false, _) => format!("{} is not running — click it in the row to launch it", app.name),
-            };
+        // The same tree the windows are placed by, with the same seam, resolved in the area's own
+        // size as last drawn: the panes are where the windows go, the grips in the seams between,
+        // which are this window's own and reachable between the docked windows.
+        let size = view.area.lock().ok().and_then(|area| *area).map_or((1000.0, 700.0), |area| {
+            (f64::from(f32::from(area.size.width)).max(1.0), f64::from(f32::from(area.size.height)).max(1.0))
+        });
+        let layout = shell.docked_layout();
+        let split = layout.is_split();
+        let (panes, dividers) = layout.resolve(Rect::new(0.0, 0.0, size.0, size.1), PANE_GAP);
+        let place = |rect: &Rect| {
+            div()
+                .absolute()
+                .left(gpui::relative((rect.x / size.0) as f32))
+                .top(gpui::relative((rect.y / size.1) as f32))
+                .w(gpui::relative((rect.width / size.0) as f32))
+                .h(gpui::relative((rect.height / size.1) as f32))
+        };
+        // Each placeholder where its window goes: the pane inset as the window is.
+        for pane in &panes {
+            let frame = baboon_core::docked::inset(pane.rect, baboon_core::docked::EDGE_INSET, Some(baboon_core::docked::BOTTOM_INSET));
+            area = area.child(place(&frame).child(pane_placeholder(shell, pane, split, cx)));
+        }
+        for divider in dividers {
+            let held = view.dividing.as_ref().is_some_and(|dividing| dividing.path == divider.path);
+            let path = divider.path.clone();
+            let grip = div().rounded_full().bg(if held { palette.accent.opacity(0.9) } else { palette.primary(0.25) }).map(|this| {
+                if divider.stacked {
+                    this.w(pt(48.0)).h(pt(3.0))
+                } else {
+                    this.w(pt(3.0)).h(pt(48.0))
+                }
+            });
             area = area.child(
-                div()
-                    .absolute()
-                    .left(gpui::relative((pane.rect.x / UNIT) as f32))
-                    .top(gpui::relative((pane.rect.y / UNIT) as f32))
-                    .w(gpui::relative((pane.rect.width / UNIT) as f32))
-                    .h(gpui::relative((pane.rect.height / UNIT) as f32))
-                    .p(px(4.0))
-                    .child(
-                        div()
-                            .size_full()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .justify_center()
-                            .gap(pt(6.0))
-                            .rounded(pt(10.0))
-                            .border_1()
-                            .border_color(palette.primary(0.1))
-                            .bg(palette.primary(0.03))
-                            .child(icon("dock").size(pt(22.0)).text_color(palette.tertiary()))
-                            .child(div().text_size(pt(12.5)).text_color(palette.secondary()).child(words)),
-                    ),
+                place(&divider.rect).child(
+                    div()
+                        .id(SharedString::from(format!("docked-divider-{:?}", divider.path)))
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .map(|this| if divider.stacked { this.cursor_row_resize() } else { this.cursor_col_resize() })
+                        .hover(|style| style.opacity(0.9))
+                        .child(grip)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.docked_hold_divider(path.clone(), cx);
+                                cx.stop_propagation();
+                            }),
+                        ),
+                ),
             );
         }
     }
-    div().flex().flex_col().size_full().child(row).child(area)
+    let mut page = div().relative().flex().flex_col().size_full().child(row).child(area);
+    if let Some(field) = &view.naming {
+        page = page.child(naming_card(palette, field, cx));
+    }
+    page
+}
+
+/// While a divider is held the whole window follows the pointer, wherever it goes.
+pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<Div> {
+    let stacked = shell.docked.dividing.as_ref().and_then(|dividing| match shell.docked_layout().at(&dividing.path) {
+        Some(Layout::Split(split)) => Some(split.stacked),
+        _ => None,
+    })?;
+    Some(
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .map(|this| if stacked { this.cursor_row_resize() } else { this.cursor_col_resize() })
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
+                if event.pressed_button != Some(MouseButton::Left) {
+                    // Let go outside the window: the release never arrived.
+                    this.docked_drop_divider(cx);
+                    return;
+                }
+                this.docked_drag_divider(event.position, window, cx);
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.docked_drop_divider(cx))),
+    )
 }

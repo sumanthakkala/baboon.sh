@@ -2079,6 +2079,7 @@ impl Render for Shell {
             .children(crate::pets::stage(self, baboon_core::pets::engine::Layer::Front, cx))
             .children(crate::pets::dock(self, cx))
             .children(crate::splits::overlay(self, cx))
+            .children(crate::docked::overlay(self, cx))
             .children(crate::sheets::overlay(self, cx))
             .children(crate::reviews::overlay(self, cx))
             .children(crate::reviews::question_overlay(self, cx))
