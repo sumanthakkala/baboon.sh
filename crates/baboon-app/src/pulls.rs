@@ -62,9 +62,47 @@ pub struct PullsView {
     pub now: Option<f64>,
     /// How wide the page was drawn last, in points: what the columns are fitted to.
     pub width: std::rc::Rc<std::cell::Cell<f32>>,
+    /// The bands' heads and rows as one list, of which only what is on screen is built.
+    pub listed: Listed,
+}
+
+/// The board flattened for a lazy list: each item a band's head, or one of its rows. The
+/// list's own state (where it is scrolled, what it measured) is kept while the shape of the
+/// board stays the same, so a re-read does not send the page back to the top.
+pub struct Listed {
+    pub list: gpui::ListState,
+    flat: Vec<(usize, Option<usize>)>,
+}
+
+impl Default for Listed {
+    fn default() -> Listed {
+        Listed { list: gpui::ListState::new(0, gpui::ListAlignment::Top, gpui::px(600.0)), flat: Vec::new() }
+    }
+}
+
+impl Listed {
+    pub fn count(&self) -> usize {
+        self.flat.len()
+    }
 }
 
 impl PullsView {
+    /// Lays the board out as the list's items again; the list starts over only when the
+    /// bands or how many rows each has have changed.
+    fn relist(&mut self) {
+        let flat: Vec<(usize, Option<usize>)> = self
+            .board
+            .bands
+            .iter()
+            .enumerate()
+            .flat_map(|(band, (_, rows))| std::iter::once((band, None)).chain((0..rows.len()).map(move |row| (band, Some(row)))))
+            .collect();
+        if flat != self.listed.flat {
+            self.listed.list.reset(flat.len());
+            self.listed.flat = flat;
+        }
+    }
+
     pub fn now(&self) -> f64 {
         self.now.unwrap_or_else(baboon_core::time::now_seconds)
     }
@@ -212,6 +250,7 @@ impl Shell {
             move |api| api.pull_board(scope, author.as_deref(), reviewer.as_deref()),
             |shell, board, cx| {
                 shell.pulls.board = board;
+                shell.pulls.relist();
                 shell.prefetch_faces(cx);
                 cx.notify();
             },
@@ -909,6 +948,42 @@ fn filter_bar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     bar
 }
 
+/// One item of the board's list: a band's head, or a pull request's row.
+fn board_item(shell: &Shell, index: usize, cx: &mut Context<Shell>) -> AnyElement {
+    let palette = &shell.palette;
+    let view = &shell.pulls;
+    let Some((band, row_index)) = view.listed.flat.get(index).copied() else { return div().into_any_element() };
+    let Some((group, rows)) = view.board.bands.get(band) else { return div().into_any_element() };
+    let last = index + 1 == view.listed.flat.len();
+    let item: AnyElement = match row_index {
+        None => {
+            let tint = match group {
+                Group::Open | Group::AskedOfYou => palette.green(),
+                Group::Merged => palette.purple(),
+                Group::Closed => palette.red(),
+                Group::Watched | Group::NewCommits => palette.orange(),
+                Group::Draft | Group::ReviewedByYou => palette.secondary(),
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap(pt(7.0))
+                .pt(pt(14.0))
+                .pb(pt(4.0))
+                .px(pt(12.0))
+                .child(div().size(pt(7.0)).rounded_full().bg(tint))
+                .child(div().text_size(pt(12.5)).font_weight(FontWeight::SEMIBOLD).child(group.title()))
+                .child(div().text_size(pt(11.0)).text_color(palette.tertiary()).child(rows.len().to_string()))
+                .into_any_element()
+        }
+        Some(at) => match rows.get(at) {
+            Some(each) => row(shell, each, view.all, cx),
+            None => div().into_any_element(),
+        },
+    };
+    div().w_full().px(pt(20.0)).when(last, |this| this.pb(pt(16.0))).child(item).into_any_element()
+}
+
 pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
     let view = &shell.pulls;
@@ -979,31 +1054,9 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             div().px(pt(20.0)).py(pt(6.0)).text_size(pt(12.0)).text_color(palette.orange()).child(format!("Could not refresh: {error}")),
         );
     }
-    let mut list = div().flex().flex_col().w_full().px(pt(20.0)).pb(pt(16.0));
-    for (group, rows) in &board.bands {
-        let tint = match group {
-            Group::Open | Group::AskedOfYou => palette.green(),
-            Group::Merged => palette.purple(),
-            Group::Closed => palette.red(),
-            Group::Watched | Group::NewCommits => palette.orange(),
-            Group::Draft | Group::ReviewedByYou => palette.secondary(),
-        };
-        list = list.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(pt(7.0))
-                .pt(pt(14.0))
-                .pb(pt(4.0))
-                .px(pt(12.0))
-                .child(div().size(pt(7.0)).rounded_full().bg(tint))
-                .child(div().text_size(pt(12.5)).font_weight(FontWeight::SEMIBOLD).child(group.title()))
-                .child(div().text_size(pt(11.0)).text_color(palette.tertiary()).child(rows.len().to_string())),
-        );
-        for each in rows {
-            list = list.child(row(shell, each, view.all, cx));
-        }
-    }
+    // Only the items on screen are built: each is asked for by its place in the flat list.
+    let list = gpui::list(view.listed.list.clone(), cx.processor(|shell: &mut Shell, index: usize, _, cx| board_item(shell, index, cx)))
+        .size_full();
     // How wide the page is, read as it is painted: the next frame's columns are fitted to it,
     // and a frame is asked for only when the width has changed.
     let measured = view.width.clone();
@@ -1023,5 +1076,5 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     )
     .w_full()
     .h_0();
-    body.child(ruler).child(columns(palette)).child(div().id("pulls-scroll").flex_1().min_h_0().w_full().overflow_y_scroll().child(list))
+    body.child(ruler).child(columns(palette)).child(div().id("pulls-scroll").flex_1().min_h_0().w_full().child(list))
 }

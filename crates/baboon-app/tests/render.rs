@@ -3260,6 +3260,8 @@ fn git_ops_lists_pull_requests_in_bands_and_what_asks_for_a_review() {
         window.read(|shell| (shell.pulls.board.authors.clone(), shell.pulls.board.reviewers.clone())),
         (vec!["kim".to_string(), "me".into(), "robin".into()], vec!["kim".to_string(), "me".into(), "robin".into()])
     );
+    // The bands and their rows are one lazy list: three heads and four rows.
+    assert_eq!(window.read(|shell| shell.pulls.listed.count()), 7);
     window.picture("pulls-everyone");
     // A row's menu: a pull request this account has not reviewed offers no loop.
     let menu_of = |window: &mut Driven, number: u64| {
