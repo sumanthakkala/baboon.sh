@@ -7012,6 +7012,33 @@ fn a_sidebar_divider_drags_between_its_limits_and_the_width_is_kept() {
     assert_eq!(Split::Grotto.clamped(100.0, f32::INFINITY), 220.0);
 }
 
+/// A picture file in a pane is decoded behind the window and no longer than 2048 pixels on its
+/// longer side, its shape kept: a large scan is not handed whole to the window.
+#[test]
+fn a_large_picture_opens_decoded_to_a_bounded_size() {
+    let folder = repository("picture");
+    let scan = image::RgbImage::from_pixel(3000, 1500, image::Rgb([40, 120, 200]));
+    scan.save(folder.join("scan.png")).unwrap();
+    let (snapshot, target, path) = on_repository("cursor-dark", &folder);
+    let mut window = Driven::open(1200.0, 800.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+    let file = format!("{path}/scan.png");
+    window.run(baboon_app::Act::OpenFile { path: file.clone(), beside: false, keep: true });
+    let at = file.clone();
+    window.until("the picture", move |shell| shell.files.docs.get(&at).is_some_and(|doc| doc.image.is_some()));
+    let at = file.clone();
+    let size = window.read(move |shell| match shell.files.docs[&at].image.as_ref() {
+        Some(gpui::ImageSource::Render(pixels)) => {
+            let size = pixels.size(0);
+            (size.width.0, size.height.0)
+        }
+        _ => (0, 0),
+    });
+    assert_eq!(size, (2048, 1024));
+    window.settle();
+    window.picture("file-picture-bounded");
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 /// A Markdown page's links and pictures: a link to a file beside the document opens it in the
 /// viewer, a picture named beside the document is drawn, a fenced block takes its language's
 /// colours, and a link that leads nowhere says so.

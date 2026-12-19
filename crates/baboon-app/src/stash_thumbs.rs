@@ -150,11 +150,21 @@ impl Thumbnails {
 /// Reads a picture file and scales it down, off the interface's thread. None when it is not a
 /// picture this can read, or is too large to open for a row.
 pub fn decode(path: &Path, max_side: u32) -> Option<RenderImage> {
-    use image::ImageDecoder;
     if std::fs::metadata(path).ok()?.len() > MAX_FILE {
         return None;
     }
-    let mut decoder = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.into_decoder().ok()?;
+    let decoder = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.into_decoder().ok()?;
+    bounded(decoder, max_side)
+}
+
+/// A picture already read into memory, as `decode` does a file: turned the way it was taken,
+/// no longer than `max_side` on its longer side. Off the window's thread.
+pub fn decode_bytes(bytes: &[u8], max_side: u32) -> Option<RenderImage> {
+    let decoder = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.into_decoder().ok()?;
+    bounded(decoder, max_side)
+}
+
+fn bounded(mut decoder: impl image::ImageDecoder, max_side: u32) -> Option<RenderImage> {
     // A photograph says which way up it is; a thumbnail that ignored it would lie on its side.
     let orientation = decoder.orientation().ok()?;
     let mut picture = image::DynamicImage::from_decoder(decoder).ok()?;

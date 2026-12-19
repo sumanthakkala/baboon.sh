@@ -33,7 +33,7 @@ pub struct Doc {
     pub blocks: Arc<Vec<Block>>,
     /// Where the Markdown page is scrolled, and the heights it has measured.
     pub list: ListState,
-    pub image: Option<Arc<gpui::Image>>,
+    pub image: Option<gpui::ImageSource>,
 }
 
 /// A save that found its file changed on disk: the text it meant to write, kept for the answer.
@@ -61,8 +61,27 @@ struct Read {
     preview: FilePreview,
     lines: Vec<SharedString>,
     blocks: Vec<Block>,
-    image: Option<gpui::Image>,
+    image: Option<Picture>,
 }
+
+/// A picture as read behind the window: a drawing to rasterise, or pixels already decoded.
+enum Picture {
+    Drawing(Arc<gpui::Image>),
+    Pixels(Arc<gpui::RenderImage>),
+}
+
+impl From<Picture> for gpui::ImageSource {
+    fn from(picture: Picture) -> Self {
+        match picture {
+            Picture::Drawing(image) => gpui::ImageSource::Image(image),
+            Picture::Pixels(pixels) => gpui::ImageSource::Render(pixels),
+        }
+    }
+}
+
+/// The longest side a picture in a pane is decoded to: enough for a
+/// Retina pane, and a 12,000-pixel scan does not become half a gigabyte of pixels.
+pub const PICTURE_SIDE: u32 = 2048;
 
 fn image_format(path: &str) -> Option<ImageFormat> {
     let extension = path.rsplit_once('.')?.1.to_lowercase();
@@ -94,8 +113,14 @@ fn read(store: &Mutex<FilePreviewStore>, path: &str) -> Read {
     } else {
         Vec::new()
     };
+    // Decoded here, off the window's thread and at a bounded size; a drawing stays a drawing.
     let image = match (&preview.kind, &preview.image_data, image_format(path)) {
-        (PreviewKind::Image, Some(data), Some(format)) => Some(gpui::Image::from_bytes(format, data.clone())),
+        (PreviewKind::Image, Some(data), Some(ImageFormat::Svg)) => {
+            Some(Picture::Drawing(Arc::new(gpui::Image::from_bytes(ImageFormat::Svg, data.clone()))))
+        }
+        (PreviewKind::Image, Some(data), Some(_)) => {
+            crate::stash_thumbs::decode_bytes(data, PICTURE_SIDE).map(|picture| Picture::Pixels(Arc::new(picture)))
+        }
         _ => None,
     };
     Read { preview, lines, blocks, image }
@@ -259,7 +284,7 @@ impl Shell {
                         lines: Arc::new(read.lines),
                         blocks: Arc::new(read.blocks),
                         list,
-                        image: read.image.map(Arc::new),
+                        image: read.image.map(Into::into),
                     },
                 );
                 shell.sync_editor(&path, cx);
