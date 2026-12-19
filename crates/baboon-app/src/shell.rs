@@ -206,6 +206,19 @@ pub enum Act {
     },
     RevealInFinder(String),
     CopyText(String),
+    /// Folds a turn of a conversation to its first line, or opens it.
+    ToggleTurn {
+        session: String,
+        turn: String,
+    },
+    ToggleStep {
+        session: String,
+        step: String,
+    },
+    ToggleSteps {
+        session: String,
+        turn: String,
+    },
     /// The few-second look at what changes on its own.
     Tick,
 }
@@ -231,6 +244,8 @@ pub struct Shell {
     pub changes: std::collections::HashMap<String, crate::changes::Changes>,
     /// The file trees read so far and the files open in panes.
     pub files: crate::files::Files,
+    /// The conversations read so far, by session.
+    pub talks: std::collections::HashMap<String, crate::conversation::Talk>,
     pub menu: Option<Menu>,
     /// The filter's field in the top bar.
     pub filter: Entity<TextInput>,
@@ -279,6 +294,7 @@ impl Shell {
             focus_terminal: None,
             changes: Default::default(),
             files: Default::default(),
+            talks: Default::default(),
             menu: None,
             filter,
             theme_changed: false,
@@ -318,7 +334,7 @@ impl Shell {
         change(Arc::make_mut(&mut self.snapshot));
     }
 
-    fn ask(&self, job: impl FnOnce(&mut baboon_server::api::Api) + Send + 'static) {
+    pub(crate) fn ask(&self, job: impl FnOnce(&mut baboon_server::api::Api) + Send + 'static) {
         if let Some(store) = &self.store {
             store.perform(job);
         }
@@ -362,6 +378,22 @@ impl Shell {
             layout.panes().iter().filter_map(|pane| file(&pane.page)).collect(),
             layout.panes().iter().flat_map(|pane| pane.tabs.iter().filter_map(file)).collect(),
         )
+    }
+
+    /// Reads on in the conversations the panes show, and lets go of those with no tab left.
+    fn read_talks(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.selection.workbench.clone() else { return };
+        let layout = self.selection.layout_for(None);
+        let agent = |page: &Page| if let Page::Agent { id } = page { Some(id.clone()) } else { None };
+        let showing: Vec<String> = layout.panes().iter().filter_map(|pane| agent(&pane.page)).collect();
+        let open: std::collections::HashSet<String> = layout.panes().iter().flat_map(|pane| pane.tabs.iter().filter_map(agent)).collect();
+        self.talks.retain(|id, _| open.contains(id));
+        let worktrees = crate::workbench::worktrees(&self.snapshot, &target);
+        for id in showing {
+            if let Some(session) = crate::conversation::session_for(self, &worktrees, &id).cloned() {
+                self.load_talk(&session, cx);
+            }
+        }
     }
 
     fn keep_selection(&self) {
@@ -593,7 +625,11 @@ impl Shell {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                 return;
             }
+            Act::ToggleTurn { session, turn } => self.toggle_turn(&session, &turn),
+            Act::ToggleStep { session, step } => self.toggle_step(&session, &step),
+            Act::ToggleSteps { session, turn } => self.toggle_steps(&session, &turn),
             Act::Tick => {
+                self.read_talks(cx);
                 // The trees open in the tab showing, and the files its panes show.
                 for path in self.open_trees() {
                     self.read_tree(&path, cx);

@@ -17,6 +17,7 @@ fn drawing(name: &str) -> Option<&'static str> {
         "split-right" => r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/>"#,
         "split-down" => r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 12h18"/>"#,
         "minus" => r#"<path d="M5 12h14"/>"#,
+        "person" => r#"<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>"#,
         "photo" => {
             r#"<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="M21 15l-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/>"#
         }
@@ -85,7 +86,8 @@ fn drawing(name: &str) -> Option<&'static str> {
 }
 
 /// The glyphs there are, for a test and a render of all of them.
-pub const NAMES: [&str; 50] = [
+pub const NAMES: [&str; 51] = [
+    "person",
     "photo",
     "file-text",
     "bubble",

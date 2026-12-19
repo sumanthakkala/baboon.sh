@@ -8,6 +8,7 @@
 pub mod backdrop;
 pub mod changes;
 pub mod controls;
+pub mod conversation;
 pub mod files;
 pub mod icons;
 pub mod input;

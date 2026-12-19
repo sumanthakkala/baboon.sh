@@ -271,7 +271,7 @@ fn mono() -> &'static str {
     crate::terminal::FONT
 }
 
-fn tint(palette: &Palette, kind: LineKind) -> Option<Hsla> {
+pub(crate) fn tint(palette: &Palette, kind: LineKind) -> Option<Hsla> {
     match kind {
         LineKind::Added => Some(palette.green().opacity(if palette.dark { 0.16 } else { 0.14 })),
         LineKind::Removed => Some(palette.red().opacity(if palette.dark { 0.18 } else { 0.13 })),

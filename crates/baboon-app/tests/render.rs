@@ -797,6 +797,163 @@ fn the_file_tree_opens_folders_and_a_file_shows_as_source_or_as_a_page() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// A Claude Code log's lines: two turns, the second still going.
+fn log_lines() -> Vec<String> {
+    let at = |second: u32| format!("2026-09-08T10:00:{second:02}.000Z");
+    let user = |text: &str, second: u32| {
+        serde_json::json!({"type": "user", "message": {"role": "user", "content": text}, "timestamp": at(second)}).to_string()
+    };
+    let says = |content: serde_json::Value, second: u32| {
+        serde_json::json!({"type": "assistant", "message": {"model": "claude-fable-5-2", "role": "assistant", "content": content}, "timestamp": at(second)}).to_string()
+    };
+    let result = |id: &str, text: &str, failed: bool, second: u32| {
+        serde_json::json!({"type": "user", "message": {"role": "user", "content": [{"tool_use_id": id, "type": "tool_result", "content": text, "is_error": failed}]}, "timestamp": at(second)})
+            .to_string()
+    };
+    vec![
+        user("Make the retry loop give up after three tries", 1),
+        says(serde_json::json!([{"type": "thinking", "thinking": "The loop has no bound; find where it is."}]), 2),
+        says(
+            serde_json::json!([{"type": "tool_use", "id": "t1", "name": "Grep", "input": {"pattern": "fn refresh", "path": "/w/src"}}]),
+            3,
+        ),
+        result("t1", "src/session/refresh.rs:12:fn refresh()", false, 4),
+        says(
+            serde_json::json!([{"type": "tool_use", "id": "t2", "name": "Edit", "input": {"file_path": "/w/src/session/refresh.rs", "old_string": "loop {\n    refresh();\n}", "new_string": "for _ in 0..3 {\n    refresh();\n}\nreturn Err(GaveUp);"}}]),
+            6,
+        ),
+        result("t2", "The file was updated.", false, 7),
+        says(
+            serde_json::json!([{"type": "tool_use", "id": "t3", "name": "Bash", "input": {"command": "cargo test --lib session", "description": "Run the session tests"}}]),
+            8,
+        ),
+        result("t3", "running 4 tests\ntest session::gives_up ... ok\ntest result: ok. 4 passed", false, 21),
+        says(
+            serde_json::json!([{"type": "text", "text": "The loop now **gives up after three tries**:\n\n- `refresh()` is called at most 3 times\n- then it returns `Err(GaveUp)`\n\nAll four session tests pass."}]),
+            22,
+        ),
+        user("Now run the whole suite", 40),
+        says(serde_json::json!([{"type": "tool_use", "id": "t4", "name": "Bash", "input": {"command": "cargo test"}}]), 41),
+        result("t4", "Exit code 101\ntest web::login ... FAILED", true, 55),
+    ]
+}
+
+#[test]
+fn a_conversation_reads_as_turns_with_steps_that_open_and_goes_on_as_the_log_grows() {
+    let folder = std::env::temp_dir().join(format!("baboon-app-talk-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let log = folder.join("s1.jsonl");
+    let lines = log_lines();
+    std::fs::write(&log, format!("{}\n", lines[..9].join("\n"))).unwrap();
+    let mut snapshot = busy("cursor-dark");
+    let api = snapshot.running.keys().next().unwrap().clone();
+    let session = snapshot.running.get_mut(&api).unwrap()[0].session.as_mut().unwrap();
+    session.transcript = Some(log.clone());
+    session.model = Some("claude-fable-5-2".into());
+    let id = session.id();
+    let target = pod_target(&snapshot);
+    let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+    window.run(baboon_app::Act::Open { page: Page::Agent { id: id.clone() }, beside: false });
+    let at = id.clone();
+    window.until("the conversation", move |shell| shell.talks.get(&at).is_some_and(|talk| talk.loaded));
+    let shape = |window: &mut Driven| {
+        let at = id.clone();
+        window.update(move |shell, _| {
+            let talk = &shell.talks[&at];
+            let turns: Vec<String> = talk
+                .read
+                .turns
+                .iter()
+                .map(|turn| format!("{} items, {}", turn.items.len(), turn.tally.summary().unwrap_or_default()))
+                .collect();
+            (turns, talk.rows.len(), talk.list.item_count())
+        })
+    };
+    // One turn: thinking, three steps, a reply; a first line and five rows.
+    assert_eq!(shape(&mut window), (vec!["5 items, 1 command · 1 file edited · 1 search".to_string()], 6, 6));
+    let at = id.clone();
+    let steps = window.update(move |shell, _| {
+        let turn = &shell.talks[&at].read.turns[0];
+        turn.steps()
+            .iter()
+            .map(|step| {
+                let (glyph, title, note) = baboon_app::conversation::step_line(step);
+                format!("{glyph} {title} {}", note.unwrap_or_default())
+            })
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        steps,
+        ["search fn refresh w/src", "brush session/refresh.rs +2 −1", "terminal cargo test --lib session Run the session tests"]
+    );
+    let at = id.clone();
+    assert_eq!(
+        window.update(move |shell, _| shell.talks[&at].read.replies.values().next().map(Vec::len)),
+        Some(4),
+        "the reply was cut into blocks as it was read"
+    );
+    // A step opens to its detail and closes again; opening all at once does the same for each.
+    let turn = {
+        let at = id.clone();
+        window.update(move |shell, _| shell.talks[&at].read.turns[0].id.clone())
+    };
+    let edit = {
+        let at = id.clone();
+        window.update(move |shell, _| shell.talks[&at].read.turns[0].steps()[1].id.clone())
+    };
+    window.run(baboon_app::Act::ToggleStep { session: id.clone(), step: edit.clone() });
+    window.picture("conversation-step-open");
+    window.run(baboon_app::Act::ToggleSteps { session: id.clone(), turn: turn.clone() });
+    let at = id.clone();
+    assert_eq!(window.update(move |shell, _| shell.talks[&at].opened.len()), 3);
+    window.picture("conversation-all-open");
+    window.run(baboon_app::Act::ToggleSteps { session: id.clone(), turn: turn.clone() });
+    let at = id.clone();
+    assert_eq!(window.update(move |shell, _| shell.talks[&at].opened.len()), 0);
+
+    // The log grows: the next look reads only what was added, and the rows are added to.
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+    writeln!(file, "{}", lines[9..].join("\n")).unwrap();
+    drop(file);
+    window.run(baboon_app::Act::Tick);
+    let at = id.clone();
+    window.until("the second turn", move |shell| shell.talks[&at].read.turns.len() == 2);
+    assert_eq!(
+        shape(&mut window),
+        (vec!["5 items, 1 command · 1 file edited · 1 search".to_string(), "1 items, 1 command".to_string()], 8, 8)
+    );
+    let at = id.clone();
+    let failed = window.update(move |shell, _| {
+        let step = shell.talks[&at].read.turns[1].steps()[0].clone();
+        (step.status, step.exit_code())
+    });
+    assert_eq!(failed, (baboon_core::conversation::StepStatus::Failed, Some(101)));
+    // Folding a turn leaves its first line; the list is spliced, not rebuilt.
+    window.run(baboon_app::Act::ToggleTurn { session: id.clone(), turn: turn.clone() });
+    assert_eq!(shape(&mut window).1, 3);
+    window.picture("conversation-folded");
+    window.run(baboon_app::Act::ToggleTurn { session: id.clone(), turn });
+    assert_eq!(shape(&mut window).1, 8);
+    window.picture("conversation");
+
+    // A look with nothing new publishes nothing: the same turns are still the ones shown.
+    let at = id.clone();
+    let before = window.update(move |shell, _| std::sync::Arc::as_ptr(&shell.talks[&at].read) as usize);
+    window.run(baboon_app::Act::Tick);
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    window.settle();
+    let at = id.clone();
+    assert_eq!(window.update(move |shell, _| std::sync::Arc::as_ptr(&shell.talks[&at].read) as usize), before);
+    // Closing the tab lets go of what was read.
+    let pane = window.read(|shell| shell.selection.layout_for(None).panes()[0].id);
+    window.run(baboon_app::Act::ClosePaneTab { pane, page: Page::Agent { id: id.clone() } });
+    window.run(baboon_app::Act::Tick);
+    assert!(!window.read(move |shell| shell.talks.contains_key(&id)));
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 fn render(name: &str, width: f32, height: f32, snapshot: Snapshot, prepare: impl FnOnce(&mut Shell) + 'static) {
     Driven::open(width, height, snapshot, prepare).picture(name);
 }

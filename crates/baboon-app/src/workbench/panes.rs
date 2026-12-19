@@ -321,7 +321,7 @@ fn content(
     let height = if live.is_some() { height - FACE_BAR } else { height };
     let body = match page {
         Page::Overview => unreachable!("handled above"),
-        Page::Agent { .. } => on_its_way(palette, "bubble", &title, "The conversation page is on its way in the Rust app."),
+        Page::Agent { id } => crate::conversation::page(shell, id, worktrees, cx),
         Page::Terminal { id } => crate::terminal::page(shell, &id.to_string(), width, height, window, cx),
         Page::Output { .. } => on_its_way(palette, "terminal", &title, "What this process prints is on its way in the Rust app."),
         Page::Process { .. } => on_its_way(palette, "gear", &title, "The process page is on its way in the Rust app."),
