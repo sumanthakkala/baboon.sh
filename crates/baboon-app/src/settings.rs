@@ -46,6 +46,8 @@ pub struct SettingsView {
     pub github: crate::github_pane::GitHubPane,
     /// The Linear & Jira pane's fields and what is known of each connection.
     pub tickets: crate::tickets_pane::TicketsPane,
+    /// The Commits and Agents panes: the prompt's field, the command and its socket.
+    pub setup: crate::setup_panes::SetupPanes,
     subscriptions: Vec<Subscription>,
 }
 
@@ -270,6 +272,12 @@ impl Shell {
                 if shell.settings.tab == Some(Tab::GitHub) {
                     shell.sync_github_pane(cx);
                 }
+                if shell.settings.tab == Some(Tab::Commits) {
+                    shell.sync_commit_pane(cx);
+                }
+                if shell.settings.tab == Some(Tab::Agents) {
+                    shell.sync_agents_pane(cx);
+                }
                 cx.notify();
             },
         );
@@ -313,6 +321,12 @@ impl Shell {
                 }
                 if tab == Tab::Updates {
                     self.sync_updates(cx);
+                }
+                if tab == Tab::Commits {
+                    self.sync_commit_pane(cx);
+                }
+                if tab == Tab::Agents {
+                    self.sync_agents_pane(cx);
                 }
             }
             SettingsAct::Set { path, value } => {
@@ -742,6 +756,8 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         Tab::SiliconBurn => detail.child(crate::burn::settings_pane(shell, cx)),
         Tab::Tickets => detail.child(crate::tickets_pane::view(shell, cx)),
         Tab::GitHub => detail.child(crate::github_pane::view(shell, cx)),
+        Tab::Commits => detail.child(crate::setup_panes::commits(shell, cx)),
+        Tab::Agents => detail.child(crate::setup_panes::agents(shell, cx)),
         Tab::Pets => detail.child(crate::pets::settings_pane(shell, cx)),
         Tab::Updates => {
             let mut list = card(palette, 12.0).flex().flex_col().w_full().py(pt(4.0));

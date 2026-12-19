@@ -3616,6 +3616,74 @@ fn a_terminal_is_asked_for_once_and_then_opened_in_the_one_chosen() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// The Commits pane names who writes a message and keeps what they are asked for; the Agents
+/// pane says how each agent is told about the command.
+#[test]
+fn settings_keep_the_commit_instruction_and_say_how_to_hook_the_command_up() {
+    use baboon_app::settings::SettingsAct;
+    use baboon_app::setup_panes::{snippets, SetupAct};
+    use baboon_core::commit_message::{standard_instruction, Agents, Tool};
+    use baboon_core::settings_catalog::Tab;
+    let (api, base) = live_project("setup-panes");
+    let mut window = Driven::open_live(1400.0, 900.0, api);
+    // With no agent on this Mac the pane says so and offers nothing to edit.
+    window.run(baboon_app::Act::Settings(SettingsAct::Open(Some(Tab::Commits))));
+    window.until("the settings to be read", |shell| !shell.settings.data_folder.is_empty() && shell.settings.setup.prompt.is_some());
+    window.picture("settings-commits-none");
+    // Two are made up as installed (never run): the first is asked unless another is chosen.
+    let agents = Agents::at(vec![(Tool::Codex, base.join("codex")), (Tool::ClaudeCode, base.join("claude"))]);
+    window.update(move |shell, cx| {
+        shell.commit_agents = Some(std::sync::Arc::new(agents));
+        cx.notify();
+    });
+    window.run(baboon_app::Act::Settings(SettingsAct::Set { path: vec!["commitMessageTool".into()], value: json!("claudeCode") }));
+    // The shipped instruction is put in the field to be changed, then changed.
+    window.run(baboon_app::Act::Setup(SetupAct::Shipped));
+    assert!(window.read(|shell| shell.settings.setup.shipped_open));
+    window.run(baboon_app::Act::Setup(SetupAct::StartFromDefault));
+    let shipped = standard_instruction(&[]);
+    assert_eq!(window.update(|shell, cx| shell.settings.setup.prompt.as_ref().unwrap().read(cx).text().to_string()), shipped);
+    window
+        .until("the instruction kept", |shell| shell.settings.values["commitMessagePrompt"].as_str().is_some_and(|text| !text.is_empty()));
+    window.update(|shell, cx| {
+        let area = shell.settings.setup.prompt.clone().unwrap();
+        area.update(cx, |area, cx| {
+            area.set_text("Write it in one line.", cx);
+            cx.emit(baboon_app::input::InputEvent::Changed("Write it in one line.".into()));
+        });
+    });
+    window.settle();
+    window.picture("settings-commits");
+    let kept = |base: &std::path::Path| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(base.join("home/state.json")).unwrap()).unwrap()
+    };
+    window.until("the state file", |shell| shell.settings.values["commitMessagePrompt"] == json!("Write it in one line."));
+    window.settle();
+    let settings = kept(&base)["settings"].clone();
+    assert_eq!(
+        (settings["commitMessagePrompt"].clone(), settings["commitMessageTool"].clone()),
+        (json!("Write it in one line."), json!("claudeCode"))
+    );
+    // Restored, the field is empty and the app's own instruction is what is asked.
+    window.run(baboon_app::Act::Setup(SetupAct::RestorePrompt));
+    assert_eq!(window.update(|shell, cx| shell.settings.setup.prompt.as_ref().unwrap().read(cx).text().to_string()), "");
+    window.settle();
+    assert_eq!(kept(&base)["settings"]["commitMessagePrompt"], json!(""));
+
+    // The Agents pane: five ways in, each naming the command beside this app.
+    window.run(baboon_app::Act::Settings(SettingsAct::Show(Tab::Agents)));
+    let command = window.read(|shell| shell.settings.setup.command.clone());
+    assert!(command.ends_with("/baboon"), "{command}");
+    let lines = snippets(&command);
+    assert_eq!(lines.len(), 5);
+    assert_eq!(lines[0].1, format!("claude mcp add -s user baboon-sh -- \"{command}\" mcp"));
+    assert!(lines[2].1.starts_with("[mcp_servers.baboon-sh]\ncommand = ") && lines[4].1.starts_with("alias baboon="));
+    window.run(baboon_app::Act::Setup(SetupAct::Copy("Codex CLI".into())));
+    assert_eq!(window.read(|shell| shell.settings.setup.copied.clone()).as_deref(), Some("Codex CLI"));
+    window.picture("settings-agents");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 #[test]
 fn settings_find_a_setting_by_name_and_write_it_where_the_state_file_keeps_it() {
     use baboon_app::settings::SettingsAct;

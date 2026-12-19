@@ -269,6 +269,7 @@ pub enum Act {
     },
     /// Settings → GitHub.
     GitHubPane(crate::github_pane::GitHubPaneAct),
+    Setup(crate::setup_panes::SetupAct),
     Update(crate::updates_pane::UpdateAct),
     /// Settings → Linear & Jira.
     Tickets(crate::tickets_pane::TicketsAct),
@@ -1332,6 +1333,10 @@ impl Shell {
             }
             Act::Settings(act) => {
                 self.settings_act(act, window, cx);
+                return;
+            }
+            Act::Setup(act) => {
+                self.setup_act(act, window, cx);
                 return;
             }
             Act::Pulse(act) => {
