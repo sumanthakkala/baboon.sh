@@ -505,7 +505,7 @@ pub struct Shell {
     pub asks_accessibility: bool,
     /// The app's menu bar is this window's to rewrite (the Pets menu's titles). Only in the app.
     pub sets_menus: bool,
-    pub pets_menu: crate::app_menu::PetsMenu,
+    pub menu_state: crate::app_menu::MenuState,
     /// What Reset & Grant Again runs, off the window's thread: the system's own reset for
     /// this app's identifier, then System Settings. Real only in the app.
     pub accessibility_reset: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
@@ -639,7 +639,7 @@ impl Shell {
             sounds: false,
             asks_accessibility: false,
             sets_menus: false,
-            pets_menu: crate::app_menu::PetsMenu::default(),
+            menu_state: crate::app_menu::MenuState::default(),
             accessibility_reset: None,
             resetting_accessibility: false,
             heard: Vec::new(),
@@ -1819,9 +1819,11 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &Page2, window, cx| this.run(Act::ShowPage(1), window, cx)))
             .on_action(cx.listener(|this, _: &Page3, window, cx| this.run(Act::ShowPage(2), window, cx)))
             .on_action(cx.listener(|this, _: &Page4, window, cx| this.run(Act::ShowPage(3), window, cx)))
-            .on_action(cx.listener(|this, _: &Page5, window, cx| this.run(Act::ShowPage(4), window, cx)))
-            .on_action(cx.listener(|this, _: &Page6, window, cx| this.run(Act::ShowPage(5), window, cx)))
-            .on_action(cx.listener(|this, _: &Page7, window, cx| this.run(Act::ShowPage(6), window, cx)))
+            // ⌘5, ⌘6 and ⌘7 are a page each, whichever of them are switched on: Pulse Deck,
+            // the Grotto, Docked Apps.
+            .on_action(cx.listener(|this, _: &Page5, window, cx| this.show_optional_page(MainView::PulseDeck, window, cx)))
+            .on_action(cx.listener(|this, _: &Page6, window, cx| this.show_optional_page(MainView::Grotto, window, cx)))
+            .on_action(cx.listener(|this, _: &Page7, window, cx| this.show_optional_page(MainView::DockedApps, window, cx)))
             // With a sheet up and no field holding the keys, Escape closes it and Return agrees.
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if this.quit_prompt.is_some() {

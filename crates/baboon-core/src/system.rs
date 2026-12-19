@@ -68,6 +68,31 @@ extern "C" {
     fn bbn_awake_release(assertion: u32);
 }
 
+/// How many files the app asks to be allowed open: a workspace of many worktrees, each with
+/// watchers, pipes and logs, ran into the 256 a process starts with.
+pub const WANTED_OPEN_FILES: u64 = 8192;
+/// macOS caps the soft limit here whatever the hard limit says.
+const OPEN_MAX: u64 = 10240;
+
+/// Raises the soft limit on open files towards [`WANTED_OPEN_FILES`], as far as the hard limit
+/// and macOS (10240) allow. Returns the limit now in force.
+pub fn raise_open_files() -> u64 {
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+        return 0;
+    }
+    let target = limit.rlim_max.min(WANTED_OPEN_FILES).min(OPEN_MAX);
+    if limit.rlim_cur >= target {
+        return limit.rlim_cur;
+    }
+    let before = limit.rlim_cur;
+    limit.rlim_cur = target;
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) } != 0 {
+        return before;
+    }
+    target
+}
+
 /// Whether the user asked macOS to reduce motion: pets stand still, flourishes are skipped.
 pub fn reduce_motion() -> bool {
     (unsafe { bbn_reduce_motion() }) != 0
@@ -620,6 +645,17 @@ impl AwakeDriving for PowerAssertions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_open_files_limit_is_raised_and_never_lowered() {
+        let mut before = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut before) }, 0);
+        let now = raise_open_files();
+        assert!(now >= before.rlim_cur);
+        assert!(now <= before.rlim_max.min(WANTED_OPEN_FILES.max(before.rlim_cur)));
+        // Asked again, it stays.
+        assert_eq!(raise_open_files(), now);
+    }
 
     #[test]
     fn firmware_verification_waits_for_the_register_and_is_bounded() {

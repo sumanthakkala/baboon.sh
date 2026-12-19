@@ -100,6 +100,7 @@ impl Shell {
                 cx.notify();
             }
         }
+        self.sync_menus(cx);
     }
 }
 

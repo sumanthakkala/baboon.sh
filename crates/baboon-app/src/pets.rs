@@ -120,10 +120,24 @@ impl Shell {
             }
         }
         self.keep_pets_moving(cx);
-        // The Pets menu says what its items would do now.
-        let menu = crate::app_menu::PetsMenu { any_backstage: self.pets.settings.any_backstage(), sounds: self.pets.settings.sounds };
-        if menu != self.pets_menu {
-            self.pets_menu = menu;
+        self.sync_menus(cx);
+    }
+
+    /// The menu bar says what its items would do now, and lists the pages that are switched
+    /// on. Written only when something it shows has changed.
+    pub(crate) fn sync_menus(&mut self, cx: &mut Context<Self>) {
+        use baboon_core::window::MainView;
+        let has = |view: MainView| self.snapshot.available.contains(&view);
+        let menu = crate::app_menu::MenuState {
+            any_backstage: self.pets.settings.any_backstage(),
+            sounds: self.pets.settings.sounds,
+            pulse_deck: has(MainView::PulseDeck),
+            grotto: has(MainView::Grotto),
+            docked: has(MainView::DockedApps),
+            awake: self.pulse.awake.is_active,
+        };
+        if menu != self.menu_state {
+            self.menu_state = menu;
             if self.sets_menus {
                 cx.set_menus(crate::app_menu::menus_with(menu));
             }

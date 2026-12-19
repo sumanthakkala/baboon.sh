@@ -19,6 +19,7 @@ fn main() {
     // Opened from anywhere, often inside a pod's folder: an app that stayed there would hold
     // the folder, and be one of the things a delete stops.
     let _ = std::env::set_current_dir("/");
+    baboon_core::system::raise_open_files();
     let dir = baboon_ipc::data_dir();
     let mut engine = match Engine::open(&dir) {
         Ok(engine) => engine,

@@ -16,6 +16,7 @@ actions!(
     baboon,
     [
         Quit,
+        QuitCompletely,
         HideApp,
         HideOthers,
         NewPod,
@@ -53,6 +54,8 @@ pub enum PaneKey {
 pub enum QuitAct {
     /// Quit, asking first when something typed has not been saved.
     Ask,
+    /// ⌥⌘Q: the same question, and then the app really goes, menu bar item or not.
+    Completely,
     Cancel,
     Anyway,
 }
@@ -61,6 +64,7 @@ pub fn bind(cx: &mut App) {
     let on = Some("Shell");
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-alt-q", QuitCompletely, None),
         KeyBinding::new("cmd-h", HideApp, None),
         KeyBinding::new("cmd-alt-h", HideOthers, None),
         KeyBinding::new("cmd-n", NewPod, on),
@@ -81,29 +85,43 @@ pub fn bind(cx: &mut App) {
     ]);
     // With no window to answer, these are the app's own.
     cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &QuitCompletely, cx| cx.quit());
     cx.on_action(|_: &HideApp, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
 }
 
 /// What the Pets menu's two changing titles say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PetsMenu {
+pub struct MenuState {
     pub any_backstage: bool,
     pub sounds: bool,
+    /// The pages that are in the bar only while their setting is on.
+    pub pulse_deck: bool,
+    pub grotto: bool,
+    pub docked: bool,
+    pub awake: bool,
 }
 
-impl Default for PetsMenu {
-    fn default() -> PetsMenu {
-        PetsMenu { any_backstage: false, sounds: true }
+impl Default for MenuState {
+    fn default() -> MenuState {
+        MenuState { any_backstage: false, sounds: true, pulse_deck: false, grotto: false, docked: false, awake: false }
     }
 }
 
-impl PetsMenu {
+impl MenuState {
     pub fn stage_title(self) -> &'static str {
         if self.any_backstage {
             "Let Everyone Out"
         } else {
             "Send Everyone Backstage"
+        }
+    }
+
+    pub fn awake_title(self) -> &'static str {
+        if self.awake {
+            "Stop Keeping Awake"
+        } else {
+            "Keep Awake"
         }
     }
 
@@ -118,11 +136,53 @@ impl PetsMenu {
 
 /// The menu bar.
 pub fn menus() -> Vec<Menu> {
-    menus_with(PetsMenu::default())
+    menus_with(MenuState::default())
 }
 
-pub fn menus_with(pets: PetsMenu) -> Vec<Menu> {
+pub fn menus_with(pets: MenuState) -> Vec<Menu> {
     use crate::shell as keys;
+    // The View menu's pages: the four that are always there, then the ones switched on.
+    let mut view = vec![
+        MenuItem::action("Refresh", keys::Reload),
+        MenuItem::separator(),
+        MenuItem::action("Pods", keys::Page1),
+        MenuItem::action("Repositories", keys::Page2),
+        MenuItem::action("Git Ops", keys::Page3),
+        MenuItem::action("Silicon Burn", keys::Page4),
+    ];
+    if pets.pulse_deck {
+        view.push(MenuItem::action("Pulse Deck", keys::Page5));
+    }
+    if pets.docked {
+        view.push(MenuItem::action("Docked Apps", keys::Page7));
+    }
+    if pets.grotto {
+        view.push(MenuItem::action("Grotto", keys::Page6));
+        view.push(MenuItem::action("Open Folder as a Space…", OpenSpace));
+    }
+    view.push(MenuItem::action(pets.awake_title(), keys::KeepAwake));
+    view.extend([
+        MenuItem::separator(),
+        MenuItem::action("Next Tab", keys::NextTab),
+        MenuItem::action("Previous Tab", keys::PreviousTab),
+        MenuItem::action("Close Tab", keys::CloseCurrentTab),
+        MenuItem::separator(),
+        MenuItem::action("Split Pane Right", SplitRight),
+        MenuItem::action("Split Pane Down", SplitDown),
+        MenuItem::action("Next Pane", NextPane),
+        MenuItem::action("Previous Pane", PreviousPane),
+        MenuItem::action("Close Pane", ClosePane),
+        MenuItem::separator(),
+        MenuItem::action("Close Editor Tab", CloseEditorTab),
+        MenuItem::action("Next Editor Tab", NextEditorTab),
+        MenuItem::action("Previous Editor Tab", PreviousEditorTab),
+        MenuItem::separator(),
+        MenuItem::action("Zoom In", keys::ZoomIn),
+        MenuItem::action("Zoom Out", keys::ZoomOut),
+        MenuItem::action("Actual Size", keys::ZoomReset),
+        MenuItem::separator(),
+        MenuItem::action("Next Favourite Theme", keys::NextTheme),
+    ]);
     vec![
         Menu::new("Baboon.sh").items([
             MenuItem::action("Check for Updates…", keys::CheckForUpdates),
@@ -134,6 +194,7 @@ pub fn menus_with(pets: PetsMenu) -> Vec<Menu> {
             MenuItem::action("Hide Others", HideOthers),
             MenuItem::separator(),
             MenuItem::action("Quit Baboon.sh", Quit),
+            MenuItem::action("Quit Completely", QuitCompletely),
         ]),
         Menu::new("File").items([
             MenuItem::action("New Pod…", NewPod),
@@ -149,34 +210,7 @@ pub fn menus_with(pets: PetsMenu) -> Vec<Menu> {
             MenuItem::action("Jump to Anything…", keys::Jump),
         ]),
         Menu::new("Edit").items([MenuItem::action("Find", keys::Find)]),
-        Menu::new("View").items([
-            MenuItem::action("Refresh", keys::Reload),
-            MenuItem::separator(),
-            MenuItem::action("Pods", keys::Page1),
-            MenuItem::action("Repositories", keys::Page2),
-            MenuItem::action("Git Ops", keys::Page3),
-            MenuItem::action("Silicon Burn", keys::Page4),
-            MenuItem::separator(),
-            MenuItem::action("Next Tab", keys::NextTab),
-            MenuItem::action("Previous Tab", keys::PreviousTab),
-            MenuItem::action("Close Tab", keys::CloseCurrentTab),
-            MenuItem::separator(),
-            MenuItem::action("Split Pane Right", SplitRight),
-            MenuItem::action("Split Pane Down", SplitDown),
-            MenuItem::action("Next Pane", NextPane),
-            MenuItem::action("Previous Pane", PreviousPane),
-            MenuItem::action("Close Pane", ClosePane),
-            MenuItem::separator(),
-            MenuItem::action("Close Editor Tab", CloseEditorTab),
-            MenuItem::action("Next Editor Tab", NextEditorTab),
-            MenuItem::action("Previous Editor Tab", PreviousEditorTab),
-            MenuItem::separator(),
-            MenuItem::action("Zoom In", keys::ZoomIn),
-            MenuItem::action("Zoom Out", keys::ZoomOut),
-            MenuItem::action("Actual Size", keys::ZoomReset),
-            MenuItem::separator(),
-            MenuItem::action("Next Favourite Theme", keys::NextTheme),
-        ]),
+        Menu::new("View").items(view),
         // The same actions as the pet dock, for when the dock is hidden. Window only: the
         // pets never visit the menu bar's status item.
         Menu::new("Pets").items([
@@ -207,6 +241,13 @@ pub fn unsaved_text(paths: &[String], home: &str) -> (String, String) {
 }
 
 impl Shell {
+    /// A page that is in the bar only while its setting is on; its key does nothing otherwise.
+    pub(crate) fn show_optional_page(&mut self, view: baboon_core::window::MainView, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if self.snapshot.available.contains(&view) {
+            self.run(Act::ShowMainView(view), window, cx);
+        }
+    }
+
     /// The files typed in and not saved, in a stable order.
     pub fn unsaved_files(&self) -> Vec<String> {
         let mut paths: Vec<String> = self.files.edits.dirty_paths().iter().cloned().collect();
@@ -234,7 +275,8 @@ impl Shell {
             // With the item in the menu bar, ⌘Q puts the window away and the app stays: the
             // panel's Quit is the one that ends it.
             QuitAct::Ask if self.menu_bar.installed => cx.hide(),
-            QuitAct::Ask => {
+            // ⌥⌘Q and the panel's Quit really end it, menu bar item or not.
+            QuitAct::Ask | QuitAct::Completely => {
                 if self.may_quit(cx) {
                     self.quit_now(cx);
                 }
@@ -291,6 +333,7 @@ pub fn answer(root: Stateful<gpui::Div>, cx: &mut Context<Shell>) -> Stateful<gp
     use crate::repo_sheets::RepoAct;
     let pane = |key: PaneKey| Act::PaneKey(key);
     root.on_action(cx.listener(|this, _: &Quit, window, cx| this.run(Act::Quit(QuitAct::Ask), window, cx)))
+        .on_action(cx.listener(|this, _: &QuitCompletely, window, cx| this.run(Act::Quit(QuitAct::Completely), window, cx)))
         .on_action(cx.listener(|this, _: &NewPod, window, cx| this.run(Act::Sheet(crate::sheets::SheetAct::NewPod(None)), window, cx)))
         .on_action(
             cx.listener(|this, _: &NewProject, window, cx| this.run(Act::Project(crate::project_sheet::ProjectAct::New), window, cx)),
@@ -398,14 +441,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_pets_menu_says_what_its_items_would_do() {
-        let named = |pets: PetsMenu| {
+    fn the_view_menu_lists_the_pages_that_are_switched_on() {
+        let names = |state: MenuState| -> Vec<String> {
+            let all = menus_with(state);
+            let view = all.iter().find(|menu| menu.name.as_ref() == "View").unwrap();
+            view.items
+                .iter()
+                .filter_map(|item| match item {
+                    MenuItem::Action { name, .. } => Some(name.to_string()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let plain = names(MenuState::default());
+        assert!(!plain.iter().any(|name| name == "Pulse Deck" || name == "Grotto" || name == "Docked Apps"));
+        assert!(plain.iter().any(|name| name == "Keep Awake"));
+        let all = names(MenuState { pulse_deck: true, grotto: true, docked: true, awake: true, ..MenuState::default() });
+        for wanted in ["Pulse Deck", "Docked Apps", "Grotto", "Open Folder as a Space…", "Stop Keeping Awake"] {
+            assert!(all.iter().any(|name| name == wanted), "{wanted}");
+        }
+        assert_eq!(all.len(), plain.len() + 4);
+    }
+
+    #[test]
+    fn the_menu_state_says_what_its_items_would_do() {
+        let named = |pets: MenuState| {
             let all = menus_with(pets);
             assert_eq!(all.last().map(|menu| menu.name.to_string()), Some("Pets".to_string()));
             (pets.stage_title(), pets.sound_title(), all.len())
         };
-        assert_eq!(named(PetsMenu::default()), ("Send Everyone Backstage", "Mute Pets", 5));
-        assert_eq!(named(PetsMenu { any_backstage: true, sounds: false }), ("Let Everyone Out", "Let Pets Be Heard", 5));
+        assert_eq!(named(MenuState::default()), ("Send Everyone Backstage", "Mute Pets", 5));
+        assert_eq!(
+            named(MenuState { any_backstage: true, sounds: false, ..MenuState::default() }),
+            ("Let Everyone Out", "Let Pets Be Heard", 5)
+        );
         assert_eq!(menus().len(), 5);
     }
 
