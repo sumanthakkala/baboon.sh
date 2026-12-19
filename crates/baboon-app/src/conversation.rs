@@ -218,6 +218,49 @@ pub fn head_meta(turn: &Turn, running: bool, now: f64) -> Vec<String> {
     meta
 }
 
+/// What the first line adds about how the block stands: the agent at work on it, or a block
+/// that was left open when the agent was not (waiting for the user, or gone).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Standing {
+    Working(String),
+    Left(&'static str),
+}
+
+pub fn standing(turn: &Turn, state: State, provider: &str) -> Option<Standing> {
+    if !turn.open {
+        return None;
+    }
+    Some(match state {
+        State::Working => Standing::Working(format!("{provider} is working")),
+        State::Waiting => Standing::Left("left unfinished"),
+        _ => Standing::Left("stopped"),
+    })
+}
+
+/// A reply as one line, for a folded block's first line.
+pub fn reply_line(text: &str) -> String {
+    let mut out = String::new();
+    for word in text.split_whitespace() {
+        if out.chars().count() > 200 {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    out
+}
+
+/// The line under a block under way: thinking before anything was done in it, working after.
+pub fn working_line(turn: &Turn, provider: &str) -> String {
+    if turn.items.is_empty() {
+        format!("{provider} is thinking…")
+    } else {
+        format!("{provider} is working…")
+    }
+}
+
 /// Where two lists of row keys differ: the range of the old one to replace, and with how many.
 pub fn splice(old: &[String], new: &[String]) -> Option<(std::ops::Range<usize>, usize)> {
     let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
@@ -1174,6 +1217,8 @@ fn steps_row(palette: &Palette, session: &str, turn: &Turn, run: Run) -> AnyElem
 /// How a block's first line stands: under way, folded, every step open, the one selected.
 #[derive(Clone, Copy)]
 struct HeadState {
+    provider: Provider,
+    state: State,
     live: bool,
     folded: bool,
     all_open: bool,
@@ -1181,8 +1226,10 @@ struct HeadState {
 }
 
 fn turn_head(palette: &Palette, session: &str, turn: &Turn, state: HeadState, run: Run) -> AnyElement {
-    let HeadState { live, folded, all_open, selected } = state;
+    let HeadState { provider, state: session_state, live, folded, all_open, selected } = state;
     let running = turn.open && live;
+    let stands = standing(turn, session_state, provider.title());
+    let said = if folded { turn.last_reply().map(|reply| reply_line(&reply.text)).filter(|line| !line.is_empty()) } else { None };
     let failed = turn.tally.failures > 0;
     let stripe = if failed { Some(palette.red()) } else { running.then_some(palette.accent) };
     let prompt = turn.prompt.as_ref().map(|prompt| prompt.text.clone()).unwrap_or_else(|| "Before the first prompt".into());
@@ -1230,13 +1277,54 @@ fn turn_head(palette: &Palette, session: &str, turn: &Turn, state: HeadState, ru
                                 .when(folded, |this| this.text_color(palette.secondary()))
                                 .child(prompt),
                         )
-                        .when(!meta.is_empty(), |this| {
-                            this.child(
-                                div()
-                                    .text_size(pt(11.5))
-                                    .text_color(if failed { palette.red() } else { palette.secondary() })
-                                    .child(meta.join(" · ")),
-                            )
+                        .when(!meta.is_empty() || stands.is_some() || said.is_some(), |this| {
+                            let dot = || div().flex_none().text_color(palette.tertiary()).child("·");
+                            let mut line = div().flex().items_center().gap(pt(5.0)).w_full().min_w_0().text_size(pt(11.5));
+                            let mut any = !meta.is_empty();
+                            if any {
+                                // Only the failures are red: the rest says what was done.
+                                let (plain, red) = match failed {
+                                    true => (&meta[..meta.len() - 1], meta.last().cloned()),
+                                    false => (&meta[..], None),
+                                };
+                                if !plain.is_empty() {
+                                    line = line.child(div().flex_none().text_color(palette.secondary()).child(plain.join(" · ")));
+                                }
+                                if let Some(red) = red {
+                                    line = line
+                                        .when(!plain.is_empty(), |this| this.child(dot()))
+                                        .child(div().flex_none().text_color(palette.red()).child(red));
+                                }
+                            }
+                            match stands {
+                                Some(Standing::Working(words)) => {
+                                    line = line.when(any, |this| this.child(dot())).child(
+                                        div()
+                                            .flex()
+                                            .flex_none()
+                                            .items_center()
+                                            .gap(pt(4.0))
+                                            .text_color(palette.accent)
+                                            .child(crate::workbench::sidebar::provider_mark(provider, 10.0))
+                                            .child(words),
+                                    );
+                                    any = true;
+                                }
+                                Some(Standing::Left(words)) => {
+                                    line = line
+                                        .when(any, |this| this.child(dot()))
+                                        .child(div().flex_none().text_color(palette.tertiary()).child(words));
+                                    any = true;
+                                }
+                                None => {}
+                            }
+                            // Folded, the block still says how it ended.
+                            if let Some(said) = said {
+                                line = line
+                                    .when(any, |this| this.child(dot()))
+                                    .child(div().flex_1().min_w_0().truncate().text_color(palette.secondary()).child(said));
+                            }
+                            this.child(line)
                         }),
                 )
                 .when(turn.tally.steps > 0 && !folded, |this| {
@@ -1278,7 +1366,40 @@ fn reply(palette: &Palette, key: &str, blocks: &[Block], run: Run) -> AnyElement
     for (index, block) in blocks.iter().enumerate() {
         body = body.child(markdown::block_in(palette, block, &within, index));
     }
-    div().w_full().px(pt(EDGE)).pb(pt(8.0)).child(body).into_any_element()
+    // On a surface of its own, so it is never mistaken for a step's output nor lost between two.
+    div()
+        .w_full()
+        .px(pt(EDGE))
+        .pb(pt(8.0))
+        .child(
+            div()
+                .w_full()
+                .px(pt(12.0))
+                .py(pt(10.0))
+                .rounded(pt(10.0))
+                .bg(palette.surface.opacity(0.6))
+                .border_1()
+                .border_color(palette.border)
+                .child(body),
+        )
+        .into_any_element()
+}
+
+/// Under the last row of a block the agent is at work on.
+fn working_row(palette: &Palette, provider: Provider, words: String) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(pt(8.0))
+        .w_full()
+        .px(pt(EDGE))
+        .pt(pt(10.0))
+        .pb(pt(14.0))
+        .text_size(pt(12.5))
+        .text_color(palette.secondary())
+        .child(crate::workbench::sidebar::provider_mark(provider, 14.0))
+        .child(words)
+        .into_any_element()
 }
 
 fn aside(palette: &Palette, glyph: &'static str, title: &str, entry: &Entry, italic: bool) -> AnyElement {
@@ -1432,6 +1553,7 @@ pub fn page(shell: &Shell, id: &str, worktrees: &[Worktree], cx: &mut Context<Sh
         let (read, rows, palette, at) = (talk.read.clone(), talk.rows.clone(), palette.clone(), id.to_string());
         let (opened, closed, folded) = (Arc::new(talk.opened.clone()), Arc::new(talk.closed.clone()), Arc::new(talk.folded.clone()));
         let (selected, whole) = (talk.selected.clone(), Arc::new(talk.whole.clone()));
+        let (provider, session_state) = (session.provider, session.state);
         // A turn under way counts its seconds: one more look in a second, asked for once.
         if live && talk.read.turns.last().is_some_and(|turn| turn.open) && !shell.talk_ticking.replace(true) {
             cx.spawn(async move |this, cx| {
@@ -1451,30 +1573,47 @@ pub fn page(shell: &Shell, id: &str, worktrees: &[Worktree], cx: &mut Context<Sh
             .size_full()
             .justify_center()
             .child(
-                list(talk.list.clone(), move |index, _, _| match rows[index] {
-                    Row::Head(turn) => {
-                        let turn = &read.turns[turn];
-                        let all_open =
-                            turn.tally.steps > 0 && turn.steps().iter().all(|step| step_open(&opened, &closed, turn, step, live));
-                        let state =
-                            HeadState { live, folded: folded.contains(&turn.id), all_open, selected: selected.as_ref() == Some(&turn.id) };
-                        turn_head(&palette, &at, turn, state, run.clone())
-                    }
-                    Row::Steps(turn) => steps_row(&palette, &at, &read.turns[turn], run.clone()),
-                    Row::Item(turn, item) => {
-                        let turn = &read.turns[turn];
-                        match &turn.items[item] {
-                            Item::Step(step) => {
-                                let open = step_open(&opened, &closed, turn, step, live);
-                                step_row(&palette, &at, step, turn.open && live, open, whole.contains(&step.id), run.clone())
-                            }
-                            Item::Reply(entry) => {
-                                reply(&palette, &entry.id, read.replies.get(&entry.id).map(Vec::as_slice).unwrap_or(&[]), run.clone())
-                            }
-                            Item::Thinking(entry) => aside(&palette, "bubble", "Thinking", entry, true),
-                            Item::Note(entry) => aside(&palette, "warning", "Note", entry, false),
-                            Item::Queued(entry) => aside(&palette, "clock", "Queued — sent when the agent is free", entry, false),
+                list(talk.list.clone(), move |index, _, _| {
+                    let row = match rows[index] {
+                        Row::Head(turn) => {
+                            let turn = &read.turns[turn];
+                            let all_open =
+                                turn.tally.steps > 0 && turn.steps().iter().all(|step| step_open(&opened, &closed, turn, step, live));
+                            let state = HeadState {
+                                provider,
+                                state: session_state,
+                                live,
+                                folded: folded.contains(&turn.id),
+                                all_open,
+                                selected: selected.as_ref() == Some(&turn.id),
+                            };
+                            turn_head(&palette, &at, turn, state, run.clone())
                         }
+                        Row::Steps(turn) => steps_row(&palette, &at, &read.turns[turn], run.clone()),
+                        Row::Item(turn, item) => {
+                            let turn = &read.turns[turn];
+                            match &turn.items[item] {
+                                Item::Step(step) => {
+                                    let open = step_open(&opened, &closed, turn, step, live);
+                                    step_row(&palette, &at, step, turn.open && live, open, whole.contains(&step.id), run.clone())
+                                }
+                                Item::Reply(entry) => {
+                                    reply(&palette, &entry.id, read.replies.get(&entry.id).map(Vec::as_slice).unwrap_or(&[]), run.clone())
+                                }
+                                Item::Thinking(entry) => aside(&palette, "bubble", "Thinking", entry, true),
+                                Item::Note(entry) => aside(&palette, "warning", "Note", entry, false),
+                                Item::Queued(entry) => aside(&palette, "clock", "Queued — sent when the agent is free", entry, false),
+                            }
+                        }
+                    };
+                    // The block under way ends in a line that says the agent is still at it.
+                    match read.turns.last() {
+                        Some(turn) if index + 1 == rows.len() && live && turn.open && !folded.contains(&turn.id) => div()
+                            .w_full()
+                            .child(row)
+                            .child(working_row(&palette, provider, working_line(turn, provider.title())))
+                            .into_any_element(),
+                        _ => row,
                     }
                 })
                 // A centred column, as wide as a conversation reads well.
@@ -1634,6 +1773,19 @@ mod tests {
         assert_eq!(lines_shown(340, 80, true), (340, Some("Show fewer lines".into())));
         assert_eq!(lines_shown(9_000, 80, true).0, WHOLE_LINES);
         assert_eq!(lines_shown(3, 80, true), (3, None));
+    }
+
+    #[test]
+    fn a_block_says_how_it_stands_and_a_folded_one_how_it_ended() {
+        let closed = Turn { open: false, ..Turn::default() };
+        assert_eq!(standing(&closed, State::Working, "Codex"), None);
+        let open = Turn { open: true, ..Turn::default() };
+        assert_eq!(standing(&open, State::Working, "Codex"), Some(Standing::Working("Codex is working".into())));
+        assert_eq!(standing(&open, State::Waiting, "Codex"), Some(Standing::Left("left unfinished")));
+        assert_eq!(standing(&open, State::Ended, "Codex"), Some(Standing::Left("stopped")));
+        assert_eq!(working_line(&open, "Claude Code"), "Claude Code is thinking…");
+        assert_eq!(reply_line("Done.\n\n  Two files   changed.\n"), "Done. Two files changed.");
+        assert!(reply_line(&"word ".repeat(200)).chars().count() < 210);
     }
 
     #[test]
