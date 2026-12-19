@@ -74,6 +74,7 @@ pub fn page(shell: &Shell, target: &Target, window: &mut Window, cx: &mut Contex
             &worktrees,
             width.max(200.0),
             height.max(120.0),
+            window,
             cx,
         )))
         .text_size(pt(13.0))

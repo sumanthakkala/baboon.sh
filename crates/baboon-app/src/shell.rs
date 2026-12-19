@@ -161,6 +161,10 @@ pub struct Shell {
     pub unfolded: HashSet<Uuid>,
     /// What is folded or unfolded in the Workbench's sidebar, by a key per head.
     pub folds: HashSet<String>,
+    /// A screen per hosted terminal, kept while the terminal lives.
+    pub screens: std::collections::HashMap<String, gpui::Entity<crate::terminal::TerminalView>>,
+    /// The terminal whose page should take the keys at the next draw.
+    pub focus_terminal: Option<String>,
     pub menu: Option<Menu>,
     /// The filter's field in the top bar.
     pub filter: Entity<TextInput>,
@@ -205,6 +209,8 @@ impl Shell {
             store,
             unfolded: HashSet::new(),
             folds: HashSet::new(),
+            screens: Default::default(),
+            focus_terminal: None,
             menu: None,
             filter,
             theme_changed: false,
@@ -268,6 +274,9 @@ impl Shell {
             return;
         }
         for page in pages {
+            if let Page::Terminal { id } = &page {
+                self.focus_terminal = Some(id.to_string().to_uppercase());
+            }
             self.panes(|layout| layout.display(&page, false, false));
         }
         cx.notify();
@@ -526,6 +535,10 @@ impl Render for Shell {
         window.set_rem_size(px(16.0 * self.snapshot.zoom as f32));
         if std::mem::take(&mut self.theme_changed) {
             self.tint_fields(cx);
+        }
+        if let Some(view) = self.focus_terminal.take().and_then(|id| self.screens.get(&id).cloned()) {
+            let handle = view.read(cx).focus.clone();
+            window.focus(&handle, cx);
         }
         let palette = self.palette.clone();
         let content = match &self.selection.workbench {

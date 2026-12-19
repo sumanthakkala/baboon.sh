@@ -3,6 +3,7 @@
 //! window shows and hands it to the interface, which never waits on the engine and never reads
 //! it while drawing. The socket's server answers through the same `Api`, one request at a time.
 
+use baboon_core::hosted::Terminal;
 use baboon_core::live::LiveItem;
 use baboon_core::models::{Project, Worktree, WorktreeStatus};
 use baboon_core::panes::Page;
@@ -119,10 +120,12 @@ impl Snapshot {
 
 /// What the engine hands the window after a job: the picture, and the pages the job asked to
 /// have shown (a terminal it opened).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default)]
 pub struct Update {
     pub snapshot: Snapshot,
     pub show: Vec<Page>,
+    /// The terminals the app hosts now: the window keeps a screen for each.
+    pub terminals: Vec<Arc<Terminal>>,
 }
 
 type Job = Box<dyn FnOnce(&mut Api) -> Option<Page> + Send>;
@@ -138,8 +141,11 @@ impl Store {
         let (jobs, queue) = std::sync::mpsc::channel::<Job>();
         let (publish, updates): (UnboundedSender<Update>, _) = unbounded();
         let _ = std::thread::Builder::new().name("sh.baboon.app.engine".into()).spawn(move || {
-            let take = |api: &Mutex<Api>| Snapshot::of(&api.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
-            let _ = publish.unbounded_send(Update { snapshot: take(&api), show: Vec::new() });
+            let take = |api: &Mutex<Api>, show: Vec<Page>| {
+                let api = api.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                Update { snapshot: Snapshot::of(&api), show, terminals: api.hosting.store.terminals().to_vec() }
+            };
+            let _ = publish.unbounded_send(take(&api, Vec::new()));
             while let Ok(job) = queue.recv() {
                 // Several jobs queued behind one another publish once, after the last.
                 let mut waiting = vec![job];
@@ -158,7 +164,7 @@ impl Store {
                     arrived.append(&mut waiting);
                     waiting = arrived;
                 }
-                if publish.unbounded_send(Update { snapshot: take(&api), show }).is_err() {
+                if publish.unbounded_send(take(&api, show)).is_err() {
                     return;
                 }
             }

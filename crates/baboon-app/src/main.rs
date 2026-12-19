@@ -69,6 +69,7 @@ fn main() {
                 cx.spawn(async move |this, cx| {
                     while let Some(update) = updates.next().await {
                         let applied = this.update(cx, |shell, cx| {
+                            baboon_app::terminal::reconcile(&mut shell.screens, &update.terminals, cx);
                             shell.apply(update.snapshot, cx);
                             shell.show_pages(update.show, cx);
                         });

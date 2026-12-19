@@ -161,6 +161,13 @@ impl Driven {
         driven
     }
 
+    /// Changes the window's view with the app at hand, for what a test sets up after opening.
+    fn update<T>(&mut self, change: impl FnOnce(&mut Shell, &mut gpui::Context<Shell>) -> T) -> T {
+        let result = self.window.update(&mut self.cx, |shell, _, cx| change(shell, cx)).unwrap();
+        self.settle();
+        result
+    }
+
     /// Draws a frame, so that what was just changed is laid out and can be clicked.
     fn settle(&mut self) {
         self.cx.run_until_parked();
@@ -389,6 +396,113 @@ fn the_sidebar_opens_pages_and_the_strip_closes_and_splits_them() {
     window.picture("workbench-after-split");
     window.keys("cmd-shift-w");
     assert!(window.read(|shell| shell.selection.workbench.is_none()), "⌘⇧W closes the pod's tab");
+}
+
+/// What an agent's interface looks like in a terminal: colours, a box, a prompt.
+const AGENT_SCREEN: &str = concat!(
+    "\x1b[38;5;208m \u{273b} \x1b[1mWelcome back\x1b[0m\r\n\r\n",
+    "\x1b[2m  cwd: ~/code/api.worktrees/api.fix-login\x1b[0m\r\n\r\n",
+    "\x1b[1;34m\u{23fa}\x1b[0m I'll look at how the session is refreshed.\r\n\r\n",
+    "\x1b[32m\u{23fa}\x1b[0m \x1b[1mRead\x1b[0m(src/session/refresh.ts)\r\n",
+    "  \x1b[2m\u{23bf}  Read 212 lines\x1b[0m\r\n\r\n",
+    "\x1b[32m\u{23fa}\x1b[0m \x1b[1mUpdate\x1b[0m(src/session/refresh.ts)\r\n",
+    "  \x1b[2m\u{23bf}\x1b[0m  \x1b[41;97m - if (retries > 0) retry();          \x1b[0m\r\n",
+    "     \x1b[42;30m + if (retries < 3) retry();          \x1b[0m\r\n\r\n",
+    "\x1b[38;5;244m\u{256d}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{256e}\x1b[0m\r\n",
+    "\x1b[38;5;244m\u{2502}\x1b[0m > run the tests        \x1b[38;5;244m\u{2502}\x1b[0m\r\n",
+    "\x1b[38;5;244m\u{2570}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{256f}\x1b[0m\r\n",
+    "  \x1b[2m? for shortcuts\x1b[0m\x1b[2A\x1b[4G",
+);
+
+fn terminal_page() -> Page {
+    Page::Terminal { id: Uuid::parse_str(TERMINAL).unwrap() }
+}
+
+#[test]
+fn a_terminal_draws_what_the_program_printed_in_both_grounds() {
+    for (theme, name) in [("cursor-dark", "terminal-dark"), ("baboon-classic", "terminal-light")] {
+        let snapshot = busy(theme);
+        let target = pod_target(&snapshot);
+        let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| {
+            shell.selection.activate_workbench(&target);
+            shell.selection.change_layout(None, |layout| layout.display(&terminal_page(), false, false));
+        });
+        window.update(|shell, cx| {
+            let view = cx.new(|cx| baboon_app::terminal::TerminalView::detached(&TERMINAL.to_uppercase(), 80, 24, cx));
+            view.update(cx, |view, cx| view.feed(AGENT_SCREEN.as_bytes(), cx));
+            shell.screens.insert(TERMINAL.to_uppercase(), view);
+            cx.notify();
+        });
+        let (frame, size) = window.update(|shell, cx| {
+            let view = shell.screens[&TERMINAL.to_uppercase()].read(cx);
+            (view.frame(), view.size())
+        });
+        assert_eq!(frame.row_text(4), "\u{23fa} I'll look at how the session is refreshed.");
+        assert_eq!(frame.cursor.map(|cursor| (cursor.0, cursor.1)), Some((3, 14)), "the cursor sits in the prompt box");
+        // 1109 by 704 points of pane under the strip and the face bar, in 12.5-point Menlo, the padding off.
+        assert_eq!(size, (145, 41), "the screen is fitted to its pane");
+        window.picture(name);
+    }
+}
+
+#[test]
+fn a_real_shell_takes_the_keys_and_its_output_comes_back() {
+    let snapshot = busy("cursor-dark");
+    let target = pod_target(&snapshot);
+    let folder = std::env::temp_dir().join(format!("baboon-app-terminal-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    // A bare shell, never the user's own: no profile, a prompt known in advance.
+    let terminal = std::sync::Arc::new(baboon_core::hosted::Terminal::new(folder.to_str().unwrap(), None, "sh", None, None));
+    let env = [("PATH", "/usr/bin:/bin"), ("TERM", "xterm-256color"), ("PS1", "ready> "), ("HOME", folder.to_str().unwrap())];
+    terminal.start_with("/bin/sh", &[], env.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect()).unwrap();
+    let id = terminal.id.clone();
+    let page = Page::Terminal { id: Uuid::parse_str(&id).unwrap() };
+    let shown = page.clone();
+    let mut window = Driven::open(1100.0, 700.0, snapshot, move |shell| {
+        shell.selection.activate_workbench(&target);
+        shell.selection.change_layout(None, |layout| layout.display(&shown, false, false));
+    });
+    let hosted = vec![terminal.clone()];
+    window.update(|shell, cx| {
+        baboon_app::terminal::reconcile(&mut shell.screens, &hosted, cx);
+        shell.focus_terminal = Some(hosted[0].id.clone());
+        cx.notify();
+    });
+    let text = |window: &mut Driven| window.update(|shell, cx| shell.screens.values().next().unwrap().read(cx).frame().text());
+    let wait = |window: &mut Driven, wanted: &str| {
+        let started = std::time::Instant::now();
+        loop {
+            let now = text(window);
+            if now.contains(wanted) {
+                return now;
+            }
+            assert!(started.elapsed() < std::time::Duration::from_secs(10), "waited for {wanted:?}, the screen shows:\n{now}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    wait(&mut window, "ready>");
+    // The program was told the size its pane fits.
+    let size = window.update(|shell, cx| shell.screens.values().next().unwrap().read(cx).size());
+    assert_eq!((terminal.size().0 as usize, terminal.size().1 as usize), size);
+    assert!(size.0 > 80 && size.1 > 25, "fitted to the pane, not left at the default: {size:?}");
+    // Typed through the window's own key dispatch, as a user's keys arrive.
+    window.type_text("echo baboon-$((6*7))");
+    wait(&mut window, "ready> echo baboon-$((6*7))");
+    window.keys("enter");
+    // The answer, and the prompt back under it.
+    wait(&mut window, "\nbaboon-42\nready>");
+    // Control-C at a prompt gives a fresh one; a window shortcut still reaches the window.
+    window.type_text("sleep 30");
+    window.keys("enter");
+    window.keys("ctrl-c");
+    window.type_text("echo after-$((1+1))");
+    window.keys("enter");
+    wait(&mut window, "\nafter-2\nready>");
+    window.picture("terminal-real-shell");
+    window.keys("cmd-shift-w");
+    assert!(window.read(|shell| shell.selection.workbench.is_none()), "⌘⇧W still closes the pod's tab from inside a terminal");
+    terminal.terminate();
+    let _ = std::fs::remove_dir_all(&folder);
 }
 
 fn render(name: &str, width: f32, height: f32, snapshot: Snapshot, prepare: impl FnOnce(&mut Shell) + 'static) {

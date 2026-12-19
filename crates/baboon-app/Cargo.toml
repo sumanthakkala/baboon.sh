@@ -13,6 +13,7 @@ name = "baboon-app"
 path = "src/main.rs"
 
 [dependencies]
+alacritty_terminal = "0.26.0"
 baboon-core = { path = "../baboon-core" }
 baboon-ipc = { path = "../baboon-ipc" }
 baboon-server = { path = "../baboon-server" }

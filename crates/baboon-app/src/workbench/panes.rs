@@ -13,13 +13,15 @@ use baboon_core::live::Face;
 use baboon_core::models::Worktree;
 use baboon_core::panes::{Axis, Geometry, Layout, MenuLine, Page, Pane, Target};
 use baboon_core::windows::Rect;
-use gpui::{div, prelude::*, px, AnyElement, Context, Div, FontWeight, MouseButton, SharedString};
+use gpui::{div, prelude::*, px, AnyElement, Context, Div, FontWeight, MouseButton, SharedString, Window};
 use std::collections::HashMap;
 
 /// A pane's tab strip, in points.
 pub const STRIP_HEIGHT: f32 = 30.0;
 const MINIMUM_PANE: f64 = 180.0;
 const DIVIDER: f64 = 1.0;
+/// The bar of faces across a running thing's page.
+const FACE_BAR: f32 = 46.0;
 
 pub fn page_glyph(page: &Page) -> &'static str {
     match page {
@@ -33,7 +35,15 @@ pub fn page_glyph(page: &Page) -> &'static str {
     }
 }
 
-pub fn tree(shell: &Shell, target: &Target, worktrees: &[Worktree], width: f32, height: f32, cx: &mut Context<Shell>) -> Div {
+pub fn tree(
+    shell: &Shell,
+    target: &Target,
+    worktrees: &[Worktree],
+    width: f32,
+    height: f32,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) -> Div {
     let palette = &shell.palette;
     let layout = shell.selection.layout_for(Some(target));
     let geometry =
@@ -64,6 +74,8 @@ pub fn tree(shell: &Shell, target: &Target, worktrees: &[Worktree], width: f32, 
                     worktrees,
                     &placement.pane,
                     rect.width as f32,
+                    rect.height as f32 - STRIP_HEIGHT,
+                    window,
                     cx,
                 ))),
         );
@@ -232,7 +244,7 @@ fn face_bar(shell: &Shell, pane: &Pane, item: &baboon_core::live::LiveItem, cx: 
         .items_center()
         .gap(pt(6.0))
         .w_full()
-        .h(pt(46.0))
+        .h(pt(FACE_BAR))
         .px(pt(12.0))
         .bg(palette.surface.opacity(0.55))
         .border_b_1()
@@ -287,24 +299,37 @@ fn on_its_way(palette: &Palette, glyph: &'static str, title: &str, message: &str
     empty_state(palette, glyph, title, message, None).size_full().into_any_element()
 }
 
-fn content(shell: &Shell, target: &Target, worktrees: &[Worktree], pane: &Pane, width: f32, cx: &mut Context<Shell>) -> AnyElement {
+#[allow(clippy::too_many_arguments)]
+fn content(
+    shell: &Shell,
+    target: &Target,
+    worktrees: &[Worktree],
+    pane: &Pane,
+    width: f32,
+    height: f32,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
     let palette = &shell.palette;
     let page = &pane.page;
     if *page == Page::Overview {
         return super::overview::page(shell, target, worktrees, width, cx);
     }
     let title = page_title(&shell.snapshot, worktrees, page);
+    let live = live_item(&shell.snapshot, worktrees, page);
+    // A running thing's page wears the face bar; what is under it is that much shorter.
+    let height = if live.is_some() { height - FACE_BAR } else { height };
     let body = match page {
         Page::Overview => unreachable!("handled above"),
         Page::Agent { .. } => on_its_way(palette, "bubble", &title, "The conversation page is on its way in the Rust app."),
-        Page::Terminal { id } => crate::terminal::page(shell, &id.to_string(), cx),
+        Page::Terminal { id } => crate::terminal::page(shell, &id.to_string(), width, height, window, cx),
         Page::Output { .. } => on_its_way(palette, "terminal", &title, "What this process prints is on its way in the Rust app."),
         Page::Process { .. } => on_its_way(palette, "gear", &title, "The process page is on its way in the Rust app."),
         Page::Changes { .. } => on_its_way(palette, "brush", "Changes", "The changes view is on its way in the Rust app."),
         Page::File { .. } => on_its_way(palette, "file", &title, "The file viewer is on its way in the Rust app."),
         Page::Graph { .. } => on_its_way(palette, "graph", "Commit Graph", "The commit graph is on its way in the Rust app."),
     };
-    match live_item(&shell.snapshot, worktrees, page) {
+    match live {
         Some(item) => div()
             .flex()
             .flex_col()
