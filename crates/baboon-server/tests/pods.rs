@@ -988,6 +988,61 @@ fn a_new_repository_can_be_published_and_a_refusal_keeps_the_local_one() {
 }
 
 #[test]
+fn a_new_repository_is_an_operation_its_record_shows_as_it_goes_and_abort_stops() {
+    use baboon_core::operations::{Operations, Progress};
+    let args = |value: Value| value.as_object().cloned().unwrap();
+    let (mut f, _server, _remotes) = signed_in("repoop");
+    let operations = Operations::default();
+
+    // The record has the run's steps from the start and as they ended; the pod is on it to be
+    // opened, and Cursor — asked for, and not there under test — is a step that says why.
+    let log = operations.begin(Progress::titled("Creating repository", "Repository ready", "svc", &[]), true, false);
+    let id = log.id().unwrap();
+    let made = f.api.create_repo_logged(&args(json!({ "name": "svc", "open": true })), &log).unwrap();
+    log.finish();
+    let record = operations.get(id).unwrap();
+    let titles: Vec<&str> = record.steps.iter().map(|step| step.title.as_str()).collect();
+    let answered: Vec<&str> = made["steps"].as_array().unwrap().iter().map(|s| s["step"].as_str().unwrap()).collect();
+    assert_eq!(titles, answered);
+    assert_eq!(titles.last(), Some(&"Open the pod in Cursor"));
+    assert!(record.is_finished && operations.shown_id().is_none(), "listed under Activity; the sheet shows it in place");
+    assert_eq!(record.pod.as_ref().map(|pod| pod.1.as_str()), Some("first-steps"));
+    assert_eq!(made["pod"]["slug"], "first-steps");
+    let open = &made["steps"][titles.len() - 1];
+    assert_eq!(open["status"], "failed");
+    assert!(open["error"].as_str().unwrap().starts_with("not opened in Cursor"), "{open}");
+    assert_eq!(made["warnings"][0], open["error"]);
+    assert_eq!(made["failed"], false, "Cursor out of reach unmakes nothing");
+
+    // Published with no pod: the record offers the page on GitHub.
+    let published = operations.begin(Progress::titled("Creating repository", "Repository ready", "fresh", &[]), true, false);
+    let made = f.api.create_repo_logged(&args(json!({ "name": "fresh", "owner": "Someone", "no_pod": true })), &published).unwrap();
+    published.finish();
+    assert_eq!(made["failed"], false, "{made}");
+    let offer = operations.get(published.id().unwrap()).unwrap().finish_action.unwrap();
+    assert_eq!((offer.title.as_str(), offer.action.as_str()), ("Open on GitHub", "open:https://github.com/someone/fresh"));
+
+    // Aborted before it began: nothing is made and every step says so.
+    let aborted = operations.begin(Progress::titled("Creating repository", "Repository ready", "never", &[]), true, false);
+    operations.cancel(aborted.id().unwrap());
+    let made = f.api.create_repo_logged(&args(json!({ "name": "never" })), &aborted).unwrap();
+    aborted.finish();
+    assert_eq!((made["created"].as_bool(), made["failed"].as_bool()), (Some(false), Some(true)));
+    assert!(made["steps"].as_array().unwrap().iter().all(|step| step["error"] == "Aborted"), "{made}");
+    assert!(!f.path("never").exists());
+    let record = operations.get(aborted.id().unwrap()).unwrap();
+    assert!(record.cancel_requested && record.steps.iter().all(|step| step.is_failed()));
+
+    // A clone aborted before it began clones nothing.
+    let clone = operations.begin(Progress::titled("Cloning repository", "Repository cloned", "acme/lib", &[]), true, false);
+    operations.cancel(clone.id().unwrap());
+    let cloned = f.api.clone_repo_logged(&args(json!({ "repo": "acme/lib" })), &clone).unwrap();
+    clone.finish();
+    assert_eq!((cloned["created"].as_bool(), cloned["steps"][0]["error"].as_str()), (Some(false), Some("Aborted")));
+    assert!(!f.path("lib").exists());
+}
+
+#[test]
 fn publishing_needs_no_origin_a_commit_and_a_branch() {
     use baboon_core::engine::GitHubTarget;
     use baboon_core::github::CreatedRepository;

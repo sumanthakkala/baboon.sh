@@ -23,14 +23,18 @@ pub enum RepoAct {
     Explore,
     Cancel,
     Template(RepoTemplate),
-    /// Start a pod in the repository once it is there.
+    /// Start a pod in the repository once it is there, or not.
     Pod,
+    /// What happens once the repository is here.
+    Then(Then),
     /// Publish to GitHub as well.
     Publish,
     PickOwner,
     Owner(String),
     Private(bool),
     Create,
+    /// Stops the operation under way at its next step, the command it is running killed.
+    Abort,
     /// Clones "owner/name" into the project.
     Clone(String),
     /// Opens the sheet that publishes a repository with no remote.
@@ -70,11 +74,53 @@ pub struct Step {
     pub error: Option<String>,
 }
 
+/// Where to pick up once the repository is here: a pod on a branch of its own opened in
+/// Cursor, the main checkout opened, or nothing more. A repository made for the New Pod sheet
+/// asks none of this: it goes back to that sheet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Then {
+    Pod,
+    Checkout,
+    Nothing,
+}
+
+impl Then {
+    pub fn pod(self) -> bool {
+        self == Then::Pod
+    }
+
+    pub fn opens(self) -> bool {
+        self != Then::Nothing
+    }
+}
+
+/// The first pod's name and branch, the branch following the name (as a slug) until it is
+/// typed in itself.
+#[derive(Clone)]
+pub struct FirstPod {
+    pub name: Entity<TextInput>,
+    pub branch: Entity<TextInput>,
+    pub branch_edited: bool,
+}
+
+impl FirstPod {
+    /// What `pod_plan` takes: the name, "First steps" when none is typed, and the branch, the
+    /// name's slug when none is typed.
+    pub fn plan(&self, cx: &gpui::App) -> Value {
+        let name = self.name.read(cx).text().trim();
+        let name = if name.is_empty() { "First steps" } else { name };
+        let branch = self.branch.read(cx).text().trim();
+        let branch = if branch.is_empty() { baboon_core::naming::slug(name) } else { branch.to_string() };
+        json!({ "name": name, "branch": branch })
+    }
+}
+
 pub struct NewRepo {
     pub name: Entity<TextInput>,
     pub description: Entity<TextInput>,
     pub template: RepoTemplate,
-    pub pod: bool,
+    pub then: Then,
+    pub first_pod: FirstPod,
     pub publish: bool,
     /// Who the signed-in account can create under; `None` until GitHub has answered.
     pub owners: Option<Result<Vec<Owner>, String>>,
@@ -125,7 +171,8 @@ pub struct Explore {
     pub filter: String,
     /// The account's repositories, as `list_github_repos` answers them.
     pub repos: Option<Result<Vec<Value>, String>>,
-    pub pod: bool,
+    pub then: Then,
+    pub first_pod: FirstPod,
     pub cloning: Option<String>,
 }
 
@@ -155,6 +202,9 @@ pub struct RepoSheet {
     pub working: bool,
     pub problem: Option<String>,
     pub steps: Vec<Step>,
+    /// The operation under way, listed under Activity: its record is what the steps show
+    /// while it runs, and what Abort stops.
+    pub operation: Option<uuid::Uuid>,
     /// Kept so the fields go on reporting what is typed.
     _subscriptions: Vec<Subscription>,
 }
@@ -181,6 +231,58 @@ fn args(value: Value) -> serde_json::Map<String, Value> {
 }
 
 impl Shell {
+    /// The first pod's two fields and what keeps the branch following the name.
+    fn first_pod_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) -> (FirstPod, [Subscription; 2]) {
+        let (name, _) = self.repo_field("First steps", window, cx);
+        let (branch, _) = self.repo_field("first-steps", window, cx);
+        fn first_pod(shell: &mut Shell) -> Option<&mut FirstPod> {
+            match shell.repo_sheet.as_mut().map(|sheet| &mut sheet.kind) {
+                Some(Kind::New(new)) => Some(&mut new.first_pod),
+                Some(Kind::Explore(explore)) => Some(&mut explore.first_pod),
+                _ => None,
+            }
+        }
+        let on_name = cx.subscribe_in(&name, window, move |this: &mut Shell, _, event: &InputEvent, window, cx| match event {
+            InputEvent::Changed(text) => {
+                if let Some(pod) = first_pod(this) {
+                    if !pod.branch_edited {
+                        let slug = baboon_core::naming::slug(text);
+                        pod.branch.clone().update(cx, |input, cx| input.set_text(&slug, cx));
+                    }
+                }
+                cx.notify();
+            }
+            InputEvent::Submitted(_) => this.submit_repo_sheet(window, cx),
+            InputEvent::Cancelled => this.run(Act::Repo(RepoAct::Cancel), window, cx),
+        });
+        let on_branch = cx.subscribe_in(&branch, window, move |this: &mut Shell, _, event: &InputEvent, window, cx| match event {
+            InputEvent::Changed(text) => {
+                if let Some(pod) = first_pod(this) {
+                    let name = pod.name.read(cx).text().to_string();
+                    pod.branch_edited = !text.is_empty() && *text != baboon_core::naming::slug(&name);
+                }
+                cx.notify();
+            }
+            InputEvent::Submitted(_) => this.submit_repo_sheet(window, cx),
+            InputEvent::Cancelled => this.run(Act::Repo(RepoAct::Cancel), window, cx),
+        });
+        (FirstPod { name, branch, branch_edited: false }, [on_name, on_branch])
+    }
+
+    /// Return in a field: Create in New Repository and Publish, Clone in a clone's set-up.
+    fn submit_repo_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.repo_sheet.as_ref().map(|sheet| &sheet.kind), Some(Kind::New(_) | Kind::Publish(_))) {
+            self.run(Act::Repo(RepoAct::Create), window, cx);
+        }
+        let chosen = match self.repo_sheet.as_ref().map(|sheet| &sheet.kind) {
+            Some(Kind::Explore(explore)) => explore.chosen.clone(),
+            _ => None,
+        };
+        if let Some(chosen) = chosen {
+            self.run(Act::Repo(RepoAct::Clone(chosen)), window, cx);
+        }
+    }
+
     fn repo_field(&mut self, placeholder: &str, window: &mut Window, cx: &mut Context<Self>) -> (Entity<TextInput>, Subscription) {
         let (hint, caret, selection) = (self.palette.tertiary(), self.palette.accent, self.palette.accent.opacity(0.3));
         let placeholder = placeholder.to_string();
@@ -205,19 +307,7 @@ impl Shell {
                 }
                 cx.notify();
             }
-            InputEvent::Submitted(_) => {
-                if matches!(this.repo_sheet.as_ref().map(|sheet| &sheet.kind), Some(Kind::New(_) | Kind::Publish(_))) {
-                    this.run(Act::Repo(RepoAct::Create), window, cx);
-                }
-                // Return in the clone's set-up clones.
-                let chosen = match this.repo_sheet.as_ref().map(|sheet| &sheet.kind) {
-                    Some(Kind::Explore(explore)) => explore.chosen.clone(),
-                    _ => None,
-                };
-                if let Some(chosen) = chosen {
-                    this.run(Act::Repo(RepoAct::Clone(chosen)), window, cx);
-                }
-            }
+            InputEvent::Submitted(_) => this.submit_repo_sheet(window, cx),
             InputEvent::Cancelled => this.run(Act::Repo(RepoAct::Cancel), window, cx),
         });
         (input, subscription)
@@ -232,13 +322,15 @@ impl Shell {
                 let (name, on_name) = self.repo_field("repository-name", window, cx);
                 let (description, on_description) = self.repo_field("What it is for (optional)", window, cx);
                 let (branch, on_branch) = self.repo_field("main", window, cx);
+                let (first_pod, [on_pod_name, on_pod_branch]) = self.first_pod_fields(window, cx);
                 window.focus(&gpui::Focusable::focus_handle(name.read(cx), cx), cx);
                 self.repo_sheet = Some(RepoSheet {
                     kind: Kind::New(NewRepo {
                         name,
                         description,
                         template: RepoTemplate::Readme,
-                        pod: true,
+                        then: Then::Pod,
+                        first_pod: first_pod.clone(),
                         publish: false,
                         owners: None,
                         owner: None,
@@ -254,7 +346,8 @@ impl Shell {
                     working: false,
                     problem: None,
                     steps: Vec::new(),
-                    _subscriptions: vec![on_name, on_description, on_branch],
+                    operation: None,
+                    _subscriptions: vec![on_name, on_description, on_branch, on_pod_name, on_pod_branch],
                 });
             }
             RepoAct::Explore => {
@@ -263,6 +356,7 @@ impl Shell {
                 }
                 let (query, on_query) = self.repo_field("Search, or owner/name or a GitHub URL for any repository", window, cx);
                 let (folder, on_folder) = self.repo_field("the repository's name", window, cx);
+                let (first_pod, [on_pod_name, on_pod_branch]) = self.first_pod_fields(window, cx);
                 window.focus(&gpui::Focusable::focus_handle(query.read(cx), cx), cx);
                 self.repo_sheet = Some(RepoSheet {
                     kind: Kind::Explore(Explore {
@@ -276,14 +370,16 @@ impl Shell {
                         by_default: false,
                         filter: String::new(),
                         repos: None,
-                        pod: true,
+                        then: Then::Pod,
+                        first_pod: first_pod.clone(),
                         cloning: None,
                     }),
                     for_pod: false,
                     working: false,
                     problem: None,
                     steps: Vec::new(),
-                    _subscriptions: vec![on_query, on_folder],
+                    operation: None,
+                    _subscriptions: vec![on_query, on_folder, on_pod_name, on_pod_branch],
                 });
                 self.list_github(cx);
             }
@@ -329,8 +425,8 @@ impl Shell {
                 if let Some(sheet) = &mut self.repo_sheet {
                     sheet.for_pod = true;
                     match &mut sheet.kind {
-                        Kind::New(new) => new.pod = false,
-                        Kind::Explore(explore) => explore.pod = false,
+                        Kind::New(new) => new.then = Then::Nothing,
+                        Kind::Explore(explore) => explore.then = Then::Nothing,
                         Kind::Publish(_) => {}
                     }
                     return;
@@ -357,6 +453,7 @@ impl Shell {
                     working: false,
                     problem: None,
                     steps: Vec::new(),
+                    operation: None,
                     _subscriptions: vec![on_description],
                 });
                 // Who it can be made under is asked at once: there is nothing else to choose first.
@@ -384,6 +481,11 @@ impl Shell {
             RepoAct::Cancel => {
                 if !self.repo_sheet.as_ref().is_some_and(|sheet| sheet.working) {
                     self.repo_sheet = None;
+                }
+            }
+            RepoAct::Abort => {
+                if let Some(id) = self.repo_sheet.as_ref().filter(|sheet| sheet.working).and_then(|sheet| sheet.operation) {
+                    self.operations.cancel(id);
                 }
             }
             RepoAct::PickOwner => {
@@ -416,8 +518,10 @@ impl Shell {
                 let mut ask_owners = false;
                 match (&mut sheet.kind, change) {
                     (Kind::New(new), RepoAct::Template(template)) => new.template = template,
-                    (Kind::New(new), RepoAct::Pod) => new.pod = !new.pod,
-                    (Kind::Explore(explore), RepoAct::Pod) => explore.pod = !explore.pod,
+                    (Kind::New(new), RepoAct::Pod) => new.then = if new.then.pod() { Then::Nothing } else { Then::Pod },
+                    (Kind::Explore(explore), RepoAct::Pod) => explore.then = if explore.then.pod() { Then::Nothing } else { Then::Pod },
+                    (Kind::New(new), RepoAct::Then(then)) => new.then = then,
+                    (Kind::Explore(explore), RepoAct::Then(then)) => explore.then = then,
                     (Kind::Explore(explore), RepoAct::ExploreOwner(owner)) => explore.owner = owner,
                     (Kind::Explore(explore), RepoAct::Forks) => explore.forks = !explore.forks,
                     (Kind::Explore(explore), RepoAct::Archived) => explore.archived = !explore.archived,
@@ -523,10 +627,12 @@ impl Shell {
             return;
         }
         let mut asked = json!({
-            "name": name,
+            "name": name.clone(),
             "description": new.description.read(cx).text().trim(),
             "template": match new.template { RepoTemplate::Readme => "readme", RepoTemplate::AgentReady => "agent-ready", RepoTemplate::Empty => "empty" },
-            "no_pod": !new.pod,
+            "no_pod": !new.then.pod(),
+            "pod": new.first_pod.plan(cx),
+            "open": !sheet.for_pod && new.then.opens(),
             "include_by_default": new.by_default,
             "adopt_existing_files": new.adopt && new.folder_has_files,
         });
@@ -544,15 +650,45 @@ impl Shell {
             asked["visibility"] = json!(if new.private { "private" } else { "public" });
             asked["ssh"] = json!(new.ssh);
         }
-        sheet.working = true;
-        sheet.problem = None;
-        sheet.steps.clear();
-        cx.notify();
+        let log = self.begin_repo_operation("Creating repository", "Repository ready", &name);
         self.ask_then(
             cx,
-            move |api| api.call_tool("create_repo", &args(asked)),
+            move |api| {
+                let answer = api.create_repo_logged(&args(asked), &log);
+                log.finish();
+                answer
+            },
             move |shell, answer, cx| shell.repo_finished(answer, Some(project), cx),
         );
+        self.watch_operations(cx);
+        cx.notify();
+    }
+
+    /// The sheet's operation, listed under Activity and shown in place: the window's own
+    /// operation sheet stays down while this one is up.
+    fn begin_repo_operation(&mut self, title: &str, done: &str, subject: &str) -> baboon_core::operations::Log {
+        let log = self.operations.begin(baboon_core::operations::Progress::titled(title, done, subject, &[]), true, false);
+        if let Some(sheet) = &mut self.repo_sheet {
+            sheet.working = true;
+            sheet.problem = None;
+            sheet.steps.clear();
+            sheet.operation = log.id();
+        }
+        log
+    }
+
+    /// The steps of the sheet's operation as its record has them now.
+    pub fn sync_repo_steps(&mut self) {
+        let Some(sheet) = &mut self.repo_sheet else { return };
+        let Some(record) = sheet.operation.filter(|_| sheet.working).and_then(|id| self.operations.get(id)) else { return };
+        sheet.steps = record
+            .steps
+            .iter()
+            .map(|step| {
+                let (status, error) = step.status.words();
+                Step { title: step.title.clone(), status: status.to_string(), error: (!error.is_empty()).then(|| error.to_string()) }
+            })
+            .collect();
     }
 
     /// Publishes the repository the sheet is about. Its steps stay on the sheet either way:
@@ -570,13 +706,16 @@ impl Shell {
         };
         let (project, name, private) = (publish.project, publish.name.clone(), publish.private);
         let description = publish.description.read(cx).text().trim().to_string();
-        sheet.working = true;
-        sheet.problem = None;
-        sheet.steps.clear();
+        let log = self.begin_repo_operation("Publishing to GitHub", "Published", &name);
+        self.watch_operations(cx);
         cx.notify();
         self.ask_then(
             cx,
-            move |api| api.publish_repository(project, &name, &owner, private, &description),
+            move |api| {
+                let answer = api.publish_repository_logged(project, &name, &owner, private, &description, &log);
+                log.finish();
+                answer
+            },
             |shell, answer, cx| {
                 let Some(sheet) = &mut shell.repo_sheet else { return };
                 sheet.working = false;
@@ -619,21 +758,31 @@ impl Shell {
         if sheet.working {
             return;
         }
-        sheet.working = true;
-        sheet.problem = None;
-        sheet.steps.clear();
         explore.cloning = Some(repo.clone());
-        let mut asked = json!({ "repo": repo, "no_pod": !explore.pod, "ssh": explore.ssh, "include_by_default": explore.by_default });
+        let mut asked = json!({
+            "repo": repo,
+            "no_pod": !explore.then.pod(),
+            "pod": explore.first_pod.plan(cx),
+            "open": !sheet.for_pod && explore.then.opens(),
+            "ssh": explore.ssh,
+            "include_by_default": explore.by_default,
+        });
         let folder = explore.folder.read(cx).text().trim().to_string();
         if !folder.is_empty() {
             asked["folder"] = json!(folder);
         }
-        cx.notify();
+        let log = self.begin_repo_operation("Cloning repository", "Repository cloned", &repo);
         self.ask_then(
             cx,
-            move |api| api.call_tool("clone_repo", &args(asked)),
+            move |api| {
+                let answer = api.clone_repo_logged(&args(asked), &log);
+                log.finish();
+                answer
+            },
             move |shell, answer, cx| shell.repo_finished(answer, Some(project), cx),
         );
+        self.watch_operations(cx);
+        cx.notify();
     }
 }
 
@@ -645,6 +794,93 @@ fn act(cx: &mut Context<Shell>, act: RepoAct) -> Clicked {
     Box::new(cx.listener(move |this: &mut Shell, _: &gpui::ClickEvent, window, cx| this.run(Act::Repo(act.clone()), window, cx)))
 }
 
+/// The Then section: one of three, the whole row choosing it.
+fn then_choice(palette: &Palette, id: &str, then: Then, first_pod: &FirstPod, cx: &mut Context<Shell>) -> Div {
+    let mut option = |which: Then, key: &str, title: &str, detail: &str| {
+        let on = then == which;
+        div()
+            .id(SharedString::from(format!("{id}-then-{key}")))
+            .flex()
+            .items_start()
+            .gap(pt(9.0))
+            .w_full()
+            .cursor_pointer()
+            .child(
+                div().pt(pt(2.0)).child(
+                    div()
+                        .size(pt(14.0))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .border_1()
+                        .border_color(if on { palette.accent } else { palette.primary(0.3) })
+                        .when(on, |this| this.bg(palette.accent).child(div().size(pt(5.0)).rounded_full().bg(palette.on_accent()))),
+                ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(pt(2.0))
+                    .child(div().text_size(pt(13.0)).font_weight(FontWeight::MEDIUM).child(title.to_string()))
+                    .when(!detail.is_empty(), |this| {
+                        this.child(div().text_size(pt(11.5)).text_color(palette.secondary()).child(detail.to_string()))
+                    }),
+            )
+            .on_click(act(cx, RepoAct::Then(which)))
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(pt(7.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(pt(2.0))
+                .child(label(palette, "Then"))
+                .child(div().text_size(pt(11.5)).text_color(palette.secondary()).child("Where to pick up once the repository is here.")),
+        )
+        .child(option(Then::Pod, "pod", "Start working: a pod, opened in Cursor", "A first pod on its own branch and worktree."))
+        .when(then == Then::Pod, |this| {
+            let field = |title: &str, input: &Entity<TextInput>| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(pt(10.0))
+                    .child(
+                        div().w(pt(52.0)).flex().justify_end().text_size(pt(12.0)).text_color(palette.secondary()).child(title.to_string()),
+                    )
+                    .child(div().flex_1().min_w_0().child(boxed(palette, input)))
+            };
+            this.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(pt(6.0))
+                    .pl(pt(23.0))
+                    .child(field("Pod", &first_pod.name))
+                    .child(field("Branch", &first_pod.branch)),
+            )
+        })
+        .child(option(Then::Checkout, "checkout", "Open the main checkout in Cursor", ""))
+        .child(option(Then::Nothing, "nothing", "Nothing more", ""))
+}
+
+/// Cancel before the operation, Abort during it (what was done is kept), Close after it.
+fn cancel_or_abort(palette: &Palette, sheet: &RepoSheet, cx: &mut Context<Shell>) -> gpui::Stateful<Div> {
+    if sheet.working {
+        return pill_button(palette, "repo-abort", None, "Abort", false)
+            .tip(palette, "Stops at the next step; what was done is kept")
+            .on_click(act(cx, RepoAct::Abort));
+    }
+    pill_button(palette, "repo-cancel", None, if sheet.steps.is_empty() { "Cancel" } else { "Close" }, false)
+        .on_click(act(cx, RepoAct::Cancel))
+}
+
 fn steps(palette: &Palette, sheet: &RepoSheet) -> Option<Div> {
     if sheet.steps.is_empty() && sheet.problem.is_none() {
         return None;
@@ -654,6 +890,7 @@ fn steps(palette: &Palette, sheet: &RepoSheet) -> Option<Div> {
         let (glyph, tint) = match step.status.as_str() {
             "done" => ("check", palette.green()),
             "failed" => ("x", palette.red()),
+            "running" => ("circle", palette.accent),
             _ => ("circle", palette.tertiary()),
         };
         list = list.child(
@@ -736,19 +973,7 @@ fn new_repo(shell: &Shell, sheet: &RepoSheet, new: &NewRepo, cx: &mut Context<Sh
             )
             .on_click(act(cx, RepoAct::ByDefault)),
         )
-        .when(!sheet.for_pod, |this| {
-            this.child(
-                choice(
-                    palette,
-                    "repo-pod",
-                    new.pod,
-                    true,
-                    "Start a pod in it",
-                    "A first pod, “First steps”, on its own branch and worktree, opened when the repository is ready.",
-                )
-                .on_click(act(cx, RepoAct::Pod)),
-            )
-        })
+        .when(!sheet.for_pod, |this| this.child(then_choice(palette, "repo", new.then, &new.first_pod, cx)))
         .child(
             choice(
                 palette,
@@ -822,17 +1047,23 @@ fn new_repo(shell: &Shell, sheet: &RepoSheet, new: &NewRepo, cx: &mut Context<Sh
         )
         .child(div().id("new-repo-scroll").flex_1().min_h_0().overflow_y_scroll().child(body))
         .child(
-            foot(palette)
-                .child(div().flex_1())
-                .child(
-                    pill_button(palette, "repo-cancel", None, if sheet.steps.is_empty() { "Cancel" } else { "Close" }, false)
-                        .on_click(act(cx, RepoAct::Cancel)),
+            foot(palette).child(div().flex_1()).child(cancel_or_abort(palette, sheet, cx)).child(
+                pill_button(
+                    palette,
+                    "repo-create",
+                    None,
+                    if sheet.working {
+                        "Creating…"
+                    } else if sheet.for_pod || !new.then.pod() {
+                        "Create Repository"
+                    } else {
+                        "Create and Start"
+                    },
+                    true,
                 )
-                .child(
-                    pill_button(palette, "repo-create", None, if sheet.working { "Creating…" } else { "Create" }, true)
-                        .when(sheet.working, |this| this.opacity(0.5))
-                        .when(!sheet.working, |this| this.on_click(act(cx, RepoAct::Create))),
-                ),
+                .when(sheet.working, |this| this.opacity(0.5))
+                .when(!sheet.working, |this| this.on_click(act(cx, RepoAct::Create))),
+            ),
         )
         .into_any_element()
 }
@@ -933,11 +1164,7 @@ fn publish(shell: &Shell, sheet: &RepoSheet, publish: &PublishRepo, cx: &mut Con
                     .child(pill_button(palette, "publish-done", None, "Done", true).on_click(act(cx, RepoAct::Cancel)))
                 })
                 .when(!done, |this| {
-                    this.child(
-                        pill_button(palette, "repo-cancel", None, if sheet.steps.is_empty() { "Cancel" } else { "Close" }, false)
-                            .on_click(act(cx, RepoAct::Cancel)),
-                    )
-                    .child(
+                    this.child(cancel_or_abort(palette, sheet, cx)).child(
                         pill_button(palette, "publish-go", None, if sheet.working { "Publishing…" } else { "Publish" }, true)
                             .when(!ready, |this| this.opacity(0.5))
                             .when(ready, |this| this.on_click(act(cx, RepoAct::Create))),
@@ -1207,15 +1434,12 @@ fn clone_options(shell: &Shell, sheet: &RepoSheet, explore: &Explore, chosen: &s
             .on_click(act(cx, RepoAct::ByDefault)),
         );
     if !sheet.for_pod {
-        body = body.child(
-            choice(palette, "explore-pod", explore.pod, true, "Start a pod in it", "“First steps”, opened when the clone is ready.")
-                .on_click(act(cx, RepoAct::Pod)),
-        );
+        body = body.child(then_choice(palette, "explore", explore.then, &explore.first_pod, cx));
     }
     body = body.children(steps(palette, sheet));
     let title = if sheet.working {
         "Cloning…"
-    } else if explore.pod && !sheet.for_pod {
+    } else if explore.then.pod() && !sheet.for_pod {
         "Clone and Start"
     } else {
         "Clone"
@@ -1241,7 +1465,7 @@ fn clone_options(shell: &Shell, sheet: &RepoSheet, explore: &Explore, chosen: &s
                         .when(!sheet.working, |this| this.on_click(act(cx, RepoAct::Back))),
                 )
                 .child(div().flex_1())
-                .child(pill_button(palette, "explore-close", None, "Cancel", false).on_click(act(cx, RepoAct::Cancel)))
+                .child(cancel_or_abort(palette, sheet, cx))
                 .child(
                     pill_button(palette, "clone-go", Some("arrow-down"), title, true)
                         .when(sheet.working, |this| this.opacity(0.5))

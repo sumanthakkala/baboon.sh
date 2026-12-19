@@ -774,7 +774,7 @@ impl Shell {
         }
     }
 
-    pub(crate) fn ask(&self, job: impl FnOnce(&mut baboon_server::api::Api) + Send + 'static) {
+    pub fn ask(&self, job: impl FnOnce(&mut baboon_server::api::Api) + Send + 'static) {
         if let Some(store) = &self.store {
             store.perform(job);
         }

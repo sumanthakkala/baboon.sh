@@ -3,10 +3,11 @@
 //! The tool list is `tools.json`: one definition for the socket, the command line and MCP.
 
 use baboon_core::ax::Ax;
-use baboon_core::engine::{CloneRequest, GitHubTarget, PodRequest, RepoRequest, RepoResult, RepoTemplate, Step};
+use baboon_core::engine::{CloneRequest, GitHubTarget, PodRequest, RepoRequest, RepoResult, RepoTemplate, Step, StepStatus};
 use baboon_core::github::{self, GitHub, GitHubError, Owner, RemoteRepository};
 use baboon_core::locks::LockState;
 use baboon_core::models::{upper_uuid, IssueRef, Pod, Project, RepoConfig};
+use baboon_core::operations::Log as OperationLog;
 use baboon_core::panes::{Page, Target};
 use baboon_core::process::Provider;
 use baboon_core::secrets::{self, MemorySecrets, Secrets};
@@ -520,6 +521,12 @@ impl Api {
     }
 
     fn clone_repo(&mut self, args: &Args) -> Result<Value, String> {
+        self.clone_repo_logged(args, &OperationLog::silent())
+    }
+
+    /// `clone_repo` as the window's operation: its steps in `log`'s record as they go, Abort
+    /// killing the clone under way. The caller finishes the log.
+    pub fn clone_repo_logged(&mut self, args: &Args, log: &OperationLog) -> Result<Value, String> {
         self.engine.select_project_if_needed(text(args, "project"))?;
         let project = self.engine.selected_project().cloned().ok_or("no project configured in Baboon.sh")?;
         let full_name = text(args, "repo").and_then(github::full_name_from_input).ok_or("repo must be owner/name or a GitHub URL")?;
@@ -534,23 +541,68 @@ impl Api {
             use_ssh: flag(args, "ssh", false),
             include_by_default: flag(args, "include_by_default", false),
             pod: Self::pod_plan(args)?,
+            open: flag(args, "open", false),
         };
-        let result = self.engine.clone_repo(project.id, &request);
+        let mut result = self.engine.clone_repo_logged(project.id, &request, log);
+        let warnings: Vec<String> = self.finish_repo(&mut result, project.id, request.pod.is_some(), log).into_iter().collect();
         let mut answer = self.repo_answer(&result, &folder);
-        if flag(args, "open", false) && result.created {
-            let folders = if result.worktrees.is_empty() { vec![result.path.clone()] } else { result.worktrees.clone() };
-            if let Some(warning) = self.open_when_asked(&folders) {
-                answer["warnings"] = json!([warning]);
-            }
+        if !warnings.is_empty() {
+            answer["warnings"] = json!(warnings);
         }
         Ok(answer)
+    }
+
+    /// What every repository operation does once the engine is through: the step that opens
+    /// Cursor (the engine has none), the pod for the record to offer, and the page on GitHub
+    /// offered when there is no pod. A Cursor that could not be reached is answered as a
+    /// warning too.
+    fn finish_repo(&mut self, result: &mut RepoResult, project: Uuid, wanted_pod: bool, log: &OperationLog) -> Option<String> {
+        if let Some(slug) = &result.pod_slug {
+            log.set_pod(project, slug);
+        } else if let Some(url) = &result.html_url {
+            log.offer(baboon_core::operations::FinishAction {
+                title: "Open on GitHub".into(),
+                help: "The repository's page on GitHub".into(),
+                action: format!("open:{url}"),
+            });
+        }
+        let index = result.open_step?;
+        let set = |result: &mut RepoResult, status: StepStatus| {
+            result.steps[index].status = status.clone();
+            log.step(index, status);
+        };
+        if result.steps[index].status != StepStatus::Pending {
+            return None;
+        }
+        if log.is_cancelled() {
+            set(result, StepStatus::Failed("Aborted".into()));
+            return None;
+        }
+        if !result.created || (wanted_pod && result.pod_slug.is_none()) {
+            set(result, StepStatus::Failed(if result.created { "Not opened: there is no pod." } else { "Not reached." }.into()));
+            return None;
+        }
+        set(result, StepStatus::Running);
+        let folders = if result.worktrees.is_empty() { vec![result.path.clone()] } else { result.worktrees.clone() };
+        match self.open_when_asked(&folders) {
+            Some(warning) => {
+                set(result, StepStatus::Failed(warning.clone()));
+                Some(warning)
+            }
+            None => {
+                set(result, StepStatus::Done);
+                None
+            }
+        }
     }
 
     /// What `create_repo` and `clone_repo` answer: the steps as they went, and the pod.
     fn repo_answer(&self, result: &RepoResult, repo: &str) -> Value {
         let mut answer = json!({
             "repo": repo, "path": result.path, "created": result.created,
-            "failed": result.steps.iter().any(Step::is_failed),
+            // Cursor out of reach is said on its step and as a warning; the repository and
+            // its pod are no less made for it.
+            "failed": result.steps.iter().enumerate().any(|(i, step)| step.is_failed() && Some(i) != result.open_step),
             "github_url": result.html_url,
             "steps": result.steps.iter().map(|s| {
                 let (status, error) = s.status.words();
@@ -2052,6 +2104,11 @@ impl Api {
     }
 
     fn create_repo(&mut self, args: &Args) -> Result<Value, String> {
+        self.create_repo_logged(args, &OperationLog::silent())
+    }
+
+    /// `create_repo` as the window's operation, as `clone_repo_logged` is.
+    pub fn create_repo_logged(&mut self, args: &Args, log: &OperationLog) -> Result<Value, String> {
         self.engine.select_project_if_needed(text(args, "project"))?;
         let project = self.engine.selected_project().cloned().ok_or("no project configured in Baboon.sh")?;
         let raw = text(args, "name").unwrap_or("");
@@ -2090,22 +2147,25 @@ impl Api {
             adopt_existing_files: adopt,
             pod: Self::pod_plan(args)?,
             github: target,
+            open: flag(args, "open", false),
         };
         // The token is settled before the work starts; the engine is only handed the call.
         let client = if request.github.is_some() { Some(self.github()?) } else { None };
-        let result = self.engine.create_repo_with(project.id, &request, &|name, owner, description, is_private| match &client {
-            Some(client) => client.create_repository(name, owner, description, is_private).map_err(|e| e.message),
-            None => Err("GitHub is not reachable from here.".into()),
-        });
-        let mut answer = self.repo_answer(&result, &name);
+        let mut result = self.engine.create_repo_logged(
+            project.id,
+            &request,
+            &|name, owner, description, is_private| match &client {
+                Some(client) => client.create_repository(name, owner, description, is_private).map_err(|e| e.message),
+                None => Err("GitHub is not reachable from here.".into()),
+            },
+            log,
+        );
         let mut warnings: Vec<String> = Vec::new();
         if name != raw {
             warnings.push(format!("the name was sanitized to {name}"));
         }
-        if flag(args, "open", false) && result.created {
-            let folders = if result.worktrees.is_empty() { vec![result.path.clone()] } else { result.worktrees.clone() };
-            warnings.extend(self.open_when_asked(&folders));
-        }
+        warnings.extend(self.finish_repo(&mut result, project.id, request.pod.is_some(), log));
+        let mut answer = self.repo_answer(&result, &name);
         if !warnings.is_empty() {
             answer["warnings"] = json!(warnings);
         }
@@ -2123,6 +2183,19 @@ impl Api {
         private: bool,
         description: &str,
     ) -> Result<Value, String> {
+        self.publish_repository_logged(project, repo, owner, private, description, &OperationLog::silent())
+    }
+
+    /// `publish_repository` as the window's operation.
+    pub fn publish_repository_logged(
+        &mut self,
+        project: Uuid,
+        repo: &str,
+        owner: &str,
+        private: bool,
+        description: &str,
+        log: &OperationLog,
+    ) -> Result<Value, String> {
         let owners = self.github_owners().map_err(|e| format!("GitHub: {e}"))?;
         let owner = owners.iter().find(|o| o.login.to_lowercase() == owner.to_lowercase()).ok_or_else(|| {
             let known: Vec<&str> = owners.iter().map(|o| o.login.as_str()).collect();
@@ -2131,9 +2204,15 @@ impl Api {
         let target =
             GitHubTarget { owner: owner.login.clone(), is_organization: owner.is_organization, is_private: private, use_ssh: false };
         let client = self.github()?;
-        let result = self.engine.publish_repo(project, repo, &target, description, &|name, owner, description, is_private| {
-            client.create_repository(name, owner, description, is_private).map_err(|e| e.message)
-        });
+        let mut result = self.engine.publish_repo_logged(
+            project,
+            repo,
+            &target,
+            description,
+            &|name, owner, description, is_private| client.create_repository(name, owner, description, is_private).map_err(|e| e.message),
+            log,
+        );
+        self.finish_repo(&mut result, project, false, log);
         Ok(self.repo_answer(&result, repo))
     }
 

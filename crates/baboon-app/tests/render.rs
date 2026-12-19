@@ -4432,6 +4432,84 @@ fn a_repository_is_made_or_cloned_from_its_sheet_and_ends_in_a_pod() {
         .unwrap();
     assert_ne!(String::from_utf8_lossy(&pushed.stdout).trim(), "0", "the first commit was pushed");
     assert!(base.join("proj/fresh.worktrees").exists(), "the first pod has its worktree");
+    // The creation is listed under Activity as one operation, its steps as the sheet showed them.
+    let listed = window.read(|shell| shell.operations.list());
+    let creation = listed.iter().find(|record| record.title == "Creating repository").expect("listed under Activity");
+    assert!(creation.is_finished && creation.subject == "fresh", "{creation:?}");
+    assert_eq!(creation.steps.first().map(|step| step.title.as_str()), Some("Create fresh and initialise git on main"));
+    // Its last step opens the pod in Cursor, which under test is not there: the step says so,
+    // and only that step — the repository and its pod are made, and the sheet moved on to it.
+    let last = creation.steps.last().unwrap();
+    assert_eq!(last.title, "Open the pod in Cursor");
+    assert!(last.is_failed() && creation.steps.iter().filter(|step| step.is_failed()).count() == 1, "{creation:?}");
+    assert_eq!(creation.pod.as_ref().map(|pod| pod.1.as_str()), Some("first-steps"));
+
+    // While a creation runs the sheet's way out is Abort, and Abort stops it at its next step.
+    window.run(baboon_app::Act::Repo(RepoAct::New));
+    typed(&mut window, "halted", "");
+    // The engine is held at a gate until Abort has been asked for, so the creation cannot have
+    // begun before it.
+    let (open_gate, gate) = std::sync::mpsc::channel::<()>();
+    window.update(move |shell, _| {
+        shell.ask(move |_| {
+            let _ = gate.recv();
+        })
+    });
+    window
+        .window
+        .update(&mut window.cx, |shell, window, cx| {
+            shell.repo_act(RepoAct::Create, window, cx);
+            let id = shell.repo_sheet.as_ref().and_then(|sheet| sheet.operation).expect("the sheet's operation");
+            shell.operations.cancel(id);
+        })
+        .unwrap();
+    open_gate.send(()).unwrap();
+    window.until("the abort", |shell| shell.repo_sheet.as_ref().is_some_and(|sheet| !sheet.working));
+    let steps = window.read(|shell| shell.repo_sheet.as_ref().unwrap().steps.clone());
+    assert!(!steps.is_empty() && steps.iter().all(|step| step.error.as_deref() == Some("Aborted")), "{steps:?}");
+    assert!(!base.join("proj/halted").exists(), "nothing was made");
+    window.run(baboon_app::Act::Repo(RepoAct::Cancel));
+
+    // The first pod is named in the sheet; its branch follows the name until typed in itself.
+    window.run(baboon_app::Act::Repo(RepoAct::New));
+    typed(&mut window, "named", "");
+    let focus = |window: &mut Driven, branch: bool| {
+        window
+            .window
+            .update(&mut window.cx, |shell, window, cx| {
+                let Kind::New(new) = &shell.repo_sheet.as_ref().unwrap().kind else { panic!("the New Repository sheet") };
+                let input = if branch { new.first_pod.branch.clone() } else { new.first_pod.name.clone() };
+                window.focus(&gpui::Focusable::focus_handle(input.read(cx), cx), cx);
+            })
+            .unwrap();
+    };
+    focus(&mut window, false);
+    window.type_text("Fix login");
+    let branch_now = |window: &mut Driven| {
+        window.update(|shell, cx| match &shell.repo_sheet.as_ref().unwrap().kind {
+            Kind::New(new) => new.first_pod.branch.read(cx).text().to_string(),
+            _ => String::new(),
+        })
+    };
+    assert_eq!(branch_now(&mut window), "fix-login");
+    focus(&mut window, true);
+    window.type_text("-2");
+    focus(&mut window, false);
+    window.type_text(" now");
+    assert_eq!(branch_now(&mut window), "fix-login-2", "a branch typed in no longer follows the name");
+    window.picture("new-repository-first-pod");
+    window.run(baboon_app::Act::Repo(RepoAct::Create));
+    window.until("the named pod", |shell| shell.repo_sheet.is_none());
+    let made = window.read(|shell| shell.operations.list().into_iter().find(|record| record.subject == "named").unwrap());
+    let slug = made.pod.as_ref().map(|pod| pod.1.clone()).unwrap();
+    assert_eq!(slug, "fix-login-now");
+    let head = std::process::Command::new("git")
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .current_dir(base.join(format!("proj/named.worktrees/named.{slug}")))
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&head.stdout).trim(), "fix-login-2");
+    window.run(baboon_app::Act::ShowAll);
 
     // Explore GitHub: the account's repositories, narrowed by a search, cloned into the project.
     window.run(baboon_app::Act::ShowAll);
@@ -4477,7 +4555,7 @@ fn a_repository_is_made_or_cloned_from_its_sheet_and_ends_in_a_pod() {
     window.picture("explore-github");
     // A clone is set up before anything is fetched: its folder, how it is fetched, what follows.
     window.run(baboon_app::Act::Repo(RepoAct::Choose("acme/lib".into())));
-    window.run(baboon_app::Act::Repo(RepoAct::Pod));
+    window.run(baboon_app::Act::Repo(RepoAct::Then(baboon_app::repo_sheets::Then::Checkout)));
     window.run(baboon_app::Act::Repo(RepoAct::ByDefault));
     window.type_text("library");
     window.picture("explore-github-clone");
@@ -4489,6 +4567,9 @@ fn a_repository_is_made_or_cloned_from_its_sheet_and_ends_in_a_pod() {
     window.until("the clone", |shell| shell.repo_sheet.is_none());
     assert!(base.join("proj/lib/.git").exists());
     assert!(!base.join("proj/lib.worktrees").exists(), "no pod was asked for");
+    let clone = window.read(|shell| shell.operations.list().into_iter().find(|record| record.title == "Cloning repository").unwrap());
+    let titles: Vec<String> = clone.steps.iter().map(|step| step.title.clone()).collect();
+    assert_eq!(titles, ["Clone acme/lib into Demo", "Add lib to Demo", "Open the main checkout in Cursor"]);
     window.until("in new pods by default", |shell| {
         shell.snapshot.selected().is_some_and(|project| project.repos.iter().any(|repo| repo.name == "lib" && repo.include_by_default))
     });
@@ -6960,9 +7041,9 @@ fn the_new_pod_sheet_adds_to_a_pod_that_exists_and_makes_a_repository_on_the_way
 
     // A repository made on the way: the same sheet, no pod of its own, selected when it is there.
     window.run(baboon_app::Act::Repo(RepoAct::NewForPod));
-    assert!(
-        window.read(|shell| matches!(&shell.repo_sheet, Some(sheet) if sheet.for_pod && matches!(&sheet.kind, Kind::New(new) if !new.pod)))
-    );
+    assert!(window.read(
+        |shell| matches!(&shell.repo_sheet, Some(sheet) if sheet.for_pod && matches!(&sheet.kind, Kind::New(new) if !new.then.pod()))
+    ));
     window.update(|shell, cx| {
         let Kind::New(new) = &shell.repo_sheet.as_ref().unwrap().kind else { panic!("the New Repository sheet") };
         new.name.clone().update(cx, |input, cx| input.set_text("side", cx));
@@ -7012,7 +7093,7 @@ fn a_folder_with_files_is_adopted_as_a_new_repository_on_the_branch_asked_for() 
     window.picture("new-repo-adopt");
     run(&mut window, RepoAct::Adopt);
     assert_eq!(state(&mut window), (true, None));
-    run(&mut window, RepoAct::Pod);
+    run(&mut window, RepoAct::Then(baboon_app::repo_sheets::Then::Nothing));
     run(&mut window, RepoAct::ByDefault);
     window.update(|shell, cx| {
         let Kind::New(new) = &shell.repo_sheet.as_ref().unwrap().kind else { panic!("the New Repository sheet") };

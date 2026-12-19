@@ -54,6 +54,17 @@ pub enum SheetAct {
     ClearFinished,
     /// Opens the pod the operation on show has made, and closes the sheet.
     OpenMade,
+    /// What the finished operation on show offers to do next (its page on GitHub, its folder).
+    Finish,
+}
+
+/// What a finished operation's offer does: `open:<url>` opens a page, `reveal:<path>` shows a
+/// file or folder in the Finder.
+pub fn finish_act(action: &str) -> Option<Act> {
+    if let Some(url) = action.strip_prefix("open:") {
+        return Some(Act::OpenUrl(url.to_string()));
+    }
+    action.strip_prefix("reveal:").map(|path| Act::RevealInFinder(path.to_string()))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -476,6 +487,7 @@ impl Shell {
                 let told = this.update(cx, |shell: &mut Shell, cx| {
                     // The last pass looks too: an operation can end before the first look at it.
                     if now != seen || running == 0 {
+                        shell.sync_repo_steps();
                         cx.notify();
                         shell.close_operation_if_wanted(cx);
                     }
@@ -695,6 +707,14 @@ impl Shell {
                 }
             }
             SheetAct::ClearFinished => self.operations.dismiss_finished(),
+            SheetAct::Finish => {
+                let Some(progress) = self.operations.shown() else { return };
+                let Some(next) = progress.finish_action.as_ref().and_then(|offer| finish_act(&offer.action)) else { return };
+                self.operations.dismiss(progress.id);
+                self.sheet = None;
+                self.run(next, window, cx);
+                return;
+            }
             SheetAct::OpenMade => {
                 let Some(progress) = self.operations.shown() else { return };
                 self.operations.dismiss(progress.id);
@@ -1380,6 +1400,12 @@ fn operation(shell: &Shell, progress: &Progress, cx: &mut Context<Shell>) -> Any
         if made {
             buttons =
                 buttons.child(pill_button(palette, "operation-open", Some("box"), "Open Pod", true).on_click(act(cx, SheetAct::OpenMade)));
+        } else if let Some(offer) = &progress.finish_action {
+            buttons = buttons.child(
+                pill_button(palette, "operation-finish", None, offer.title.clone(), true)
+                    .tip(palette, offer.help.clone())
+                    .on_click(act(cx, SheetAct::Finish)),
+            );
         }
     } else {
         buttons = buttons
