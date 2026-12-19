@@ -10,6 +10,7 @@ use crate::icons::icon;
 use crate::menu::MenuItem;
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
+use crate::tip::Tipped;
 use baboon_core::board::{Group, Scope};
 use baboon_core::github::table::Columns;
 use baboon_core::github::{PullRequest, PullRequestState};
@@ -681,6 +682,13 @@ fn filter_bar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                 .child(div().truncate().child(problem)),
         );
     }
+    bar = bar.child(
+        crate::controls::pill_button(palette, "pulls-review-skills", Some("sparkles"), "Review Skills…", false)
+            .h(pt(24.0))
+            .text_size(pt(12.0))
+            .tip(palette, "Choose what the Review button can start")
+            .on_click(cx.listener(|this, _, window, cx| this.run(Act::Skills(crate::review_skills::SkillsAct::Open), window, cx))),
+    );
     if board.unseen > 0 {
         bar = bar.child(
             div()

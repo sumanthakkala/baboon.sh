@@ -414,29 +414,33 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
         (false, None) => "Make the Pod",
         (false, Some(_)) => "Start Review",
     };
-    let content = card(palette, "review-sheet", 560.0)
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(pt(8.0))
-                .px(pt(20.0))
-                .pt(pt(16.0))
-                .child(icon("pull-request").size(pt(16.0)).text_color(palette.accent))
-                .child(div().text_size(pt(15.0)).font_weight(FontWeight::SEMIBOLD).child("Review")),
-        )
-        .child(div().id("review-scroll").flex_1().min_h_0().overflow_y_scroll().child(body))
-        .child(
-            foot(palette)
-                .child(div().flex_1())
-                .child(pill_button(palette, "review-cancel", None, "Cancel", false).on_click(act(cx, ReviewAct::Cancel)))
-                .child(
-                    pill_button(palette, "review-start", None, start, true)
-                        .when(blocked, |this| this.opacity(0.5))
-                        .when(!blocked, |this| this.on_click(act(cx, ReviewAct::Start))),
-                ),
-        );
+    let content =
+        card(palette, "review-sheet", 560.0)
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(pt(8.0))
+                    .px(pt(20.0))
+                    .pt(pt(16.0))
+                    .child(icon("pull-request").size(pt(16.0)).text_color(palette.accent))
+                    .child(div().text_size(pt(15.0)).font_weight(FontWeight::SEMIBOLD).child("Review")),
+            )
+            .child(div().id("review-scroll").flex_1().min_h_0().overflow_y_scroll().child(body))
+            .child(
+                foot(palette)
+                    .child(pill_button(palette, "review-skills", None, "Review Skills…", false).on_click(
+                        cx.listener(|this, _, window, cx| this.run(Act::Skills(crate::review_skills::SkillsAct::Open), window, cx)),
+                    ))
+                    .child(div().flex_1())
+                    .child(pill_button(palette, "review-cancel", None, "Cancel", false).on_click(act(cx, ReviewAct::Cancel)))
+                    .child(
+                        pill_button(palette, "review-start", None, start, true)
+                            .when(blocked, |this| this.opacity(0.5))
+                            .when(!blocked, |this| this.on_click(act(cx, ReviewAct::Start))),
+                    ),
+            );
     Some(
         div()
             .id(SharedString::from("review-backdrop"))

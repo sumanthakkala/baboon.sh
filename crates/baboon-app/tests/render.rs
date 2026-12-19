@@ -3301,6 +3301,101 @@ fn a_routine_is_made_scheduled_run_in_a_terminal_and_deleted() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// The Review Skills sheet: what was found on this Mac, what the Review menu offers, and the
+/// first message of each, written to the settings as it is typed.
+#[test]
+fn review_skills_are_chosen_from_what_was_found_and_their_first_message_is_edited() {
+    use baboon_app::review_skills::SkillsAct;
+    use baboon_core::process::Provider;
+    use baboon_core::reviews::ReviewerAction;
+    let (api, base) = live_project("review-skills");
+    // Two skills of the user's own, in a home that is this test's.
+    for (name, about) in [("sweep", "Sweep the repository for loose ends"), ("deep-review", "Review a pull request in depth")] {
+        let skill = base.join("home/.claude/skills").join(name);
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), format!("---\nname: {name}\ndescription: {about}\n---\nDo it.\n")).unwrap();
+    }
+    let places = baboon_core::skills::Places::at(base.join("home"));
+    let mut window = Driven::open_live(1400.0, 900.0, api);
+    window.update(move |shell, _| shell.routines.places = places);
+    let skills = |act: SkillsAct| baboon_app::Act::Skills(act);
+    window.run(skills(SkillsAct::Open));
+    window.until("the skills found", |shell| shell.skills_sheet.as_ref().is_some_and(|sheet| sheet.found.is_some()));
+    let found = window.update(|shell, cx| {
+        let sheet = shell.skills_sheet.as_ref().unwrap();
+        sheet.listed(cx).iter().map(|skill| (skill.id.clone(), skill.name.clone())).collect::<Vec<_>>()
+    });
+    assert_eq!(found.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>(), ["deep-review", "sweep"], "{found:?}");
+    assert!(window.read(|shell| shell.skills_sheet.as_ref().unwrap().chosen.is_empty()));
+    // The filter narrows the list; another agent has none, and the sheet says where it looked.
+    window.update(|shell, cx| shell.skills_sheet.as_ref().unwrap().filter.clone().update(cx, |input, cx| input.set_text("depth", cx)));
+    assert_eq!(window.update(|shell, cx| shell.skills_sheet.as_ref().unwrap().listed(cx).len()), 1);
+    window.update(|shell, cx| shell.skills_sheet.as_ref().unwrap().filter.clone().update(cx, |input, cx| input.set_text("", cx)));
+    window.run(skills(SkillsAct::Provider(Provider::Codex)));
+    assert_eq!(window.update(|shell, cx| shell.skills_sheet.as_ref().unwrap().listed(cx).len()), 0);
+    window.run(skills(SkillsAct::Provider(Provider::ClaudeCode)));
+    // One is switched on, and a prompt of the user's own is added.
+    let deep = found[0].0.clone();
+    window.run(skills(SkillsAct::Choose { id: deep.clone(), on: true }));
+    window.until("the skill chosen", |shell| shell.skills_sheet.as_ref().unwrap().chosen.len() == 1);
+    window.run(skills(SkillsAct::AddCustom(Provider::Codex)));
+    window.until("the custom prompt", |shell| shell.skills_sheet.as_ref().unwrap().chosen.len() == 2);
+    let custom = window.read(|shell| {
+        let row = &shell.skills_sheet.as_ref().unwrap().chosen[1];
+        assert!(row.skill.is_custom() && row.name.is_some() && row.skill.provider == Provider::Codex);
+        row.skill.id.clone()
+    });
+    // What is typed is the setting: the first message and the name.
+    window.update(|shell, cx| {
+        let row = &shell.skills_sheet.as_ref().unwrap().chosen[1];
+        let (name, template) = (row.name.clone().unwrap(), row.template.clone());
+        template.update(cx, |input, cx| input.set_text("Look for races in {url}", cx));
+        name.update(cx, |input, cx| input.set_text("Races", cx));
+    });
+    window.update(|shell, cx| {
+        let row = &shell.skills_sheet.as_ref().unwrap().chosen[1];
+        let (name, template) = (row.name.clone().unwrap(), row.template.clone());
+        template.update(cx, |_, cx| cx.emit(baboon_app::input::InputEvent::Changed("Look for races in {url}".into())));
+        name.update(cx, |_, cx| cx.emit(baboon_app::input::InputEvent::Changed("Races".into())));
+    });
+    window.run(skills(SkillsAct::Reviewer(ReviewerAction::Add)));
+    window.run(skills(SkillsAct::Notify));
+    window.until("the settings kept", |shell| {
+        let sheet = shell.skills_sheet.as_ref().unwrap();
+        sheet.reviewer == ReviewerAction::Add && sheet.chosen[1].skill.name == "Races"
+    });
+    window.picture("review-skills");
+    let notify = window.read(|shell| shell.skills_sheet.as_ref().unwrap().notify);
+    // The sheet closed and opened again shows what the settings hold.
+    window.run(skills(SkillsAct::Done));
+    assert!(window.read(|shell| shell.skills_sheet.is_none()));
+    window.run(skills(SkillsAct::Open));
+    window.until("the sheet again", |shell| {
+        shell.skills_sheet.as_ref().is_some_and(|sheet| sheet.found.is_some() && sheet.chosen.len() == 2)
+    });
+    let kept = window.read(|shell| {
+        let sheet = shell.skills_sheet.as_ref().unwrap();
+        (
+            sheet
+                .chosen
+                .iter()
+                .map(|row| (row.skill.id.clone(), row.skill.name.clone(), row.skill.prompt_template.clone()))
+                .collect::<Vec<_>>(),
+            sheet.reviewer,
+            sheet.notify,
+            sheet.is_chosen(&deep),
+        )
+    });
+    assert_eq!(kept.0[1], (custom.clone(), "Races".to_string(), "Look for races in {url}".to_string()));
+    assert_eq!((kept.0[0].0.as_str(), kept.1, kept.2, kept.3), (deep.as_str(), ReviewerAction::Add, notify, true));
+    // Taken out of the menu, a found skill is still found; a custom prompt is gone.
+    window.run(skills(SkillsAct::Choose { id: deep.clone(), on: false }));
+    window.run(skills(SkillsAct::Choose { id: custom, on: false }));
+    window.until("nothing chosen", |shell| shell.skills_sheet.as_ref().unwrap().chosen.is_empty());
+    assert_eq!(window.update(|shell, cx| shell.skills_sheet.as_ref().unwrap().listed(cx).len()), 2);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 #[test]
 fn the_reviews_pane_keeps_who_is_watched_the_standing_instructions_and_ends_a_loop() {
     use baboon_app::review_pane::{Flag, ReviewPaneAct};

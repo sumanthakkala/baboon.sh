@@ -316,6 +316,7 @@ pub enum Act {
     Settings(crate::settings::SettingsAct),
     Docked(crate::docked::DockedAct),
     Review(crate::reviews::ReviewAct),
+    Skills(crate::review_skills::SkillsAct),
     Repo(crate::repo_sheets::RepoAct),
     Backup(crate::backup_sheets::BackupAct),
     Jump(crate::jump::JumpAct),
@@ -502,6 +503,8 @@ pub struct Shell {
     pub settings: crate::settings::SettingsView,
     pub docked: crate::docked::DockedView,
     pub review: Option<crate::reviews::ReviewSheet>,
+    /// The Review Skills sheet, over everything while it is up.
+    pub skills_sheet: Option<crate::review_skills::SkillsSheet>,
     pub repo_sheet: Option<crate::repo_sheets::RepoSheet>,
     pub backup_sheet: Option<crate::backup_sheets::BackupSheet>,
     /// Where a backup reads and a restore writes; none until the app, or a test, says.
@@ -626,6 +629,7 @@ impl Shell {
             settings: crate::settings::SettingsView::default(),
             docked: crate::docked::DockedView::default(),
             review: None,
+            skills_sheet: None,
             repo_sheet: None,
             backup_sheet: None,
             backup_setup: None,
@@ -1316,6 +1320,10 @@ impl Shell {
                 self.review_act(act, window, cx);
                 return;
             }
+            Act::Skills(act) => {
+                self.skills_act(act, window, cx);
+                return;
+            }
             Act::Docked(act) => {
                 self.docked_act(act, window, cx);
                 return;
@@ -1810,6 +1818,7 @@ impl Render for Shell {
             .children(crate::splits::overlay(self, cx))
             .children(crate::sheets::overlay(self, cx))
             .children(crate::reviews::overlay(self, cx))
+            .children(crate::review_skills::overlay(self, cx))
             .children(crate::repo_sheets::overlay(self, cx))
             .children(crate::grotto::overlay(self, cx))
             .children(crate::backup_sheets::overlay(self, cx))
