@@ -1433,6 +1433,142 @@ fn git_ops_reads_a_repositorys_deploys_and_ships_one_after_asking() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A stand-in for GitHub's GraphQL: `acme/api` with four pull requests, one of them asking the
+/// signed-in account ("me") for a review.
+fn pulls_stand_in() -> baboon_core::http::standin::StandIn {
+    let node = |number: u64, title: &str, author: &str, state: &str, draft: bool, extra: serde_json::Value| {
+        let mut node = json!({
+            "number": number, "title": title, "url": format!("https://github.com/acme/api/pull/{number}"), "state": state, "isDraft": draft,
+            "baseRefName": "main", "headRefName": format!("feature/b{number}"), "headRefOid": format!("head{number}"),
+            "updatedAt": "2026-09-10T17:00:00Z", "additions": 120 * number, "deletions": 14 * number, "changedFiles": number,
+            "totalCommentsCount": number - 3, "mergeable": if number == 9 { "CONFLICTING" } else { "MERGEABLE" },
+            "repository": { "nameWithOwner": "acme/api" }, "author": { "login": author },
+            "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "state": if number == 7 { "FAILURE" } else { "SUCCESS" } } } }] }
+        });
+        for (key, value) in extra.as_object().unwrap() {
+            node[key] = value.clone();
+        }
+        node
+    };
+    baboon_core::http::standin::StandIn::serve(move |asked| {
+        if (asked.method.as_str(), asked.path()) != ("POST", "/graphql") {
+            return (404, "application/json", "{}".into());
+        }
+        let body: serde_json::Value = serde_json::from_str(&asked.body).unwrap_or_default();
+        let text = body["query"].as_str().unwrap_or("");
+        let mine = node(
+            5,
+            "ENG-412 Fix the login loop on expired sessions",
+            "me",
+            "OPEN",
+            false,
+            json!({
+                "reviewDecision": "APPROVED",
+                "latestReviews": { "nodes": [{ "author": { "login": "robin" }, "state": "APPROVED", "submittedAt": "2026-09-10T16:00:00Z" }] }
+            }),
+        );
+        let asked_of_me = node(
+            7,
+            "Search: rank exact matches first",
+            "robin",
+            "OPEN",
+            false,
+            json!({
+                "reviewDecision": "REVIEW_REQUIRED",
+                "reviewRequests": { "nodes": [{ "requestedReviewer": { "__typename": "User", "login": "me" } }, { "requestedReviewer": { "__typename": "User", "login": "kim" } }] },
+                "timelineItems": { "nodes": [{ "createdAt": "2026-09-10T15:00:00Z", "requestedReviewer": { "__typename": "User", "login": "me" } }] }
+            }),
+        );
+        let draft = node(9, "Billing export: stream rows", "kim", "OPEN", true, json!({}));
+        let merged = node(3, "Bump dependencies", "robin", "MERGED", false, json!({ "mergedAt": "2026-09-09T10:00:00Z" }));
+        let data = if text.contains("viewer { login }") {
+            json!({ "viewer": { "login": "me" }, "asked": { "nodes": [asked_of_me] }, "reviewed": { "nodes": [] }, "authored": { "nodes": [mine] } })
+        } else if text.contains("open: pullRequests") {
+            let alias = text
+                .split("repository(")
+                .next()
+                .and_then(|head| head.rsplit("  ").next())
+                .unwrap_or("r0:")
+                .trim()
+                .trim_end_matches(':')
+                .to_string();
+            json!({ alias: { "open": { "nodes": [mine, asked_of_me, draft] }, "done": { "nodes": [merged] } } })
+        } else {
+            json!({})
+        };
+        (200, "application/json", json!({ "data": data }).to_string())
+    })
+}
+
+#[test]
+fn git_ops_lists_pull_requests_in_bands_and_what_asks_for_a_review() {
+    use baboon_app::pulls::PullsAct;
+    use baboon_core::board::Group;
+    use baboon_core::review_settings::Mode;
+    let (api, base) = live_project("pulls");
+    git(&base.join("proj/api"), &["remote", "add", "origin", "https://github.com/acme/api.git"]);
+    let server = pulls_stand_in();
+    let mut api = api.with_secrets(Box::new(baboon_core::secrets::MemorySecrets::with(&[("github-token", "ghp_test")])));
+    api.github_api = server.url.clone();
+    api.engine.refresh();
+    let mut window = Driven::open_live(1500.0, 900.0, api);
+    window.run(baboon_app::Act::ShowMainView(MainView::GitOps));
+    window.run(baboon_app::Act::Pulls(PullsAct::Show { all: false }));
+    window.until("the pull requests", |shell| !shell.pulls.loading && !shell.pulls.board.viewer.is_empty());
+    let numbers = |shell: &Shell| {
+        shell
+            .pulls
+            .board
+            .bands
+            .iter()
+            .map(|(group, rows)| (*group, rows.iter().map(|row| row.entry.pr.number).collect::<Vec<_>>()))
+            .collect::<Vec<_>>()
+    };
+    // Mine: what the signed-in account opened.
+    assert_eq!(window.read(|shell| (shell.pulls.board.mode, shell.pulls.board.viewer.clone())), (Mode::Mine, "me".to_string()));
+    assert_eq!(window.read(numbers), [(Group::Open, vec![5])]);
+    assert_eq!(window.read(|shell| (shell.pulls.board.open_here, shell.pulls.board.asks)), (1, 1));
+    // Everyone: the repository's, open before drafts before merged.
+    window.run(baboon_app::Act::Pulls(PullsAct::Mode(Mode::Everyone)));
+    window.until("everyone's", move |shell| shell.pulls.board.bands.len() == 3);
+    assert_eq!(window.read(numbers), [(Group::Open, vec![5, 7]), (Group::Draft, vec![9]), (Group::Merged, vec![3])]);
+    assert_eq!(
+        window.read(|shell| (shell.pulls.board.authors.clone(), shell.pulls.board.reviewers.clone())),
+        (vec!["kim".to_string(), "me".into(), "robin".into()], vec!["kim".to_string(), "me".into(), "robin".into()])
+    );
+    window.picture("pulls-everyone");
+    // The filters narrow it, and a row's menu offers its author.
+    window.run(baboon_app::Act::Pulls(PullsAct::Pick { reviewers: false }));
+    assert_eq!(window.read(|shell| shell.menu.as_ref().map(|menu| menu.items.len())), Some(5));
+    window.run(baboon_app::Act::DismissMenu);
+    window.run(baboon_app::Act::Pulls(PullsAct::Author(Some("robin".into()))));
+    window.until("robin's", move |shell| shell.pulls.board.bands.len() == 2);
+    assert_eq!(window.read(numbers), [(Group::Open, vec![7]), (Group::Merged, vec![3])]);
+    window.run(baboon_app::Act::Pulls(PullsAct::Menu("acme/api#7".into())));
+    assert_eq!(window.read(|shell| shell.menu.as_ref().map(|menu| menu.items.len())), Some(5));
+    window.run(baboon_app::Act::DismissMenu);
+    window.run(baboon_app::Act::Pulls(PullsAct::Author(None)));
+    // Reviews: what asks for yours, kept in the settings.
+    window.run(baboon_app::Act::Pulls(PullsAct::Mode(Mode::Review)));
+    window.until("the reviews", move |shell| shell.pulls.board.bands.first().is_some_and(|(group, _)| *group == Group::AskedOfYou));
+    assert_eq!(window.read(numbers), [(Group::AskedOfYou, vec![7])]);
+    let asked = window.read(|shell| shell.pulls.board.bands[0].1[0].clone());
+    assert_eq!(asked.tag.as_deref(), Some("Your review"));
+    window.picture("pulls-reviews");
+    window.until("the mode to be kept", {
+        let home = base.join("home");
+        move |_| {
+            std::fs::read(home.join("state.json"))
+                .ok()
+                .and_then(|data| serde_json::from_slice::<serde_json::Value>(&data).ok())
+                .is_some_and(|state| state["settings"]["review"]["mode"] == "review")
+        }
+    });
+    window.run(baboon_app::Act::Pulls(PullsAct::MarkSeen));
+    window.until("nothing unseen", |shell| shell.pulls.board.unseen == 0);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A provider's month, made up: a figure a day that rises towards today.
 fn burnt(provider: baboon_core::process::Provider, now: f64, scale: i64) -> baboon_core::usage::ProviderUsage {
     use baboon_core::pricing::Tokens;

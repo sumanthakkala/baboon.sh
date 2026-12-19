@@ -38,6 +38,8 @@ pub enum GitOpsAct {
 
 #[derive(Default)]
 pub struct GitOpsView {
+    /// The Pull Requests list is on show rather than a repository's deploys.
+    pub pulls: bool,
     /// The repository chosen, when it is still one of the page's.
     pub repo: Option<String>,
     pub board: DeployBoard,
@@ -148,10 +150,14 @@ impl Shell {
     pub fn gitops_act(&mut self, act: GitOpsAct, window: &mut Window, cx: &mut Context<Self>) {
         match act {
             GitOpsAct::Show(name) => {
+                self.gitops.pulls = false;
                 self.gitops.repo = Some(name);
                 self.refresh_gitops(false, cx);
             }
-            GitOpsAct::Refresh => self.refresh_gitops(true, cx),
+            GitOpsAct::Refresh => {
+                self.refresh_gitops(true, cx);
+                self.refresh_pulls(true, cx);
+            }
             GitOpsAct::AskDeploy { app, env } => {
                 let Some((repo, slug)) = self.gitops.shown().cloned() else { return };
                 let Some(state) = self.gitops.state(&slug) else { return };
@@ -589,7 +595,39 @@ fn banner(palette: &Palette, level: Level, message: &str, dismiss: Option<AnyEle
 fn sidebar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
     let view = &shell.gitops;
-    let shown = view.shown().map(|(name, _)| name.clone());
+    let shown = view.shown().map(|(name, _)| name.clone()).filter(|_| !view.pulls);
+    let pulls = &shell.pulls;
+    let scope_row = |id: &'static str, glyph: &'static str, title: &'static str, count: usize, selected: bool, strong: bool| {
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .gap(pt(8.0))
+            .w_full()
+            .h(pt(30.0))
+            .px(pt(8.0))
+            .rounded(pt(7.0))
+            .cursor_pointer()
+            .when(selected, |this| this.bg(palette.accent.opacity(0.16)))
+            .when(!selected, |this| this.hover(|style| style.bg(palette.primary(0.06))))
+            .child(icon(glyph).size(pt(13.0)).text_color(if selected { palette.accent } else { palette.secondary() }))
+            .child(div().flex_1().min_w_0().truncate().child(title))
+            .when(count > 0, |this| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .px(pt(6.0))
+                        .rounded_full()
+                        .bg(if strong { palette.accent } else { palette.primary(0.1) })
+                        .text_size(pt(10.5))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(if strong { palette.on_accent() } else { palette.secondary() })
+                        .child(count.to_string()),
+                )
+            })
+    };
+    let reviews = pulls.board.mode == baboon_core::review_settings::Mode::Review;
+    let show = |all: bool| Act::Pulls(crate::pulls::PullsAct::Show { all });
     let mut list = div()
         .flex()
         .flex_col()
@@ -600,6 +638,40 @@ fn sidebar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         .p(pt(10.0))
         .border_r_1()
         .border_color(palette.primary(0.08))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(pt(6.0))
+                .px(pt(8.0))
+                .pb(pt(6.0))
+                .child(icon("pull-request").size(pt(13.0)).text_color(palette.secondary()))
+                .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Pull Requests")),
+        )
+        .child(
+            scope_row("gitops-pulls-here", "folder", "This project", pulls.board.open_here, view.pulls && !pulls.all && !reviews, false)
+                .on_click(cx.listener(move |this, _, window, cx| this.run(show(false), window, cx))),
+        )
+        .child(
+            scope_row("gitops-pulls-all", "grid", "All projects", pulls.board.open_all, view.pulls && pulls.all && !reviews, false)
+                .on_click(cx.listener(move |this, _, window, cx| this.run(show(true), window, cx))),
+        )
+        .child(
+            scope_row(
+                "gitops-review-requests",
+                "person",
+                "Review requests",
+                pulls.board.asks,
+                view.pulls && reviews,
+                pulls.board.unseen > 0,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                let all = this.pulls.all;
+                this.run(Act::Pulls(crate::pulls::PullsAct::Mode(baboon_core::review_settings::Mode::Review)), window, cx);
+                this.run(Act::Pulls(crate::pulls::PullsAct::Show { all }), window, cx);
+            })),
+        )
+        .child(div().h(pt(10.0)))
         .child(
             div()
                 .flex()
@@ -751,6 +823,7 @@ fn pane(shell: &Shell, name: &str, slug: &str, cx: &mut Context<Shell>) -> Div {
 pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
     let content = match shell.gitops.shown() {
+        _ if shell.gitops.pulls => crate::pulls::page(shell, cx),
         Some((name, slug)) => pane(shell, name, slug, cx),
         None => div().flex().flex_1().child(empty_state(
             palette,

@@ -71,6 +71,64 @@ pub struct Api {
 
 type Args = Map<String, Value>;
 
+/// One row of the Pull Requests page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PullRow {
+    pub entry: baboon_core::board::Entry,
+    /// Where it stands with you, or that it is reviewed again on new commits.
+    pub tag: Option<String>,
+    /// Asked of you, and no review started from here since.
+    pub unseen: bool,
+}
+
+/// The Pull Requests page, as a value.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PullBoard {
+    pub bands: Vec<(baboon_core::board::Group, Vec<PullRow>)>,
+    pub mode: baboon_core::review_settings::Mode,
+    pub viewer: String,
+    /// The branches' pull requests could not be read.
+    pub error: Option<String>,
+    /// Authors, reviewers and review requests could not be read.
+    pub queue_error: Option<String>,
+    /// Repositories the last read of the queue left out.
+    pub unread: Vec<String>,
+    pub open_here: usize,
+    pub open_all: usize,
+    pub asks: usize,
+    pub unseen: usize,
+    pub authors: Vec<String>,
+    pub reviewers: Vec<String>,
+}
+
+/// Everything one read of the pull requests needs, taken from the engine in one go.
+#[derive(Debug, Clone)]
+pub struct PullReader {
+    pub github: GitHub,
+    pub targets: Vec<github::RepoBranch>,
+    pub by_target: std::collections::HashMap<github::RepoBranch, Vec<String>>,
+    pub asked: std::collections::HashSet<String>,
+    pub repos: Vec<String>,
+    pub watching: Vec<String>,
+}
+
+/// What a read came back with: the branches' pull requests and the review queue, each on its
+/// own, so one failing does not cost the other.
+pub struct PullRead {
+    pub lists: Result<std::collections::HashMap<github::RepoBranch, Vec<github::PullRequest>>, GitHubError>,
+    pub queue: Result<baboon_core::reviews::ReviewQueue, GitHubError>,
+}
+
+impl PullReader {
+    /// Asks GitHub. Waits on the network: call it off the window's thread and the engine's.
+    pub fn read(&self) -> PullRead {
+        PullRead {
+            lists: self.github.pull_requests(&self.targets),
+            queue: self.github.review_queue(&self.repos, &self.watching, std::time::Duration::from_secs(2)),
+        }
+    }
+}
+
 /// The Git Ops page's deploys, as a value.
 #[derive(Debug, Clone, Default)]
 pub struct DeployBoard {
@@ -463,6 +521,91 @@ impl Api {
     pub fn deploy(&mut self, repo_name: &str, app: &str, env: baboon_core::deployments::Env) -> Result<(), String> {
         let github = self.github();
         self.engine.deploy(&github, repo_name, app, env, baboon_core::time::now_seconds())
+    }
+
+    // MARK: Pull requests
+
+    /// The Pull Requests page as a value: the bands of the chosen mode under the filters, and
+    /// what its head and the sidebar count.
+    pub fn pull_board(&self, scope: baboon_core::board::Scope, author: Option<&str>, reviewer: Option<&str>) -> PullBoard {
+        use baboon_core::board::Scope;
+        let engine = &self.engine;
+        let mode = engine.review_settings().mode;
+        let base = engine.pull_request_board_in(scope, mode);
+        let names = |each: &dyn Fn(&baboon_core::reviews::People) -> Vec<String>| {
+            let mut names: Vec<String> =
+                base.iter().filter_map(|entry| entry.people.as_ref()).flat_map(each).filter(|name| !name.is_empty()).collect();
+            names.sort_by_key(|name| name.to_lowercase());
+            names.dedup_by_key(|name| name.to_lowercase());
+            names
+        };
+        let bands = engine
+            .pull_request_bands(scope, author, reviewer)
+            .into_iter()
+            .map(|(group, entries)| {
+                let rows = entries
+                    .into_iter()
+                    .map(|entry| PullRow {
+                        tag: engine.review_loop_tag(&entry).or_else(|| engine.review_tag(&entry)),
+                        unseen: engine.is_unseen_review_request(&entry),
+                        entry,
+                    })
+                    .collect();
+                (group, rows)
+            })
+            .collect();
+        let (asks, unseen) = engine.review_request_counts();
+        let selected = engine.selected_project().map(|project| project.id);
+        PullBoard {
+            bands,
+            mode,
+            viewer: engine.reviews.queue.as_ref().map(|queue| queue.viewer.clone()).unwrap_or_default(),
+            error: engine.reviews.pull_requests_error.clone(),
+            queue_error: engine.reviews.queue_error.clone(),
+            unread: engine.reviews.queue.as_ref().map(|queue| queue.unread_repos.clone()).unwrap_or_default(),
+            open_here: selected.map_or(0, |id| engine.open_pull_request_count(Scope::Project(id))),
+            open_all: engine.open_pull_request_count(Scope::All),
+            asks,
+            unseen,
+            authors: names(&|people| vec![people.author.clone()]),
+            reviewers: names(&|people| people.reviewer_names()),
+        }
+    }
+
+    /// What reading the pull requests takes: a client, the branches to ask about, the
+    /// repositories whose queue is read and the searches for who is watched. The read waits on
+    /// GitHub and is made off this thread (`PullReader::read`), its answer handed to
+    /// `take_pulls`.
+    pub fn pull_reader(&mut self) -> Result<PullReader, String> {
+        let github = self.github()?;
+        let (targets, by_target, asked) = self.engine.pull_request_targets(None);
+        Ok(PullReader {
+            github,
+            targets,
+            by_target,
+            asked,
+            repos: self.engine.tracked_github_repos(),
+            watching: self.engine.review_watch_searches(),
+        })
+    }
+
+    /// Why there is no reading the pull requests at all: said where the list would be.
+    pub fn pulls_unreadable(&mut self, why: String) {
+        self.engine.reviews.pull_requests_error = Some(why);
+    }
+
+    pub fn take_pulls(&mut self, reader: &PullReader, read: PullRead) {
+        match read.lists {
+            Ok(found) => self.engine.take_pull_requests(found, &reader.by_target, &reader.asked),
+            Err(error) => self.engine.reviews.pull_requests_error = Some(self.github_failure(error)),
+        }
+        match read.queue {
+            Ok(queue) => {
+                let Api { engine, hosting, .. } = self;
+                engine.take_review_queue(queue, baboon_core::time::now_seconds(), |id| hosting.store.terminal(id).is_some());
+            }
+            Err(error) => self.engine.reviews.queue_error = Some(self.github_failure(error)),
+        }
     }
 
     /// The ticket trackers that are connected, by the name `tickets` takes.

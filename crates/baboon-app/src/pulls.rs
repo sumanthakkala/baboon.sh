@@ -1,0 +1,755 @@
+//! Git Ops' Pull Requests: every pull request behind the project's branches, and what asks for
+//! a review, in bands.
+//!
+//! One read asks GitHub for the branches' pull requests and for the review queue, off the
+//! interface's thread and off the engine's worker; the engine maps what comes back to pods,
+//! worktrees and tickets, and the page draws the bands it is handed.
+
+use crate::controls::{empty_state, segment, segmented_well, Segment};
+use crate::icons::icon;
+use crate::menu::MenuItem;
+use crate::shell::{Act, Shell};
+use crate::theme::{pt, Palette};
+use baboon_core::board::{Group, Scope};
+use baboon_core::github::{PullRequest, PullRequestState};
+use baboon_core::review_settings::Mode;
+use baboon_core::reviews::People;
+use baboon_server::api::{PullBoard, PullRow};
+use gpui::{div, prelude::*, AnyElement, Context, Div, FontWeight, Hsla, MouseButton, SharedString, Window};
+
+/// A list younger than this is shown as it is while the page is up.
+const FRESH_FOR: f64 = 120.0;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PullsAct {
+    /// Shows the list, for this project or for every one.
+    Show {
+        all: bool,
+    },
+    Mode(Mode),
+    Author(Option<String>),
+    Reviewer(Option<String>),
+    /// Opens the menu of authors, or of reviewers.
+    Pick {
+        reviewers: bool,
+    },
+    MarkSeen,
+    Refresh,
+    /// A row's right-click menu.
+    Menu(String),
+}
+
+#[derive(Default)]
+pub struct PullsView {
+    /// Every project's pull requests rather than the selected one's.
+    pub all: bool,
+    pub author: Option<String>,
+    pub reviewer: Option<String>,
+    pub board: PullBoard,
+    pub loading: bool,
+    /// When GitHub was last asked.
+    pub read_at: Option<f64>,
+    /// The clock the ages are measured against; a test fixes it.
+    pub now: Option<f64>,
+}
+
+impl PullsView {
+    pub fn now(&self) -> f64 {
+        self.now.unwrap_or_else(baboon_core::time::now_seconds)
+    }
+
+    pub fn rows(&self) -> impl Iterator<Item = &PullRow> {
+        self.board.bands.iter().flat_map(|(_, rows)| rows)
+    }
+}
+
+impl Shell {
+    fn pulls_scope(&self) -> Scope {
+        match self.snapshot.selected_project.filter(|_| !self.pulls.all) {
+            Some(id) => Scope::Project(id),
+            None => Scope::All,
+        }
+    }
+
+    /// Draws the board again from what the engine holds, without asking GitHub.
+    pub(crate) fn redraw_pulls(&mut self, cx: &mut Context<Self>) {
+        let (scope, author, reviewer) = (self.pulls_scope(), self.pulls.author.clone(), self.pulls.reviewer.clone());
+        self.ask_then(
+            cx,
+            move |api| api.pull_board(scope, author.as_deref(), reviewer.as_deref()),
+            |shell, board, cx| {
+                shell.pulls.board = board;
+                cx.notify();
+            },
+        );
+    }
+
+    /// Reads the pull requests again when the list has gone old, or at once when `force`.
+    pub fn refresh_pulls(&mut self, force: bool, cx: &mut Context<Self>) {
+        if !self.has_engine() || self.pulls.loading {
+            return;
+        }
+        let now = self.pulls.now();
+        if !force && self.pulls.read_at.is_some_and(|at| now - at < FRESH_FOR) {
+            return;
+        }
+        self.pulls.loading = true;
+        self.pulls.read_at = Some(now);
+        self.redraw_pulls(cx);
+        self.ask_then(
+            cx,
+            |api| api.pull_reader(),
+            |shell, reader, cx| {
+                let done = |shell: &mut Shell, cx: &mut Context<Shell>| {
+                    shell.pulls.loading = false;
+                    shell.redraw_pulls(cx);
+                };
+                let reader = match reader {
+                    Ok(reader) => reader,
+                    Err(why) => {
+                        shell.ask_then(cx, move |api| api.pulls_unreadable(why), move |shell, _, cx| done(shell, cx));
+                        return;
+                    }
+                };
+                cx.spawn(async move |this, cx| {
+                    let asked = reader.clone();
+                    let read = cx.background_executor().spawn(async move { asked.read() }).await;
+                    let _ = this.update(cx, |shell: &mut Shell, cx| {
+                        shell.ask_then(cx, move |api| api.take_pulls(&reader, read), move |shell, _, cx| done(shell, cx));
+                    });
+                })
+                .detach();
+            },
+        );
+        cx.notify();
+    }
+
+    pub fn pulls_act(&mut self, act: PullsAct, window: &mut Window, cx: &mut Context<Self>) {
+        match act {
+            PullsAct::Show { all } => {
+                self.gitops.pulls = true;
+                self.pulls.all = all;
+                self.redraw_pulls(cx);
+                self.refresh_pulls(false, cx);
+            }
+            PullsAct::Mode(mode) => {
+                self.pulls.board.mode = mode;
+                self.ask(move |api| api.engine.update_review_settings(|settings| settings.mode = mode));
+                self.redraw_pulls(cx);
+            }
+            PullsAct::Author(author) => {
+                self.pulls.author = author;
+                self.redraw_pulls(cx);
+            }
+            PullsAct::Reviewer(reviewer) => {
+                self.pulls.reviewer = reviewer;
+                self.redraw_pulls(cx);
+            }
+            PullsAct::Pick { reviewers } => {
+                let (names, chosen) = if reviewers {
+                    (&self.pulls.board.reviewers, &self.pulls.reviewer)
+                } else {
+                    (&self.pulls.board.authors, &self.pulls.author)
+                };
+                let pick = |name: Option<String>| Act::Pulls(if reviewers { PullsAct::Reviewer(name) } else { PullsAct::Author(name) });
+                let mut items = vec![MenuItem::checked("Anyone", chosen.is_none(), pick(None)), MenuItem::Separator];
+                for name in names {
+                    let title = if name.eq_ignore_ascii_case(&self.pulls.board.viewer) { format!("{name} (you)") } else { name.clone() };
+                    items.push(MenuItem::checked(title, chosen.as_deref() == Some(name.as_str()), pick(Some(name.clone()))));
+                }
+                self.open_menu(window.mouse_position(), items, cx);
+                return;
+            }
+            PullsAct::MarkSeen => {
+                self.pulls.board.unseen = 0;
+                self.ask(|api| {
+                    api.engine.mark_review_requests_seen();
+                });
+                self.redraw_pulls(cx);
+            }
+            PullsAct::Refresh => self.refresh_pulls(true, cx),
+            PullsAct::Menu(id) => {
+                let Some(row) = self.pulls.rows().find(|row| row.entry.id() == id) else { return };
+                let entry = &row.entry;
+                let mut items = vec![
+                    MenuItem::action("Open on GitHub", Act::OpenUrl(entry.pr.url.clone())),
+                    MenuItem::action("Copy Link", Act::CopyText(entry.pr.url.clone())),
+                    MenuItem::action(
+                        "Copy Link as Markdown",
+                        Act::CopyText(format!("[#{} {}]({})", entry.pr.number, entry.pr.title, entry.pr.url)),
+                    ),
+                ];
+                if let Some(author) = entry.people.as_ref().map(|people| people.author.clone()).filter(|author| !author.is_empty()) {
+                    items.push(MenuItem::Separator);
+                    items.push(MenuItem::action(format!("Only Pull Requests by {author}"), Act::Pulls(PullsAct::Author(Some(author)))));
+                }
+                if let Some(pod) = &entry.pod {
+                    items.push(MenuItem::Separator);
+                    items.push(MenuItem::action(
+                        format!("Open {}", pod.name()),
+                        Act::OpenPod { project: pod.project_id, slug: pod.slug.clone() },
+                    ));
+                } else if let Some(worktree) = &entry.worktree {
+                    items.push(MenuItem::Separator);
+                    items.push(MenuItem::action(
+                        format!("Open {}", worktree.folder_name()),
+                        Act::OpenWorktree { path: worktree.path.clone() },
+                    ));
+                }
+                for issue in &entry.issues {
+                    items.push(MenuItem::action(format!("Open {}", issue.identifier), Act::OpenUrl(issue.url.clone())));
+                }
+                self.open_menu(window.mouse_position(), items, cx);
+                return;
+            }
+        }
+        cx.notify();
+    }
+}
+
+// MARK: Drawing
+
+/// The one phrase a pull request wears everywhere, and its colour.
+pub fn headline(palette: &Palette, pr: &PullRequest) -> (&'static str, Hsla) {
+    match pr.state {
+        PullRequestState::Merged => ("Merged", palette.purple()),
+        PullRequestState::Closed => ("Closed", palette.red()),
+        PullRequestState::Open if pr.is_draft => ("Draft", palette.secondary()),
+        PullRequestState::Open => match pr.review_decision.as_deref() {
+            Some("APPROVED") => ("Approved", palette.green()),
+            Some("CHANGES_REQUESTED") => ("Changes requested", palette.red()),
+            Some("REVIEW_REQUIRED") => ("Review required", palette.orange()),
+            _ => ("Open", palette.green()),
+        },
+    }
+}
+
+const STATUS: f32 = 176.0;
+const PEOPLE: f32 = 170.0;
+const NUMBER: f32 = 52.0;
+const TICKET: f32 = 76.0;
+const PLACE: f32 = 176.0;
+const CHECKS: f32 = 118.0;
+const CHANGES: f32 = 96.0;
+const UPDATED: f32 = 52.0;
+
+/// Who is asked and who has answered, three at most: a mark per standing.
+fn reviewers(palette: &Palette, people: &People) -> Div {
+    let asked = &people.requested;
+    let answered = people
+        .reviews
+        .iter()
+        .filter(|review| !asked.iter().any(|name| name.eq_ignore_ascii_case(&review.author)) && review.author != people.author);
+    let all: Vec<(String, &str)> = asked
+        .iter()
+        .map(|name| (name.clone(), "ASKED"))
+        .chain(answered.map(|review| (review.author.clone(), review.state.as_str())))
+        .collect();
+    let mut line = div().flex().items_center().gap(pt(7.0)).text_size(pt(11.0)).text_color(palette.secondary());
+    if all.is_empty() {
+        return line.text_color(palette.tertiary()).child("no reviewers");
+    }
+    for (name, state) in all.iter().take(3) {
+        let (glyph, tint) = match *state {
+            "APPROVED" => ("check", palette.green()),
+            "CHANGES_REQUESTED" => ("x", palette.red()),
+            "COMMENTED" => ("bubble", palette.secondary()),
+            "ASKED" => ("circle", palette.orange()),
+            _ => ("circle", palette.secondary()),
+        };
+        let short = name.rsplit('/').next().unwrap_or(name).to_string();
+        line =
+            line.child(div().flex().flex_none().items_center().gap(pt(3.0)).child(icon(glyph).size(pt(9.0)).text_color(tint)).child(short));
+    }
+    if all.len() > 3 {
+        line = line.child(div().text_color(palette.tertiary()).child(format!("+{}", all.len() - 3)));
+    }
+    line
+}
+
+/// Lines added and deleted, five blocks split between them, and how many files.
+fn changes(palette: &Palette, pr: &PullRequest) -> Div {
+    let (Some(added), Some(deleted)) = (pr.additions, pr.deletions) else {
+        return div().flex_none().w(pt(CHANGES)).text_size(pt(11.0)).text_color(palette.tertiary()).child("—");
+    };
+    let total = added + deleted;
+    let green = if total == 0 { 0 } else { ((added as f64 / total as f64) * 5.0).round() as usize };
+    let mut blocks = div().flex().gap(pt(1.5));
+    for index in 0..5 {
+        let tint = if total == 0 {
+            palette.primary(0.14)
+        } else if index < green {
+            palette.green()
+        } else {
+            palette.red()
+        };
+        blocks = blocks.child(div().size(pt(7.0)).rounded(pt(1.5)).bg(tint));
+    }
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .gap(pt(3.0))
+        .w(pt(CHANGES))
+        .text_size(pt(11.5))
+        .child(
+            div()
+                .flex()
+                .gap(pt(6.0))
+                .font_weight(FontWeight::MEDIUM)
+                .child(div().text_color(palette.green()).child(format!("+{added}")))
+                .child(div().text_color(palette.red()).child(format!("−{deleted}"))),
+        )
+        .child(div().flex().items_center().gap(pt(6.0)).child(blocks).children(pr.changed_files.map(|files| {
+            div().text_size(pt(10.5)).text_color(palette.tertiary()).child(format!("{files} file{}", if files == 1 { "" } else { "s" }))
+        })))
+}
+
+/// CI in one shape: the tick or the cross, passed of total, conflicts and comments.
+fn checks(palette: &Palette, pr: &PullRequest) -> Div {
+    let mut line = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(pt(6.0))
+        .w(pt(CHECKS))
+        .overflow_hidden()
+        .text_size(pt(11.5))
+        .text_color(palette.secondary());
+    match &pr.checks {
+        Some(summary) if summary.total > 0 => {
+            let (glyph, tint) = if summary.failed > 0 {
+                ("x", palette.red())
+            } else if summary.pending > 0 {
+                ("clock", palette.orange())
+            } else {
+                ("check", palette.green())
+            };
+            line = line.child(icon(glyph).size(pt(11.0)).text_color(tint)).child(format!("{}/{}", summary.passed, summary.total));
+        }
+        // Only the roll-up is known: the word for it.
+        Some(summary) if summary.rollup.is_some() => {
+            let (glyph, tint, word) = match summary.rollup.as_deref() {
+                Some("SUCCESS") => ("check", palette.green(), "passing"),
+                Some("FAILURE" | "ERROR") => ("x", palette.red(), "failing"),
+                _ => ("clock", palette.orange(), "running"),
+            };
+            line = line.child(icon(glyph).size(pt(11.0)).text_color(tint)).child(word);
+        }
+        _ => line = line.child(div().text_color(palette.tertiary()).child("no checks")),
+    }
+    if pr.mergeable.as_deref() == Some("CONFLICTING") {
+        line = line.child(div().text_color(palette.red()).child("conflicts"));
+    }
+    if pr.comments > 0 {
+        line = line.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(pt(2.0))
+                .child(icon("bubble").size(pt(10.0)).text_color(palette.tertiary()))
+                .child(pr.comments.to_string()),
+        );
+    }
+    line
+}
+
+fn row(shell: &Shell, row: &PullRow, all_projects: bool, cx: &mut Context<Shell>) -> AnyElement {
+    let palette = &shell.palette;
+    let entry = &row.entry;
+    let pr = &entry.pr;
+    let (phrase, tint) = headline(palette, pr);
+    let asks = entry.review_status().is_ask() || entry.review_status().tag().is_none();
+    let status = div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .gap(pt(2.0))
+        .w(pt(STATUS))
+        .overflow_hidden()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(pt(6.0))
+                .child(div().flex_none().size(pt(7.0)).rounded_full().bg(tint))
+                .child(div().truncate().text_size(pt(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(tint).child(phrase))
+                .when(pr.is_draft && phrase != "Draft", |this| {
+                    this.child(div().text_size(pt(10.5)).text_color(palette.secondary()).child("draft"))
+                }),
+        )
+        .children(row.tag.clone().filter(|_| pr.state == PullRequestState::Open).map(|tag| {
+            div()
+                .flex()
+                .items_center()
+                .gap(pt(5.0))
+                .pl(pt(13.0))
+                .when(row.unseen, |this| this.child(div().flex_none().size(pt(7.0)).rounded_full().bg(palette.accent)))
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(pt(11.0))
+                        .when(asks, |this| this.font_weight(FontWeight::SEMIBOLD).text_color(palette.accent))
+                        .when(!asks, |this| this.text_color(palette.secondary()))
+                        .child(tag),
+                )
+        }));
+    let people = match entry.people.as_ref().filter(|people| !people.author.is_empty()) {
+        Some(people) => div()
+            .flex()
+            .flex_col()
+            .gap(pt(2.0))
+            .child(div().truncate().text_size(pt(12.5)).font_weight(FontWeight::MEDIUM).child(people.author.clone()))
+            .child(reviewers(palette, people)),
+        None => div().text_color(palette.tertiary()).child("—"),
+    }
+    .flex_none()
+    .w(pt(PEOPLE))
+    .overflow_hidden();
+    let branch = entry.branch();
+    let title = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .gap(pt(2.0))
+        .child(div().truncate().text_size(pt(13.0)).child(entry.display_title()))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(pt(4.0))
+                .text_size(pt(11.0))
+                .text_color(palette.secondary())
+                .when(!branch.is_empty(), |this| {
+                    this.child(icon("branch").size(pt(10.0)).text_color(palette.secondary()))
+                        .child(div().truncate().font_family("Menlo").child(branch.clone()))
+                })
+                .when(branch.is_empty(), |this| this.child(" ")),
+        );
+    let ticket = match entry.issues.first() {
+        Some(issue) => div()
+            .flex()
+            .gap(pt(4.0))
+            .child(
+                div()
+                    .truncate()
+                    .text_size(pt(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(palette.accent)
+                    .child(issue.identifier.clone()),
+            )
+            .when(entry.issues.len() > 1, |this| {
+                this.child(div().text_size(pt(10.5)).text_color(palette.secondary()).child(format!("+{}", entry.issues.len() - 1)))
+            }),
+        None => div().text_color(palette.tertiary()).child("—"),
+    }
+    .flex_none()
+    .w(pt(TICKET))
+    .overflow_hidden();
+    let project = entry.project.as_ref().filter(|_| all_projects).map(|project| format!("{} / ", project.name));
+    let place: AnyElement = if let Some(pod) = &entry.pod {
+        let (project_id, slug) = (pod.project_id, pod.slug.clone());
+        div()
+            .id(SharedString::from(format!("pull-pod-{}", entry.id())))
+            .flex()
+            .items_center()
+            .gap(pt(4.0))
+            .text_size(pt(11.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(palette.accent)
+            .cursor_pointer()
+            .child(icon("grid").size(pt(10.0)).text_color(palette.accent))
+            .child(div().truncate().child(pod.name().to_string()))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.run(Act::OpenPod { project: project_id, slug: slug.clone() }, window, cx)
+            }))
+            .into_any_element()
+    } else if let Some(worktree) = &entry.worktree {
+        let path = worktree.path.clone();
+        div()
+            .id(SharedString::from(format!("pull-worktree-{}", entry.id())))
+            .truncate()
+            .text_size(pt(11.0))
+            .text_color(palette.secondary())
+            .cursor_pointer()
+            .child(worktree.folder_name())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.run(Act::OpenWorktree { path: path.clone() }, window, cx)
+            }))
+            .into_any_element()
+    } else {
+        div().text_size(pt(11.0)).text_color(palette.tertiary()).child("no pod").into_any_element()
+    };
+    let place = div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .gap(pt(2.0))
+        .w(pt(PLACE))
+        .overflow_hidden()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(pt(4.0))
+                .text_size(pt(12.5))
+                .children(project.map(|project| div().flex_none().text_color(palette.secondary()).child(project)))
+                .child(icon("box").size(pt(10.0)).text_color(palette.secondary()))
+                .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(entry.repo_name.clone())),
+        )
+        .child(place);
+    let updated = pr
+        .updated_at
+        .as_deref()
+        .and_then(baboon_core::time::parse_iso)
+        .map(|at| crate::graph::ago(shell.pulls.now() as i64, at as i64))
+        .unwrap_or_default();
+    let (url, id) = (pr.url.clone(), entry.id());
+    div()
+        .id(SharedString::from(format!("pull-{}", entry.id())))
+        .flex()
+        .items_center()
+        .gap(pt(12.0))
+        .w_full()
+        .h(pt(46.0))
+        .px(pt(12.0))
+        .rounded(pt(7.0))
+        .cursor_pointer()
+        .hover(|style| style.bg(palette.primary(0.05)))
+        .child(status)
+        .child(people)
+        .child(
+            div()
+                .flex_none()
+                .w(pt(NUMBER))
+                .text_right()
+                .text_size(pt(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(format!("#{}", pr.number)),
+        )
+        .child(title)
+        .child(ticket)
+        .child(place)
+        .child(checks(palette, pr))
+        .child(changes(palette, pr))
+        .child(div().flex_none().w(pt(UPDATED)).text_right().text_size(pt(11.0)).text_color(palette.tertiary()).child(updated))
+        .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenUrl(url.clone()), window, cx)))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, _, window, cx| this.run(Act::Pulls(PullsAct::Menu(id.clone())), window, cx)),
+        )
+        .into_any_element()
+}
+
+fn columns(palette: &Palette) -> Div {
+    let head = |title: &'static str, width: f32| div().flex_none().w(pt(width)).child(title);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(pt(12.0))
+        .w_full()
+        .h(pt(26.0))
+        .px(pt(32.0))
+        .text_size(pt(10.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(palette.tertiary())
+        .child(head("STATUS", STATUS))
+        .child(head("AUTHOR · REVIEWERS", PEOPLE))
+        .child(head("", NUMBER))
+        .child(div().flex_1().child("PULL REQUEST"))
+        .child(head("TICKET", TICKET))
+        .child(head("REPOSITORY · POD", PLACE))
+        .child(head("CHECKS", CHECKS))
+        .child(head("CHANGES", CHANGES))
+        .child(head("", UPDATED))
+}
+
+fn people_menu(palette: &Palette, title: &str, chosen: Option<&str>, reviewers: bool, cx: &mut Context<Shell>) -> AnyElement {
+    div()
+        .id(SharedString::from(format!("pulls-filter-{title}")))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(pt(5.0))
+        .h(pt(24.0))
+        .px(pt(9.0))
+        .rounded_full()
+        .border_1()
+        .border_color(if chosen.is_some() { palette.accent.opacity(0.6) } else { palette.primary(0.12) })
+        .text_size(pt(12.0))
+        .text_color(if chosen.is_some() { palette.accent } else { palette.secondary() })
+        .cursor_pointer()
+        .hover(|style| style.bg(palette.primary(0.06)))
+        .child(match chosen {
+            Some(name) => format!("{title}: {name}"),
+            None => title.to_string(),
+        })
+        .child(icon("chevron-down").size(pt(10.0)).text_color(palette.secondary()))
+        .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Pulls(PullsAct::Pick { reviewers }), window, cx)))
+        .into_any_element()
+}
+
+fn filter_bar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
+    let palette = &shell.palette;
+    let view = &shell.pulls;
+    let board = &view.board;
+    let mut modes = segmented_well(palette);
+    for mode in Mode::ALL {
+        let title =
+            if mode == Mode::Review && board.asks > 0 { format!("{} · {}", mode.title(), board.asks) } else { mode.title().to_string() };
+        let one = Segment {
+            id: SharedString::from(format!("pulls-mode-{}", mode.raw())),
+            title: title.into(),
+            icon: None,
+            selected: board.mode == mode,
+        };
+        modes = modes.child(
+            segment(palette, &one, false, 22.0)
+                .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Pulls(PullsAct::Mode(mode)), window, cx))),
+        );
+    }
+    let problem =
+        board.queue_error.as_ref().map(|error| format!("Authors, reviewers and review requests could not be read: {error}")).or_else(
+            || {
+                (!board.unread.is_empty()).then(|| {
+                    format!(
+                        "{} repositor{} could not be read; their rows are from the last read",
+                        board.unread.len(),
+                        if board.unread.len() == 1 { "y" } else { "ies" }
+                    )
+                })
+            },
+        );
+    let mut bar = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(pt(10.0))
+        .w_full()
+        .h(pt(38.0))
+        .px(pt(20.0))
+        .child(modes)
+        .child(people_menu(palette, "Author", view.author.as_deref(), false, cx))
+        .child(people_menu(palette, "Reviewer", view.reviewer.as_deref(), true, cx))
+        .child(div().flex_1());
+    if let Some(problem) = problem {
+        bar = bar.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(pt(5.0))
+                .max_w(pt(420.0))
+                .text_size(pt(11.5))
+                .text_color(palette.orange())
+                .child(icon("warning").size(pt(12.0)).text_color(palette.orange()))
+                .child(div().truncate().child(problem)),
+        );
+    }
+    if board.unseen > 0 {
+        bar = bar.child(
+            div()
+                .id("pulls-mark-seen")
+                .text_size(pt(12.5))
+                .text_color(palette.accent)
+                .cursor_pointer()
+                .child(format!("Mark {} Seen", board.unseen))
+                .on_click(cx.listener(|this, _, window, cx| this.run(Act::Pulls(PullsAct::MarkSeen), window, cx))),
+        );
+    }
+    bar
+}
+
+pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
+    let palette = &shell.palette;
+    let view = &shell.pulls;
+    let board = &view.board;
+    let freshness = if view.loading {
+        "Reading…".to_string()
+    } else {
+        view.read_at
+            .map(|at| match crate::graph::ago(view.now() as i64, at as i64).as_str() {
+                "now" => "updated just now".to_string(),
+                other => format!("updated {other} ago"),
+            })
+            .unwrap_or_default()
+    };
+    let head = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(pt(10.0))
+        .w_full()
+        .h(pt(52.0))
+        .px(pt(20.0))
+        .border_b_1()
+        .border_color(palette.primary(0.08))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .child(div().text_size(pt(15.0)).font_weight(FontWeight::SEMIBOLD).child("Pull Requests"))
+                .child(div().text_size(pt(11.0)).text_color(palette.secondary()).child(if view.all {
+                    "Every project"
+                } else {
+                    "This project"
+                })),
+        )
+        .child(div().text_size(pt(11.0)).text_color(palette.tertiary()).child(freshness));
+    let mut body = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .child(head)
+        .child(filter_bar(shell, cx))
+        .child(crate::controls::divider(palette));
+    if board.bands.is_empty() {
+        let (title, message) = match (&board.error, view.loading, board.mode) {
+            (Some(error), _, _) => ("Could not read GitHub".to_string(), error.clone()),
+            (None, true, _) => ("Reading pull requests…".to_string(), String::new()),
+            (None, false, Mode::Review) => (
+                "Nothing asks for your review".to_string(),
+                "Pull requests that request you, or the people and teams you watch, are listed here.".to_string(),
+            ),
+            (None, false, _) => ("No pull requests".to_string(), "None of the branches checked out here has a pull request.".to_string()),
+        };
+        return body.child(empty_state(palette, if board.error.is_some() { "warning" } else { "pull-request" }, &title, &message, None));
+    }
+    if let Some(error) = &board.error {
+        body = body.child(
+            div().px(pt(20.0)).py(pt(6.0)).text_size(pt(12.0)).text_color(palette.orange()).child(format!("Could not refresh: {error}")),
+        );
+    }
+    let mut list = div().flex().flex_col().w_full().px(pt(20.0)).pb(pt(16.0));
+    for (group, rows) in &board.bands {
+        let tint = match group {
+            Group::Open | Group::AskedOfYou => palette.green(),
+            Group::Merged => palette.purple(),
+            Group::Closed => palette.red(),
+            Group::Watched | Group::NewCommits => palette.orange(),
+            Group::Draft | Group::ReviewedByYou => palette.secondary(),
+        };
+        list = list.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(pt(7.0))
+                .pt(pt(14.0))
+                .pb(pt(4.0))
+                .px(pt(12.0))
+                .child(div().size(pt(7.0)).rounded_full().bg(tint))
+                .child(div().text_size(pt(12.5)).font_weight(FontWeight::SEMIBOLD).child(group.title()))
+                .child(div().text_size(pt(11.0)).text_color(palette.tertiary()).child(rows.len().to_string())),
+        );
+        for each in rows {
+            list = list.child(row(shell, each, view.all, cx));
+        }
+    }
+    body.child(columns(palette)).child(div().id("pulls-scroll").flex_1().min_h_0().w_full().overflow_y_scroll().child(list))
+}

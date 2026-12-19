@@ -210,6 +210,7 @@ pub enum Act {
     Repos(crate::repos::ReposAct),
     Burn(crate::burn::BurnAct),
     GitOps(crate::gitops::GitOpsAct),
+    Pulls(crate::pulls::PullsAct),
     StopProcess {
         pid: i32,
         force: bool,
@@ -291,6 +292,8 @@ pub struct Shell {
     pub burn: crate::burn::BurnView,
     /// Git Ops: the deploys of the project's GitHub repositories.
     pub gitops: crate::gitops::GitOpsView,
+    /// Git Ops' pull requests and review requests.
+    pub pulls: crate::pulls::PullsView,
     /// A divider between panes being dragged: the split's shares as they are under the pointer.
     pub divider_drag: Option<DividerDrag>,
     /// What the window holds about each worktree's changes, by the worktree's path.
@@ -356,6 +359,7 @@ impl Shell {
             repos_dirty_only: false,
             burn: crate::burn::BurnView::default(),
             gitops: crate::gitops::GitOpsView::default(),
+            pulls: crate::pulls::PullsView::default(),
             changes: Default::default(),
             files: Default::default(),
             talks: Default::default(),
@@ -413,6 +417,7 @@ impl Shell {
         }
         if view == MainView::GitOps {
             self.refresh_gitops(false, cx);
+            self.refresh_pulls(false, cx);
         }
     }
 
@@ -746,6 +751,10 @@ impl Shell {
             }
             Act::CopyText(text) => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                return;
+            }
+            Act::Pulls(act) => {
+                self.pulls_act(act, window, cx);
                 return;
             }
             Act::GitOps(act) => {
