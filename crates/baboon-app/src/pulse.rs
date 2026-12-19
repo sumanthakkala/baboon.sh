@@ -367,24 +367,29 @@ impl Shell {
 
 /// The room a clock takes in the top bar, in points: its time, its city, its padding.
 pub fn bar_clock_width(face: &ClockFace, now: i64) -> f32 {
-    21.0 + face.hour_minute(now).chars().count() as f32 * 7.8 + 6.0 + (face.city.chars().count() as f32 * 6.5).min(110.0)
+    baboon_core::toolbar::clock_width(&face.hour_minute(now), &face.city)
+}
+
+/// A reading as the More menu names it when the strip has no room for it: its title, its
+/// figure, and a mark when it is high.
+pub fn bar_reading_line(shell: &Shell, stat: Stat) -> String {
+    if stat == Stat::Bluetooth {
+        let devices = shell.pulse.bluetooth.reporting();
+        let mark = if shell.pulse.bluetooth.worst_level() == Level::Alert { " ⚠︎" } else { "" };
+        if devices.is_empty() {
+            return "Bluetooth batteries: none reporting".to_string();
+        }
+        let each: Vec<String> = devices.iter().map(|device| format!("{} {}%", device.name, device.percent().unwrap_or(0))).collect();
+        return format!("{}{mark}", each.join(" · "));
+    }
+    let snapshot = &shell.pulse.state.snapshot;
+    let mark = if snapshot.level(stat, &shell.pulse.limits) == Level::Alert { " ⚠︎" } else { "" };
+    format!("{}: {}{mark}", stat.title(), snapshot.value(stat).unwrap_or_else(|| "—".into()))
 }
 
 /// The room a reading takes in the top bar: its glyph, the widest value it can show, the gap.
 pub fn bar_stat_width(stat: Stat) -> f32 {
-    22.0 + stat.widest().chars().count() as f32 * 7.4
-}
-
-/// How many of `widths` fit in `room`, in order.
-pub fn bar_fit(widths: &[f32], room: f32) -> usize {
-    let mut used = 0.0;
-    widths
-        .iter()
-        .take_while(|width| {
-            used += **width;
-            used <= room
-        })
-        .count()
+    baboon_core::toolbar::stat_width(stat.widest())
 }
 
 /// The clocks the top bar shows, when the deck's tab is on and the setting asks for them.

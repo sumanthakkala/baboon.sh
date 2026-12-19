@@ -8,15 +8,14 @@ use crate::menu::MenuItem;
 use crate::shell::{Act, Shell};
 use crate::theme::pt;
 use crate::tip::Tipped;
+use baboon_core::toolbar::{Density, Inventory, Layout};
 use baboon_core::window::{self as selection, MainView};
 use gpui::{div, prelude::*, px, Context, Div, FontWeight, MouseButton, SharedString, Window};
 
 /// The bar's height in points at actual size.
 pub const HEIGHT: f32 = 44.0;
 /// The room the window's own close, minimize and zoom buttons take, which the zoom does not scale.
-pub const TRAFFIC_LIGHTS: f32 = 78.0;
-/// Room kept in hand when fitting the bar: folding early is fine, overlapping is not.
-const SLACK: f32 = 24.0;
+pub const TRAFFIC_LIGHTS: f32 = baboon_core::toolbar::TRAFFIC_LIGHTS;
 
 pub fn glyph(view: MainView) -> &'static str {
     match view {
@@ -30,38 +29,94 @@ pub fn glyph(view: MainView) -> &'static str {
     }
 }
 
+/// What the bar holds right now, for `Layout` to measure.
+pub fn inventory(shell: &Shell) -> Inventory {
+    let now = shell.pulse.now() as i64;
+    Inventory {
+        project_name: shell.snapshot.selected().map(|project| project.name.clone()).unwrap_or_else(|| "Baboon.sh".to_string()),
+        clocks: crate::pulse::bar_faces(shell).iter().map(|face| crate::pulse::bar_clock_width(face, now)).collect(),
+        stats: crate::pulse::bar_stats(shell).iter().map(|stat| crate::pulse::bar_stat_width(*stat)).collect(),
+        tab_titles: shell.selection.available.iter().map(|view| view.title().to_string()).collect(),
+        has_filter: shell.selection.workbench.is_none() && shell.selection.main_view.has_filter(),
+        has_terminal: shell.snapshot.selected().is_some(),
+        has_activity: !shell.operations.list().is_empty(),
+        zoom_percent: selection::zoom_percent(shell.snapshot.zoom),
+    }
+}
+
+/// The bar's layout in a window `width` pixels wide: the fullest that fits at the zoom.
+pub fn layout(shell: &Shell, width: f32) -> Layout {
+    let zoom = shell.snapshot.zoom;
+    Layout::resolve(width / zoom as f32, zoom, &inventory(shell))
+}
+
+/// The right-hand buttons when the bar folds, as one menu that names every one of them: awake,
+/// the theme, the palette, a terminal, Settings — and the readings the strip had no room for.
+/// Nothing goes missing because the window got narrow.
+pub fn more_menu(shell: &Shell, layout: &Layout) -> Vec<MenuItem> {
+    use baboon_core::settings_catalog::Tab;
+    let settings = |tab| Act::Settings(crate::settings::SettingsAct::Open(Some(tab)));
+    let mut items = vec![
+        MenuItem::action(
+            if shell.pulse.awake.requested { "Stop Keeping Awake" } else { "Keep Awake" },
+            Act::Pulse(crate::pulse::PulseAct::ToggleAwake),
+        ),
+        MenuItem::action("Awake Options…", settings(Tab::KeepAwake)),
+        MenuItem::Separator,
+    ];
+    let favorites: Vec<&baboon_core::themes::Theme> =
+        shell.snapshot.favorite_themes.iter().filter_map(|id| baboon_core::themes::find(id)).collect();
+    let mut themes: Vec<MenuItem> = favorites
+        .iter()
+        .map(|theme| MenuItem::checked(theme.name.to_string(), theme.id == shell.snapshot.theme_id, Act::SetTheme(theme.id.to_string())))
+        .collect();
+    if !themes.is_empty() {
+        themes.push(MenuItem::Separator);
+    }
+    themes.push(MenuItem::action("Edit Favourites…", settings(Tab::Appearance)));
+    // Nothing to cycle to with one favourite that is already on.
+    let another = favorites.iter().any(|theme| theme.id != shell.snapshot.theme_id);
+    items.push(MenuItem::Action {
+        title: "Next Favourite Theme".into(),
+        glyph: None,
+        checked: false,
+        enabled: another,
+        act: Act::CycleTheme,
+    });
+    items.push(MenuItem::Submenu { title: "Theme".into(), items: themes });
+    items.push(MenuItem::Separator);
+    // The deck's readings the bar had no room for: each with its figure, opening the deck.
+    let stats = crate::pulse::bar_stats(shell);
+    let hidden = &stats[layout.stat_limit(stats.len())..];
+    for stat in hidden {
+        items.push(MenuItem::action(crate::pulse::bar_reading_line(shell, *stat), Act::ShowMainView(MainView::PulseDeck)));
+    }
+    if !hidden.is_empty() {
+        items.push(MenuItem::Separator);
+    }
+    items.push(MenuItem::action("Jump to Anything…", Act::Jump(crate::jump::JumpAct::Toggle)));
+    if let Some(project) = shell.snapshot.selected() {
+        items.push(MenuItem::action("Open a Terminal at the Project", Act::OpenInTerminal(vec![project.root_path.clone()])));
+    }
+    items.push(MenuItem::Separator);
+    items.push(MenuItem::action("Settings…", Act::Settings(crate::settings::SettingsAct::Open(None))));
+    items
+}
+
 pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
     let zoom = shell.snapshot.zoom;
-    let width = f32::from(window.viewport_size().width) / zoom as f32;
-    // A fit, not a breakpoint: the switcher is centred, so each side has half of what it leaves,
-    // and it folds to glyphs when the wider side would not fit beside its titles.
-    let titled: f32 = shell.selection.available.iter().map(|view| view.title().len() as f32 * 7.6 + 46.0).sum::<f32>() + 8.0;
+    // A fit, not a breakpoint: the parts are measured and the fullest layout that fits is used
+    // (`baboon_core::toolbar`). The deck's clocks sit after the project and its readings before
+    // the zoom, as many of each as their side has room for.
+    let layout = layout(shell, f32::from(window.viewport_size().width));
+    let (folds, tight) = (layout.folds(), layout.density == Density::Tight);
     let has_filter = shell.selection.workbench.is_none() && shell.selection.main_view.has_filter();
-    // The deck's clocks sit after the project and its readings before the zoom, as many of
-    // each as their side has room for; one clock and two readings are worth folding for.
-    let now = shell.pulse.now() as i64;
     let faces = crate::pulse::bar_faces(shell);
     let stats = crate::pulse::bar_stats(shell);
-    let clock_widths: Vec<f32> = faces.iter().map(|face| crate::pulse::bar_clock_width(face, now)).collect();
-    let stat_widths: Vec<f32> = stats.iter().map(|stat| crate::pulse::bar_stat_width(*stat)).collect();
-    let strip = |widths: &[f32]| if widths.is_empty() { 0.0 } else { widths.iter().sum::<f32>() + 26.0 };
-    // The terminal button is there with a project.
-    let terminal = if shell.snapshot.selected().is_some() { 34.0 } else { 0.0 };
-    let activity = if shell.operations.list().is_empty() { 0.0 } else { 34.0 };
-    let (left, right) = (TRAFFIC_LIGHTS + 250.0, terminal + activity + if has_filter { 430.0 } else { 240.0 });
-    let side = (left + strip(&clock_widths[..clock_widths.len().min(1)])).max(right + strip(&stat_widths[..stat_widths.len().min(2)]));
-    let folds = titled + 2.0 * side + SLACK > width;
-    // Folded and still short of room: the filter becomes its glyph, as the More menu would hold it.
-    let glyphs = shell.selection.available.len() as f32 * 36.0 + 8.0;
-    let tight = folds && glyphs + 2.0 * (if has_filter { 400.0 } else { 240.0 }) + SLACK > width;
     let showing_page = shell.selection.workbench.is_none();
-    let half = (width - if folds { glyphs } else { titled }) / 2.0 - SLACK / 2.0;
-    let clocks = if tight { 0 } else { crate::pulse::bar_fit(&clock_widths, half - left - 10.0) };
-    let room = half - if tight { 240.0 } else { right - if folds && has_filter { 60.0 } else { 0.0 } } - 26.0;
-    let readings = crate::pulse::bar_fit(&stat_widths, room - if stats.len() > 1 { 24.0 } else { 0.0 })
-        .max(crate::pulse::bar_fit(&stat_widths, room).min(1));
-    let readings = if crate::pulse::bar_fit(&stat_widths, room) == stats.len() { stats.len() } else { readings };
+    let clocks = layout.clock_limit().min(faces.len());
+    let readings = layout.stat_limit(stats.len());
 
     // The project, with the menu of every project behind it.
     let project_name = shell.snapshot.selected().map(|project| project.name.clone()).unwrap_or_else(|| "Baboon.sh".to_string());
@@ -154,7 +209,7 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
                 .flex_none()
                 .items_center()
                 .gap(pt(6.0))
-                .w(pt(if folds { 120.0 } else { 180.0 }))
+                .w(pt(layout.filter_width().unwrap_or(120.0)))
                 .h(pt(28.0))
                 .px(pt(10.0))
                 .rounded_full()
@@ -270,8 +325,28 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
                 .on_click(cx.listener(|this, _, window, cx| this.run(Act::Sheet(crate::sheets::SheetAct::Activity), window, cx))),
         );
     }
+    // Refresh is never folded: it is what the eye goes to after something changed outside.
+    actions = actions.child(
+        icon_button(palette, "refresh-button", "refresh", 15.0)
+            .tip(palette, "Refresh\nWorktrees, new repositories, pull requests, windows · ⌘R")
+            .on_click(cx.listener(|this, _, window, cx| this.run(Act::Refresh, window, cx))),
+    );
+    if folds {
+        // Drawn as its neighbours are, so the folded bar is still one row of the same buttons.
+        actions = actions.child(
+            icon_button(palette, "more-button", "more", 16.0)
+                .tip(
+                    palette,
+                    "More\nKeep awake, the theme, jump to anything, a terminal, Settings — what the bar has no room for at this width",
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let items = more_menu(this, &layout);
+                    this.open_menu(window.mouse_position(), items, cx);
+                })),
+        );
+    }
     // A terminal at the project's root: the default one, or the chooser the first time.
-    if let Some(root) = shell.snapshot.selected().map(|project| project.root_path.clone()).filter(|_| !tight) {
+    if let Some(root) = shell.snapshot.selected().map(|project| project.root_path.clone()).filter(|_| !folds) {
         let menu_root = root.clone();
         actions = actions.child(
             icon_button(palette, "terminal-button", "terminal", 16.0)
@@ -286,11 +361,9 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
                 ),
         );
     }
-    if !tight {
+    if !folds {
         actions = actions.child(crate::awake_controls::button(shell, "awake-button", 16.0, false, cx));
-    }
-    actions =
-        actions
+        actions = actions
             .child(
                 icon_button(palette, "theme-button", "brush", 16.0)
                     .tip(palette, "Next theme\nEvery theme is in Settings → Appearance")
@@ -301,14 +374,10 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
                     .tip(palette, "Jump to anything\n⌘P")
                     .on_click(cx.listener(|this, _, window, cx| this.run(Act::Jump(crate::jump::JumpAct::Toggle), window, cx))),
             )
-            .child(
-                icon_button(palette, "refresh-button", "refresh", 15.0)
-                    .tip(palette, "Refresh\nWorktrees, new repositories, pull requests, windows · ⌘R")
-                    .on_click(cx.listener(|this, _, window, cx| this.run(Act::Refresh, window, cx))),
-            )
             .child(icon_button(palette, "settings-button", "gear", 16.0).tip(palette, "Settings\n⌘,").on_click(
                 cx.listener(|this, _, window, cx| this.run(Act::Settings(crate::settings::SettingsAct::Open(None)), window, cx)),
             ));
+    }
 
     div()
         .flex()

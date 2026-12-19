@@ -81,6 +81,7 @@ pub mod terminals;
 pub mod themes;
 pub mod tickets;
 pub mod time;
+pub mod toolbar;
 pub mod transcript;
 pub mod update;
 pub mod usage;

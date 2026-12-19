@@ -5570,3 +5570,43 @@ fn several_pods_chosen_on_the_page_are_deleted_as_one() {
     drop(window);
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// The top bar is a fit: wide it shows every button and the tabs' titles; narrow it folds the
+/// switcher to glyphs and the buttons into one More menu that still names every one of them.
+#[test]
+fn a_narrow_top_bar_folds_its_buttons_into_a_menu_that_names_them_all() {
+    use baboon_core::toolbar::Density;
+    let mut wide = Driven::open(1700.0, 700.0, fixture("cursor-dark", ProjectScope::Current), |_| {});
+    let layout = wide.read(|shell| baboon_app::topbar::layout(shell, 1700.0));
+    assert!(!layout.folds(), "{layout:?}");
+    drop(wide);
+
+    let mut window = Driven::open(900.0, 700.0, fixture("cursor-dark", ProjectScope::Current), |_| {});
+    let layout = window.read(|shell| baboon_app::topbar::layout(shell, 900.0));
+    assert!(layout.folds(), "{layout:?}");
+    // The same window zoomed in has fewer points to lay the bar out in, and never holds more.
+    let zoomed = window.read(|shell| {
+        let mut inventory = baboon_app::topbar::inventory(shell);
+        inventory.zoom_percent = "120%".into();
+        baboon_core::toolbar::Layout::resolve(900.0 / 1.2, 1.2, &inventory)
+    });
+    assert!(zoomed.density <= layout.density);
+    let titles = window
+        .read(move |shell| baboon_app::topbar::more_menu(shell, &layout).iter().map(|item| item.title().to_string()).collect::<Vec<_>>());
+    for expected in [
+        "Keep Awake",
+        "Awake Options…",
+        "Next Favourite Theme",
+        "Theme",
+        "Jump to Anything…",
+        "Open a Terminal at the Project",
+        "Settings…",
+    ] {
+        assert!(titles.iter().any(|title| title == expected), "{expected} is in the More menu: {titles:?}");
+    }
+    window.settle();
+    window.picture("topbar-folded");
+    // Narrower still, the filter is a glyph and the clocks are gone.
+    let tight = window.read(|shell| baboon_app::topbar::layout(shell, 560.0));
+    assert_eq!((tight.density, tight.clock_limit(), tight.filter_width()), (Density::Tight, 0, None));
+}
