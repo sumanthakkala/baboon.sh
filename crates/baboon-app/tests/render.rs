@@ -915,6 +915,78 @@ fn log_lines() -> Vec<String> {
 }
 
 #[test]
+fn a_sessions_context_and_spend_stand_at_the_head_of_its_page_and_open_their_accounts() {
+    use baboon_app::indicators::{About, Popover};
+    use baboon_core::pricing::Tokens;
+    use baboon_core::spend::{CompactionRecord, ContextUsage, SessionContext, SpendShare};
+    let mut snapshot = busy("cursor-dark");
+    let api = snapshot.running.keys().next().unwrap().clone();
+    let now = snapshot.minute as f64 * 60.0;
+    let session = snapshot.running.get_mut(&api).unwrap()[0].session.as_mut().unwrap();
+    session.model = Some("claude-fable-5-2".into());
+    session.effort = Some("high".into());
+    session.context = Some(SessionContext {
+        usage: ContextUsage {
+            used: 412_000,
+            input: 6_000,
+            cached: 390_000,
+            cache_creation: 16_000,
+            output: 2_400,
+            thinking: 900,
+            at: Some(now - 120.0),
+        },
+        window: Some(1_000_000),
+        window_reported: false,
+        totals: None,
+    });
+    session.compactions = 2;
+    session.last_compaction = Some(now - 3_600.0);
+    session.last_compaction_record = Some(CompactionRecord {
+        trigger: Some("auto".into()),
+        before: Some(960_000),
+        after: Some(41_000),
+        dropped_so_far: Some(1_800_000),
+    });
+    session.spend.own = SpendShare {
+        tokens: Tokens { input: 900_000, cache_read: 310_000_000, cache_write: 7_000_000, output: 1_100_000, reasoning: 300_000 },
+        requests: 842,
+        cost_usd: 512.4,
+        ..Default::default()
+    };
+    session.spend.subagents = SpendShare {
+        tokens: Tokens { input: 40_000, cache_read: 2_000_000, output: 60_000, ..Default::default() },
+        requests: 31,
+        cost_usd: 4.1,
+        ..Default::default()
+    };
+    let id = session.id();
+    let target = pod_target(&snapshot);
+    let pod = target.clone();
+    let mut window = Driven::open(1400.0, 1000.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+
+    // The Overview carries the pod's figure: every session its worktrees have had.
+    let paths: Vec<String> = window.read(|shell| shell.snapshot.running.keys().cloned().collect());
+    let spent = window.read(move |shell| baboon_app::indicators::spend_in(shell, &paths));
+    assert_eq!(baboon_app::indicators::pod_tokens(&spent), 321_100_000);
+    window.picture("spend-overview");
+    let at = gpui::point(px(700.0), px(300.0));
+    window.run(baboon_app::Act::Popover(Some(Popover { position: at, about: About::PodSpend { target: pod.clone() } })));
+    window.picture("spend-pod-account");
+    // Asked for again, the account goes away.
+    window.run(baboon_app::Act::Popover(Some(Popover { position: at, about: About::PodSpend { target: pod } })));
+    assert!(window.read(|shell| shell.popover.is_none()));
+
+    // The session's page: the ring with its share, the figure, and each one's account.
+    window.run(baboon_app::Act::Open { page: Page::Agent { id: id.clone() }, beside: false });
+    window.picture("session-head");
+    window.run(baboon_app::Act::Popover(Some(Popover { position: at, about: About::Context { session: id.clone() } })));
+    window.picture("context-account");
+    window.run(baboon_app::Act::Popover(Some(Popover { position: at, about: About::Spend { session: id.clone() } })));
+    assert_eq!(window.read(|shell| shell.popover.as_ref().map(|popover| popover.about.clone())), Some(About::Spend { session: id }));
+    window.picture("spend-account");
+}
+
+#[test]
 fn a_conversation_reads_as_turns_with_steps_that_open_and_goes_on_as_the_log_grows() {
     let folder = std::env::temp_dir().join(format!("baboon-app-talk-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);

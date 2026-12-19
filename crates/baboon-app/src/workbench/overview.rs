@@ -21,19 +21,29 @@ pub fn page(shell: &Shell, target: &Target, worktrees: &[Worktree], width: f32, 
     let live = snapshot.live_summary(worktrees.iter().map(|worktree| worktree.path.as_str()));
     let columns = baboon_core::pods_page::columns(width as f64 - 40.0, CARD_MINIMUM, SPACING).min(worktrees.len().max(1));
 
+    // What every session these worktrees have had has spent, beside what runs now.
+    let paths: Vec<String> = worktrees.iter().map(|worktree| worktree.path.clone()).collect();
+    let spent = crate::indicators::spend_in(shell, &paths);
     let head = div()
         .flex()
         .flex_col()
         .gap(pt(4.0))
         .child(div().text_size(pt(20.0)).font_weight(FontWeight::BOLD).child(shell.tab_title(target)))
-        .child(div().text_size(pt(12.5)).text_color(palette.secondary()).child(live.summary().unwrap_or_else(|| {
-            {
-                // A space's folders need not be git's; say what they are.
-                let folders = worktrees.iter().any(|worktree| !worktree.is_repository);
-                let (one, many) = if folders { ("folder", "folders") } else { ("repository", "repositories") };
-                format!("{} {} · nothing running", worktrees.len(), if worktrees.len() == 1 { one } else { many })
-            }
-        })));
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(pt(10.0))
+                .child(div().text_size(pt(12.5)).text_color(palette.secondary()).child(live.summary().unwrap_or_else(|| {
+                    {
+                        // A space's folders need not be git's; say what they are.
+                        let folders = worktrees.iter().any(|worktree| !worktree.is_repository);
+                        let (one, many) = if folders { ("folder", "folders") } else { ("repository", "repositories") };
+                        format!("{} {} · nothing running", worktrees.len(), if worktrees.len() == 1 { one } else { many })
+                    }
+                })))
+                .children(crate::indicators::pod_spend_chip(shell, target, &spent, cx)),
+        );
 
     let mut grid = div().grid().grid_cols(columns as u16).gap(pt(SPACING as f32)).w_full();
     for (index, worktree) in worktrees.iter().enumerate() {

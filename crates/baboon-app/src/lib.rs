@@ -17,6 +17,7 @@ pub mod gitops;
 pub mod graph;
 pub mod grotto;
 pub mod icons;
+pub mod indicators;
 pub mod input;
 pub mod jump;
 pub mod markdown;

@@ -653,7 +653,7 @@ fn aside(palette: &Palette, glyph: &'static str, title: &str, entry: &Entry, ita
 
 // MARK: The page
 
-fn head(shell: &Shell, session: &Session) -> Div {
+fn head(shell: &Shell, session: &Session, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
     let (state, tint) = match session.state {
         State::Working => ("Working", palette.green()),
@@ -663,21 +663,6 @@ fn head(shell: &Shell, session: &Session) -> Div {
     let mut facts: Vec<String> = Vec::new();
     facts.extend(session.model.clone());
     facts.extend(session.effort.clone());
-    if let Some(context) = &session.context {
-        // A window the harness did not report is one assumed from the model, and says so.
-        match (context.fraction(), context.window_reported) {
-            (Some(fraction), true) => facts.push(format!("context {:.0}%", fraction * 100.0)),
-            (Some(fraction), false) => facts.push(format!("context ≈{:.0}%", fraction * 100.0)),
-            _ => {}
-        }
-    }
-    if session.compactions > 0 {
-        facts.push(format!("{} compaction{}", session.compactions, if session.compactions == 1 { "" } else { "s" }));
-    }
-    let spent = session.spend.total();
-    if spent.cost_usd > 0.0 {
-        facts.push(format!("${:.2}{}", spent.cost_usd, if spent.unpriced { "+" } else { "" }));
-    }
     div()
         .flex()
         .flex_none()
@@ -693,6 +678,9 @@ fn head(shell: &Shell, session: &Session) -> Div {
         .child(crate::controls::chip(state, tint))
         .child(div().flex_1())
         .child(div().flex_none().text_size(pt(11.5)).text_color(palette.secondary()).child(facts.join(" · ")))
+        // How full the context is now, and what filling it has cost: each opens its account.
+        .children(crate::indicators::context_button(shell, session, cx))
+        .children(crate::indicators::spend_button(shell, session, cx))
 }
 
 /// The conversation of the session a page is about.
@@ -714,7 +702,7 @@ pub fn page(shell: &Shell, id: &str, worktrees: &[Worktree], cx: &mut Context<Sh
             .flex()
             .flex_col()
             .size_full()
-            .child(head(shell, session))
+            .child(head(shell, session, cx))
             .child(empty_state(palette, "bubble", &session.title, "Reading the conversation…", None).size_full())
             .into_any_element();
     };
@@ -819,7 +807,7 @@ pub fn page(shell: &Shell, id: &str, worktrees: &[Worktree], cx: &mut Context<Sh
         .flex()
         .flex_col()
         .size_full()
-        .child(head(shell, session))
+        .child(head(shell, session, cx))
         .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(body))
         .child(foot)
         .into_any_element()

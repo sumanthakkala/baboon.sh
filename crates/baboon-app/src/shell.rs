@@ -226,6 +226,8 @@ pub enum Act {
     Backup(crate::backup_sheets::BackupAct),
     Jump(crate::jump::JumpAct),
     Project(crate::project_sheet::ProjectAct),
+    /// Shows an account of a session's context or spend, or puts the one showing away.
+    Popover(Option<crate::indicators::Popover>),
     /// Opens folders in Cursor, or brings their windows forward.
     OpenInCursor(Vec<String>),
     /// A window of the chosen terminal app in each folder.
@@ -327,6 +329,7 @@ pub struct Shell {
     /// Jump to Anything, while it is open.
     pub jump: Option<crate::jump::Jump>,
     pub project_sheet: Option<crate::project_sheet::ProjectSheet>,
+    pub popover: Option<crate::indicators::Popover>,
     /// How many answers have been asked of the worker, how many applied, and those that
     /// came back ahead of their turn (see `ask_then`).
     pub(crate) asked: std::cell::Cell<u64>,
@@ -410,6 +413,7 @@ impl Shell {
             backup_setup: None,
             jump: None,
             project_sheet: None,
+            popover: None,
             asked: std::cell::Cell::new(0),
             answered: 0,
             answers: std::collections::BTreeMap::new(),
@@ -827,6 +831,15 @@ impl Shell {
             }
             Act::CopyText(text) => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                return;
+            }
+            Act::Popover(popover) => {
+                // Asked for again, the account on show goes away.
+                self.popover = match (&self.popover, popover) {
+                    (Some(showing), Some(asked)) if showing.about == asked.about => None,
+                    (_, asked) => asked,
+                };
+                cx.notify();
                 return;
             }
             Act::Project(act) => {
@@ -1250,6 +1263,7 @@ impl Render for Shell {
             .children(crate::backup_sheets::overlay(self, cx))
             .children(crate::project_sheet::overlay(self, cx))
             .children(crate::jump::overlay(self, cx))
+            .children(crate::indicators::overlay(self, cx))
             .children(self.menu.as_ref().map(|menu| crate::menu::overlay(menu, &palette, cx)))
     }
 }

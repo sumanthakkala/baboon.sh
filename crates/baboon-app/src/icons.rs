@@ -81,12 +81,19 @@ fn drawing(name: &str) -> Option<&'static str> {
         "sun" => {
             r#"<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.900 4.900l1.400 1.400M17.700 17.700l1.400 1.400M2 12h2M20 12h2M6.300 17.700l-1.400 1.400M19.100 4.900l-1.400 1.400"/>"#
         }
+        "pie" => r#"<path d="M21 12a9 9 0 1 1-9-9v9z"/><path d="M15.500 3.600A9 9 0 0 1 20.400 8.500L15.500 8.500z"/>"#,
+        "crown" => r#"<path d="M3 18h18M4 15L3 7l5 4 4-6 4 6 5-4-1 8z"/>"#,
+        "coin" => {
+            r#"<circle cx="12" cy="12" r="9"/><path d="M15 9.500c-.500-1-1.600-1.500-3-1.500-1.700 0-3 .800-3 2s1.300 1.700 3 2 3 .800 3 2-1.300 2-3 2c-1.400 0-2.500-.500-3-1.500M12 6v2M12 16v2"/>"#
+        }
+        "compact" => r#"<path d="M4 20l6-6M10 19v-5H5M20 4l-6 6M14 5v5h5"/>"#,
+        "ring-track" => r#"<circle cx="12" cy="12" r="9"/>"#,
         _ => return None,
     })
 }
 
 /// The glyphs there are, for a test and a render of all of them.
-pub const NAMES: [&str; 51] = [
+pub const NAMES: [&str; 55] = [
     "person",
     "photo",
     "file-text",
@@ -136,11 +143,42 @@ pub const NAMES: [&str; 51] = [
     "circle",
     "dot",
     "sun",
+    "pie",
+    "crown",
+    "coin",
+    "compact",
     "folder",
     "file",
 ];
 
+/// How many steps a ring's arc is drawn in: its share of the circle, in twentieths.
+pub const RING_STEPS: i64 = 20;
+
+/// The arc of a ring `step` twentieths full, from twelve o'clock clockwise.
+fn ring(step: i64) -> String {
+    let step = step.clamp(1, RING_STEPS);
+    if step == RING_STEPS {
+        return r#"<circle cx="12" cy="12" r="9"/>"#.to_string();
+    }
+    let angle = std::f64::consts::TAU * step as f64 / RING_STEPS as f64;
+    let (x, y) = (12.0 + 9.0 * angle.sin(), 12.0 - 9.0 * angle.cos());
+    format!(r#"<path d="M12 3A9 9 0 {} 1 {x:.3} {y:.3}"/>"#, if step * 2 > RING_STEPS { 1 } else { 0 })
+}
+
 pub fn document(name: &str) -> Option<String> {
+    // A ring is drawn thicker than a glyph, and to its share.
+    if let Some(step) = name.strip_prefix("ring-").and_then(|step| step.parse::<i64>().ok()) {
+        return Some(format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="3.6" stroke-linecap="round">{}</svg>"#,
+            ring(step)
+        ));
+    }
+    if name == "ring-track" {
+        return Some(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="3.6"><circle cx="12" cy="12" r="9"/></svg>"#
+                .to_string(),
+        );
+    }
     let drawing = drawing(name)?;
     Some(format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{drawing}</svg>"#
