@@ -192,6 +192,16 @@ pub enum Act {
         path: String,
         files: Vec<String>,
     },
+    /// Asks before a working-tree change is thrown away: it cannot be undone.
+    AskDiscard {
+        path: String,
+        file: baboon_core::changes::ChangedFile,
+    },
+    /// Throws the change to one file away; an untracked file is deleted.
+    Discard {
+        path: String,
+        file: baboon_core::changes::ChangedFile,
+    },
     StageAll {
         path: String,
     },
@@ -869,6 +879,23 @@ impl Shell {
                 |_, _| {},
                 cx,
             ),
+            Act::AskDiscard { path, file } => {
+                let untracked = file.status == baboon_core::changes::Status::Untracked;
+                self.sheet = Some(crate::sheets::Sheet::Question(crate::sheets::Question {
+                    title: format!("Discard changes to {}?", file.file_name()),
+                    detail: if untracked {
+                        format!("{} is untracked; discarding deletes it. This cannot be undone.", file.path)
+                    } else {
+                        format!("{} goes back to what is staged (or committed). This cannot be undone.", file.path)
+                    },
+                    confirm: if untracked { "Delete File".into() } else { "Discard Changes".into() },
+                    destructive: true,
+                    act: Some(Act::Discard { path, file }),
+                }));
+            }
+            Act::Discard { path, file } => {
+                self.change_repository(&path, move |folder| baboon_core::changes::discard(&file, folder), |_, _| {}, cx)
+            }
             Act::StageAll { path } => {
                 let files: Vec<String> = self
                     .changes

@@ -992,6 +992,63 @@ fn a_terminal_draws_what_the_program_printed_in_both_grounds() {
 }
 
 #[test]
+fn a_link_in_a_terminal_is_underlined_under_the_pointer_and_opens_its_file_at_the_line() {
+    let folder = std::env::temp_dir().join(format!("baboon-app-terminal-links-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let notes = folder.join("notes.txt");
+    std::fs::write(&notes, "one\ntwo\nthree\nfour\nfive\n").unwrap();
+    let notes = notes.to_str().unwrap().to_string();
+    let snapshot = busy("cursor-dark");
+    let target = pod_target(&snapshot);
+    let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| {
+        shell.selection.activate_workbench(&target);
+        shell.selection.change_layout(None, |layout| layout.display(&terminal_page(), false, false));
+    });
+    let printed = format!("error in {notes}:4 here\r\nsee https://example.com/guide, then go on\r\nplain words and/or nothing");
+    window.update(move |shell, cx| {
+        let view = cx.new(|cx| baboon_app::terminal::TerminalView::detached(&TERMINAL.to_uppercase(), 80, 24, cx));
+        view.update(cx, |view, cx| view.feed(printed.as_bytes(), cx));
+        shell.screens.insert(TERMINAL.to_uppercase(), view);
+        cx.notify();
+    });
+    let view = |shell: &Shell| shell.screens[&TERMINAL.to_uppercase()].clone();
+    // The path with its line is one link; the address stops before the sentence's comma;
+    // plain words are none.
+    let (file, address, none) = window.update(move |shell, cx| {
+        let view = view(shell).read(cx);
+        (view.link_at(12, 0), view.link_at(8, 1), view.link_at(8, 2))
+    });
+    let (columns, text) = file.unwrap();
+    assert_eq!(text, format!("{notes}:4"));
+    assert_eq!(columns.start, 9);
+    assert_eq!(address.unwrap().1, "https://example.com/guide");
+    assert_eq!(none, None);
+
+    // Under the pointer it is underlined, and only it; off it, nothing is.
+    let (x, y) = window.update(move |shell, cx| view(shell).read(cx).place_of(12, 0).unwrap());
+    window.hover(x, y);
+    let hovered = window.update(move |shell, cx| view(shell).read(cx).hovered());
+    assert_eq!(hovered, Some((0, columns)));
+    window.picture("terminal-link-hover");
+    let (x, y) = window.update(move |shell, cx| view(shell).read(cx).place_of(3, 2).unwrap());
+    window.hover(x, y);
+    assert_eq!(window.update(move |shell, cx| view(shell).read(cx).hovered()), None);
+
+    // Opening it shows the file as source in the pane, the cursor on the line the text named.
+    let opened = window.update(move |shell, cx| view(shell).update(cx, |view, cx| view.open_at(12, 0, cx)));
+    assert!(opened);
+    let showing = |shell: &Shell| shell.selection.layout_for(None).focused_page();
+    assert_eq!(window.read(showing), Page::file(&notes));
+    let at = notes.clone();
+    window.until("the file's editor", move |shell| shell.files.editors.contains_key(&at));
+    let at = notes.clone();
+    let line = window.update(move |shell, cx| shell.files.editors[&at].read(cx).cursor_line());
+    assert_eq!(line, 4);
+    window.picture("terminal-link-opened");
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
 fn a_real_shell_takes_the_keys_and_its_output_comes_back() {
     let snapshot = busy("cursor-dark");
     let target = pod_target(&snapshot);
@@ -1239,6 +1296,31 @@ fn changes_list_diff_fold_stage_and_commit_against_a_real_repository() {
         shell.changes[&at].list.as_ref().is_some_and(|list| list.scope == baboon_core::changes::ChangeScope::Branch)
     });
     window.picture("changes-branch-scope");
+
+    // Discarding asks first, in the file's own words; then the edit is gone from the disk.
+    window.run(baboon_app::Act::SetChangeScope { path: path.clone(), scope: baboon_core::changes::ChangeScope::Working });
+    let at = path.clone();
+    window.until("the working list again", move |shell| {
+        shell.changes[&at].list.as_ref().is_some_and(|list| list.scope == baboon_core::changes::ChangeScope::Working)
+            && !shell.changes[&at].loading
+    });
+    let at = path.clone();
+    let edited = window
+        .update(move |shell, _| shell.changes[&at].unstaged().into_iter().find(|file| file.path.ends_with("refresh.rs")).cloned().unwrap());
+    window.run(baboon_app::Act::AskDiscard { path: path.clone(), file: edited });
+    let asked = window.read(|shell| match &shell.sheet {
+        Some(baboon_app::sheets::Sheet::Question(question)) => (question.title.clone(), question.confirm.clone(), question.destructive),
+        _ => Default::default(),
+    });
+    assert_eq!(asked, ("Discard changes to refresh.rs?".to_string(), "Discard Changes".to_string(), true));
+    assert!(!git(&folder, &["status", "--porcelain"]).is_empty(), "nothing is thrown away by asking");
+    window.picture("changes-discard-question");
+    window.run(baboon_app::Act::Sheet(baboon_app::sheets::SheetAct::Submit));
+    let at = path.clone();
+    window.until("the edit is gone", move |shell| {
+        !shell.changes[&at].busy && !shell.changes[&at].unstaged().iter().any(|file| file.path.ends_with("refresh.rs"))
+    });
+    assert_eq!(git(&folder, &["status", "--porcelain"]).trim(), "D old.txt");
     let _ = std::fs::remove_dir_all(&folder);
 }
 

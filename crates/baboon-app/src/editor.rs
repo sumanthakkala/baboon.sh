@@ -545,6 +545,11 @@ impl Editor {
     }
 
     /// Puts the caret on a line (counted from one) and brings it into view.
+    /// The line the cursor is on, counted from one.
+    pub fn cursor_line(&self) -> usize {
+        self.buffer.line_of(self.buffer.selection().end) + 1
+    }
+
     pub fn go_to_line(&mut self, line: usize, cx: &mut Context<Self>) {
         let line = line.saturating_sub(1).min(self.buffer.line_count() - 1);
         self.buffer.move_to(self.buffer.line_start(line), false);

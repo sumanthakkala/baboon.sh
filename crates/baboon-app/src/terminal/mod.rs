@@ -13,6 +13,7 @@ use crate::shell::Shell;
 use crate::theme::Palette;
 use alacritty_terminal::term::TermMode;
 use baboon_core::hosted::Terminal;
+use baboon_core::terminal_links::Target as LinkTarget;
 use futures::channel::mpsc::unbounded;
 use futures::StreamExt;
 use gpui::{
@@ -23,6 +24,7 @@ use gpui::{
 use keys::Held;
 use screen::{Caret, Colours, Frame, Ink, Screen};
 use std::cell::Cell;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -44,6 +46,8 @@ pub struct Look {
     pub colours: Colours,
     pub caret: Hsla,
     pub selection: Hsla,
+    /// The line under the link the pointer is on.
+    pub link: Hsla,
 }
 
 fn ink(hsla: Hsla) -> Ink {
@@ -76,6 +80,7 @@ impl Look {
             colours,
             caret: palette.accent,
             selection: palette.accent.opacity(0.35),
+            link: palette.accent,
         }
     }
 
@@ -102,6 +107,35 @@ pub struct TerminalView {
     wheel: f32,
     /// The cell a press landed on, where a drag's selection starts.
     drawn_from: Option<(usize, usize)>,
+    /// The link under the pointer: its row and the columns it takes. Underlined, and only it.
+    hover: Option<(usize, Range<usize>)>,
+    /// What a ⌘-click on a link does with where it leads; the window sets it.
+    pub on_open: Option<Opens>,
+}
+
+/// Where a link leads, handed to whoever opens things.
+pub type Opens = Rc<dyn Fn(LinkTarget, &mut App)>;
+
+/// A row as text, and the column each of its characters starts at: a wide character takes
+/// two columns, so a place in the text is not a place on the screen.
+fn row_cells(runs: &[screen::Run]) -> (String, Vec<usize>) {
+    let (mut text, mut columns) = (String::new(), Vec::new());
+    let mut next = 0;
+    for run in runs {
+        // A gap between runs is blank cells.
+        for column in next..run.column {
+            text.push(' ');
+            columns.push(column);
+        }
+        let count = run.text.chars().count().max(1);
+        let each = (run.columns / count).max(1);
+        for (index, character) in run.text.chars().enumerate() {
+            text.push(character);
+            columns.push(run.column + index * each);
+        }
+        next = run.column + run.columns;
+    }
+    (text, columns)
 }
 
 fn locked(screen: &Mutex<Screen>) -> std::sync::MutexGuard<'_, Screen> {
@@ -156,6 +190,8 @@ impl TerminalView {
             wanted: None,
             wheel: 0.0,
             drawn_from: None,
+            hover: None,
+            on_open: None,
         }
     }
 
@@ -182,7 +218,56 @@ impl TerminalView {
 
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.answer();
+        // What was under the pointer may have scrolled away; the next move finds it again.
+        self.hover = None;
         cx.notify();
+    }
+
+    /// The link at a cell: the columns it takes on its row, and its text. Only that row is
+    /// looked at, and nothing on the disk.
+    pub fn link_at(&self, column: usize, row: usize) -> Option<(Range<usize>, String)> {
+        let frame = self.frame();
+        let (text, columns) = row_cells(frame.rows.get(row)?);
+        baboon_core::terminal_links::runs(&text).into_iter().find_map(|run| {
+            let start = *columns.get(run.range.start)?;
+            let end = columns.get(run.range.end).copied().unwrap_or(frame.columns);
+            (start..end).contains(&column).then_some((start..end, run.text))
+        })
+    }
+
+    /// The middle of a cell in the window, once the grid has been drawn.
+    pub fn place_of(&self, column: usize, row: usize) -> Option<(f32, f32)> {
+        let look = self.look.as_ref()?;
+        let origin = self.drawn.get().origin;
+        Some((f32::from(origin.x) + (column as f32 + 0.5) * look.cell_width, f32::from(origin.y) + (row as f32 + 0.5) * look.cell_height))
+    }
+
+    /// The link under the pointer, as the row and columns underlined.
+    pub fn hovered(&self) -> Option<(usize, Range<usize>)> {
+        self.hover.clone()
+    }
+
+    /// Opens what the link at a cell leads to: a file that exists, against the folder the
+    /// shell is in now, with its line; else a web address. Says whether there was one.
+    pub fn open_at(&mut self, column: usize, row: usize, cx: &mut Context<Self>) -> bool {
+        let Some((_, text)) = self.link_at(column, row) else { return false };
+        let folder = self.terminal.as_ref().map(|terminal| terminal.live_cwd());
+        let Some(target) = baboon_core::terminal_links::target(&text, folder.as_deref()) else { return false };
+        if let Some(open) = self.on_open.clone() {
+            open(target, cx);
+        }
+        true
+    }
+
+    /// Files dropped from outside the app: their paths typed where the cursor is, quoted the
+    /// way a shell needs them. Nothing is submitted.
+    pub fn take_files(&mut self, paths: &[std::path::PathBuf], cx: &mut Context<Self>) {
+        let paths: Vec<String> = paths.iter().map(|path| path.to_string_lossy().into_owned()).collect();
+        if let (Some(terminal), false) = (&self.terminal, paths.is_empty()) {
+            terminal.insert_dropped(&paths.iter().map(String::as_str).collect::<Vec<_>>());
+            locked(&self.screen).scroll_to_bottom();
+            cx.notify();
+        }
     }
 
     fn send(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
@@ -256,10 +341,22 @@ impl TerminalView {
         if stroke.modifiers.platform {
             match stroke.key.as_str() {
                 "v" => {
-                    if let (Some(terminal), Some(text)) = (&self.terminal, cx.read_from_clipboard().and_then(|item| item.text())) {
-                        terminal.paste(&text);
-                        locked(&self.screen).scroll_to_bottom();
-                        cx.notify();
+                    let item = cx.read_from_clipboard();
+                    let picture = item
+                        .as_ref()
+                        .is_some_and(|item| item.entries().iter().any(|entry| matches!(entry, gpui::ClipboardEntry::Image(_))));
+                    match (&self.terminal, item.and_then(|item| item.text())) {
+                        (Some(terminal), Some(text)) => {
+                            terminal.paste(&text);
+                            locked(&self.screen).scroll_to_bottom();
+                            cx.notify();
+                        }
+                        // A picture and no text: the agents read the clipboard themselves when
+                        // they are sent Ctrl-V.
+                        (Some(terminal), None) if picture => {
+                            terminal.send(b"\x16");
+                        }
+                        _ => {}
                     }
                     cx.stop_propagation();
                 }
@@ -289,6 +386,10 @@ impl TerminalView {
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         let (column, row) = self.cell_at(event.position);
+        // ⌘-click opens the link under the pointer, whatever the program does with the mouse.
+        if event.modifiers.platform && self.open_at(column, row, cx) {
+            return;
+        }
         let mode = locked(&self.screen).mode();
         // Shift takes the mouse back from the program, for selecting in an agent's interface.
         if self.reports_mouse(mode) && !event.modifiers.shift {
@@ -314,10 +415,18 @@ impl TerminalView {
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let (column, row) = self.cell_at(event.position);
         if event.pressed_button != Some(MouseButton::Left) {
+            // No button down: the link under the pointer is the one underlined. Published
+            // only when it changes, so a pointer crossing the page redraws nothing.
+            let inside = self.drawn.get().contains(&event.position);
+            let hover = inside.then(|| self.link_at(column, row)).flatten().map(|(columns, _)| (row, columns));
+            if hover != self.hover {
+                self.hover = hover;
+                cx.notify();
+            }
             return;
         }
-        let (column, row) = self.cell_at(event.position);
         if self.reporting {
             let mode = locked(&self.screen).mode();
             if mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION) {
@@ -471,6 +580,20 @@ impl Render for TerminalView {
                 );
             }
         }
+        if let Some((row, columns)) = &self.hover {
+            // The link under the pointer: a line under it in the accent, and a hand.
+            grid = grid.child(
+                div()
+                    .absolute()
+                    .left(px(columns.start as f32 * look.cell_width))
+                    .top(px(*row as f32 * look.cell_height))
+                    .w(px(columns.len() as f32 * look.cell_width))
+                    .h(px(look.cell_height))
+                    .border_b_1()
+                    .border_color(look.link)
+                    .cursor_pointer(),
+            );
+        }
         if let Some((column, row, caret)) = frame.cursor {
             let (left, top) = (column as f32 * look.cell_width, row as f32 * look.cell_height);
             let mark = div().absolute().left(px(left)).top(px(top));
@@ -503,6 +626,9 @@ impl Render for TerminalView {
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_scroll(cx.listener(Self::wheel))
+            // Files from outside the app, and only those: a page of the app's own dragged over
+            // a terminal is the pane's to take.
+            .on_drop(cx.listener(|view, paths: &gpui::ExternalPaths, _, cx| view.take_files(paths.paths(), cx)))
             .child(div().flex_1().min_h_0().p(px(PADDING)).child(grid))
             .children(frame.scrolled.gt(&0).then(|| {
                 div()
@@ -537,7 +663,19 @@ pub fn page(shell: &Shell, id: &str, width: f32, height: f32, window: &mut Windo
     let zoom = shell.snapshot.zoom as f32;
     let look = Look::of(&shell.palette, zoom, window);
     let (columns, rows) = look.fit(width * zoom, height * zoom);
-    view.update(cx, |view, cx| view.fit(columns, rows, look, cx));
+    let opens = cx.entity().downgrade();
+    view.update(cx, |view, cx| {
+        if view.on_open.is_none() {
+            view.on_open = Some(Rc::new(move |target, cx| {
+                // After the click's own update is over: the window may be the one handling it.
+                let opens = opens.clone();
+                cx.defer(move |cx| {
+                    let _ = opens.update(cx, |shell, cx| shell.open_link(target, cx));
+                });
+            }));
+        }
+        view.fit(columns, rows, look, cx)
+    });
     view.clone().into_any_element()
 }
 

@@ -125,6 +125,8 @@ pub struct Files {
     pub problems: HashMap<String, String>,
     /// The file or folder being named in a tree.
     pub new_entry: Option<NewEntry>,
+    /// A line to go to once a file opened from a link has its editor.
+    pub reveals: HashMap<String, usize>,
     reading: HashSet<String>,
     generations: HashMap<String, u64>,
     store: Arc<Mutex<FilePreviewStore>>,
@@ -354,9 +356,35 @@ impl Shell {
             editor.language = baboon_core::syntax::Language::of(path);
             editor
         });
+        if let Some(line) = self.files.reveals.remove(path) {
+            editor.update(cx, |editor, cx| editor.go_to_line(line, cx));
+        }
         let at = path.to_string();
         cx.subscribe(&editor, move |shell: &mut Shell, editor, _: &EditorEvent, cx| shell.typed(&at, &editor, cx)).detach();
         self.files.editors.insert(path.to_string(), editor);
+    }
+
+    /// Opens what a link leads to: a file in the focused pane, at its line and as its source;
+    /// a web address in the browser.
+    pub fn open_link(&mut self, target: baboon_core::terminal_links::Target, cx: &mut Context<Self>) {
+        match target {
+            baboon_core::terminal_links::Target::Url(url) => cx.open_url(&url),
+            baboon_core::terminal_links::Target::File { path, line } => {
+                if let Some(line) = line {
+                    // A line is a line of the source, whatever the file's page would show.
+                    self.files.as_source.insert(path.clone());
+                    match self.files.editors.get(&path) {
+                        Some(editor) => editor.update(cx, |editor, cx| editor.go_to_line(line, cx)),
+                        None => {
+                            self.files.reveals.insert(path.clone(), line);
+                        }
+                    }
+                }
+                self.load_file(&path, cx);
+                self.panes(|layout| layout.display(&Page::file(&path), false, false));
+                cx.notify();
+            }
+        }
     }
 
     /// The editor's text changed. Only a change in *whether* the file is unsaved redraws

@@ -756,9 +756,21 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                             items.push(MenuItem::Separator);
                             items
                                 .push(MenuItem::action("Stage", Act::Stage { path: menu_at.clone(), files: vec![menu_file.path.clone()] }));
+                            let untracked = menu_file.status == baboon_core::changes::Status::Untracked;
+                            items.push(MenuItem::action(
+                                if untracked { "Delete File…" } else { "Discard Changes…" },
+                                Act::AskDiscard { path: menu_at.clone(), file: menu_file.clone() },
+                            ));
                         }
                         _ => {}
                     }
+                    let whole = format!("{}/{}", menu_at, menu_file.path);
+                    items.push(MenuItem::Separator);
+                    if menu_file.status != baboon_core::changes::Status::Deleted {
+                        items.push(MenuItem::action("Reveal in Finder", Act::RevealInFinder(whole.clone())));
+                    }
+                    items.push(MenuItem::action("Copy Path", Act::CopyText(whole)));
+                    items.push(MenuItem::action("Copy Relative Path", Act::CopyText(menu_file.path.clone())));
                     this.open_menu(window.mouse_position(), items, cx);
                 }),
             )
