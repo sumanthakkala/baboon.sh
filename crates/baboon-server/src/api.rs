@@ -402,6 +402,26 @@ impl Api {
     }
 
     /// The agents whose logs are read: every one, unless switched off in Settings.
+    /// Removes one worktree as an operation: what runs there stops, its Cursor windows close
+    /// when this server drives them, the folder goes.
+    pub fn delete_worktree(
+        &mut self,
+        worktree: &baboon_core::models::Worktree,
+        delete_branch: bool,
+        log: &baboon_core::operations::Log,
+    ) -> Result<(), String> {
+        // The controller takes Settings as they are now.
+        let _ = self.cursor();
+        let Api { engine, cursor, .. } = self;
+        let done = engine.delete_worktree(worktree, delete_branch, log, &mut |path| {
+            if let Some(cursor) = cursor.as_mut() {
+                cursor.close_all(&[path.to_string()]);
+            }
+        });
+        self.refresh_activity(true);
+        done
+    }
+
     /// The ticket trackers that are connected, by the name `tickets` takes.
     pub fn trackers(&mut self) -> Vec<&'static str> {
         let mut out = Vec::new();

@@ -29,6 +29,8 @@ pub struct Snapshot {
     pub sort: PodSort,
     /// One group per project in scope, each in the order its scan gave.
     pub groups: Vec<Group>,
+    /// The repositories of the same projects, each with its worktrees, unfiltered.
+    pub repos: Vec<baboon_core::repos_page::RepoGroup>,
     pub statuses: HashMap<String, WorktreeStatus>,
     /// What is going on in a worktree, by its path; absent where nothing is.
     pub live: HashMap<String, LiveSummary>,
@@ -85,6 +87,7 @@ impl Snapshot {
             kind: engine.pods_kind(),
             sort: engine.pods_sort(),
             groups,
+            repos: engine.repo_groups(),
             statuses,
             live,
             available: engine.available_main_views(),

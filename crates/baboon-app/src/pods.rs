@@ -373,7 +373,7 @@ fn arranged(shell: &Shell, project: &Project, pods: &[Pod], columns: usize, sear
     column
 }
 
-fn status_summary(palette: &Palette, status: Option<&WorktreeStatus>) -> Div {
+pub(crate) fn status_summary(palette: &Palette, status: Option<&WorktreeStatus>) -> Div {
     let mut row = div().flex().flex_none().items_center().gap(pt(6.0)).text_size(pt(12.0));
     let Some(status) = status else { return row };
     let counted = |glyph: &'static str, count: u64, tint: gpui::Hsla| {

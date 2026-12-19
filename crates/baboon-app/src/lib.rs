@@ -17,6 +17,7 @@ pub mod markdown;
 pub mod menu;
 pub mod pods;
 pub mod process;
+pub mod repos;
 pub mod sheets;
 pub mod shell;
 pub mod store;

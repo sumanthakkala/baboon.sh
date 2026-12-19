@@ -1295,6 +1295,23 @@ fn a_pod_is_made_from_the_sheet_opened_and_deleted_again() {
     assert_eq!(window.read(|shell| shell.selection.workbench.clone()), Some(Target::Pod { project_id: project, slug: "fix-login".into() }));
     assert!(window.read(|shell| shell.operations.list().is_empty()));
 
+    // One worktree removed from the Repositories page: the pod keeps the other.
+    let web = root.join("web.worktrees/web.fix-login");
+    let web_path = web.to_str().unwrap().to_string();
+    assert!(window.read({
+        let web_path = web_path.clone();
+        move |shell| shell.snapshot.repos[0].entries.iter().any(|entry| entry.worktrees.iter().any(|worktree| worktree.path == web_path))
+    }));
+    window.run(baboon_app::Act::Repos(baboon_app::repos::ReposAct::Delete { path: web_path, branch: true }));
+    window.until("the worktree to go", |shell| shell.operations.shown().is_some_and(|progress| progress.is_finished));
+    let removed = window.read(|shell| shell.operations.shown().unwrap());
+    assert_eq!(removed.headline(), "Worktree removed", "{:?}", removed.steps);
+    assert_eq!(removed.steps.iter().map(|step| step.title.as_str()).collect::<Vec<_>>(), ["Running here", "Cursor windows", "web", "Demo"]);
+    assert!(!web.exists());
+    assert_eq!(git(&root.join("web"), &["branch", "--list", "fix-login"]).trim(), "");
+    window.run(act(SheetAct::Clear(removed.id)));
+    window.until("the pod with one worktree", move |shell| shell.pod(project, "fix-login").is_some_and(|pod| pod.members.len() == 1));
+
     // Deleting: what would go is listed first, then it goes — its branches with it when asked.
     std::fs::write(root.join("api.worktrees/api.fix-login/notes.txt"), "unsaved\n").unwrap();
     window.run(baboon_app::Act::Refresh);
@@ -1313,6 +1330,87 @@ fn a_pod_is_made_from_the_sheet_opened_and_deleted_again() {
     window.until("the pod out of the picture", move |shell| shell.pod(project, "fix-login").is_none());
     drop(window);
     let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The fixture's pods turned into the Repositories page's listing: each repository with a
+/// main checkout and the pods' worktrees of it.
+fn with_repositories(mut snapshot: Snapshot) -> Snapshot {
+    use baboon_core::repos_page::{Entry, RepoGroup};
+    let mut repos = Vec::new();
+    for group in &snapshot.groups {
+        let mut names: Vec<String> = group.pods.iter().flat_map(|pod| &pod.members).map(|member| member.repo_name.clone()).collect();
+        names.sort();
+        names.dedup();
+        let entries: Vec<Entry> = names
+            .iter()
+            .map(|name| {
+                let main = Worktree {
+                    repo_name: name.clone(),
+                    path: format!("{}/{name}", group.project.root_path),
+                    head: "0123456789abcdef".into(),
+                    branch: Some("main".into()),
+                    is_main: true,
+                    is_locked: false,
+                    is_prunable: false,
+                    is_repository: true,
+                };
+                let members = group
+                    .pods
+                    .iter()
+                    .flat_map(|pod| &pod.members)
+                    .filter(|member| &member.repo_name == name)
+                    .map(|member| member.worktree.clone());
+                Entry {
+                    repo: serde_json::from_value(json!({ "name": name, "pinned": name == "web" })).unwrap(),
+                    worktrees: std::iter::once(main).chain(members).collect(),
+                }
+            })
+            .collect();
+        for worktree in entries.iter().flat_map(|entry| &entry.worktrees) {
+            snapshot.worktrees.insert(worktree.path.clone(), worktree.clone());
+        }
+        let dirty = entries
+            .iter()
+            .flat_map(|entry| &entry.worktrees)
+            .filter(|worktree| baboon_core::repos_page::is_dirty(worktree, &snapshot.statuses))
+            .count();
+        repos.push(RepoGroup { project: group.project.clone(), entries, dirty, local_only: ["worker".to_string()].into() });
+    }
+    snapshot.repos = repos;
+    snapshot
+}
+
+#[test]
+fn the_repositories_page_lists_worktrees_filters_them_and_opens_one() {
+    use baboon_app::repos::ReposAct;
+    let snapshot = with_repositories(fixture("cursor-dark", ProjectScope::Current));
+    let path = snapshot.groups[0].pods[0].members[0].worktree.path.clone();
+    let mut window = Driven::open(1400.0, 900.0, snapshot, |shell| shell.selection.main_view = MainView::Repos);
+    window.picture("repos");
+    // Dirty only: the two worktrees with uncommitted changes, both in api.
+    window.run(baboon_app::Act::Repos(ReposAct::ToggleDirtyOnly));
+    let listed = |shell: &Shell| {
+        baboon_core::repos_page::filtered(&shell.snapshot.repos, &shell.snapshot.statuses, shell.repos_dirty_only, &shell.search)
+            .iter()
+            .flat_map(|group| group.entries.iter().map(|entry| (entry.repo.name.clone(), entry.worktrees.len())))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(window.read(listed), [("api".to_string(), 2)]);
+    window.picture("repos-dirty-only");
+    window.run(baboon_app::Act::Repos(ReposAct::ToggleDirtyOnly));
+    assert_eq!(window.read(listed).iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["web", "api", "worker"], "pinned first");
+    // Removing is asked first, with the branch as the second way.
+    window.run(baboon_app::Act::Repos(ReposAct::AskDelete { path: path.clone() }));
+    assert_eq!(window.read(|shell| shell.menu.as_ref().map(|menu| menu.items.len())), Some(3));
+    window.run(baboon_app::Act::DismissMenu);
+    // A row opens the worktree's Workbench.
+    window.run(baboon_app::Act::OpenWorktree { path: path.clone() });
+    assert_eq!(window.read(|shell| shell.selection.workbench.clone()), Some(Target::Worktree { path }));
+    // Every project: each under its own head.
+    let mut all = Driven::open(1400.0, 900.0, with_repositories(fixture("github-light", ProjectScope::All)), |shell| {
+        shell.selection.main_view = MainView::Repos
+    });
+    all.picture("repos-all-projects");
 }
 
 fn render(name: &str, width: f32, height: f32, snapshot: Snapshot, prepare: impl FnOnce(&mut Shell) + 'static) {

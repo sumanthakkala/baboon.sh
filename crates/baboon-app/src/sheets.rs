@@ -26,6 +26,11 @@ use uuid::Uuid;
 pub enum SheetAct {
     /// In the project given, else the one selected.
     NewPod(Option<Uuid>),
+    /// A new worktree of one repository: the sheet with that repository alone picked.
+    NewPodWith {
+        project: Uuid,
+        repo: String,
+    },
     DeletePod {
         project: Uuid,
         slug: String,
@@ -350,7 +355,7 @@ impl Shell {
     }
 
     /// Redraws while an operation is under way: the record is looked at, never the engine.
-    fn watch_operations(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn watch_operations(&mut self, cx: &mut Context<Self>) {
         if std::mem::replace(&mut self.watching_operations, true) {
             return;
         }
@@ -436,6 +441,12 @@ impl Shell {
     pub fn sheet_act(&mut self, act: SheetAct, window: &mut Window, cx: &mut Context<Self>) {
         match act {
             SheetAct::NewPod(project) => self.open_new_pod(project, window, cx),
+            SheetAct::NewPodWith { project, repo } => {
+                self.open_new_pod(Some(project), window, cx);
+                if let Some(Sheet::NewPod(sheet)) = &mut self.sheet {
+                    sheet.repos = BTreeSet::from([repo]);
+                }
+            }
             SheetAct::DeletePod { project, slug } => self.open_delete_pod(project, &slug, cx),
             SheetAct::Dismiss => {
                 if matches!(self.sheet, Some(Sheet::Operation)) {

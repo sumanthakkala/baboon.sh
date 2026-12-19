@@ -207,6 +207,7 @@ pub enum Act {
     RevealInFinder(String),
     CopyText(String),
     Sheet(crate::sheets::SheetAct),
+    Repos(crate::repos::ReposAct),
     StopProcess {
         pid: i32,
         force: bool,
@@ -282,6 +283,8 @@ pub struct Shell {
     /// The slow operations under way and finished: written by the engine's worker, read here.
     pub operations: baboon_core::operations::Operations,
     pub(crate) watching_operations: bool,
+    /// The Repositories page shows only worktrees with uncommitted changes.
+    pub repos_dirty_only: bool,
     /// A divider between panes being dragged: the split's shares as they are under the pointer.
     pub divider_drag: Option<DividerDrag>,
     /// What the window holds about each worktree's changes, by the worktree's path.
@@ -344,6 +347,7 @@ impl Shell {
             sheet: None,
             operations: Default::default(),
             watching_operations: false,
+            repos_dirty_only: false,
             changes: Default::default(),
             files: Default::default(),
             talks: Default::default(),
@@ -720,6 +724,10 @@ impl Shell {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                 return;
             }
+            Act::Repos(act) => {
+                self.repos_act(act, window, cx);
+                return;
+            }
             Act::Sheet(act) => {
                 self.sheet_act(act, window, cx);
                 return;
@@ -988,6 +996,7 @@ impl Render for Shell {
             Some(target) => crate::workbench::page(self, target, window, cx).into_any_element(),
             None => match self.selection.main_view {
                 MainView::Pods => pods::page(self, window, cx).into_any_element(),
+                MainView::Repos => crate::repos::page(self, cx).into_any_element(),
                 other => crate::controls::empty_state(&palette, "grid", other.title(), "This page is on its way in the Rust app.", None)
                     .into_any_element(),
             },

@@ -50,6 +50,7 @@ pub mod pricing;
 pub mod process;
 pub mod process_output;
 pub mod pulse;
+pub mod repos_page;
 pub mod review_checkout;
 pub mod review_runs;
 pub mod review_settings;
