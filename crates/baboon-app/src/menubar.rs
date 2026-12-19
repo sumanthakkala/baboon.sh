@@ -97,6 +97,7 @@ pub fn is_quiet(act: &Act) -> bool {
         act,
         Act::Refresh
             | Act::OpenInCursor(_)
+            | Act::Activate(_)
             | Act::OpenInTerminal(_)
             | Act::Pod(PodAct::Windows { .. })
             | Act::Pod(PodAct::Reveal(_))
@@ -308,6 +309,19 @@ fn tinted_button(id: SharedString, glyph: &'static str, tint: Hsla) -> Stateful<
         .child(icon(glyph).size(pt(12.0)).text_color(tint))
 }
 
+/// What a click on a row will do, said before it is done: what is open comes forward, and with
+/// nothing open the click setting names what opens.
+fn activate_help(shell: &Shell, paths: &[String], pod: bool) -> String {
+    let open = paths.iter().any(|path| shell.snapshot.windows.get(path).is_some_and(|state| state.is_open()));
+    let opens = shell.snapshot.prefs.click_opens.title();
+    match (pod, open) {
+        (true, true) => "Click to bring everything open for this pod to the front".into(),
+        (true, false) => format!("Click to open every repo in this pod in {opens}"),
+        (false, true) => "Click to bring this worktree\u{2019}s windows to the front".into(),
+        (false, false) => format!("Click to open this worktree in {opens}"),
+    }
+}
+
 /// A click that does one thing and goes no further: the row under the button stays as it is.
 pub(crate) fn click(act: Act, cx: &mut Context<Shell>) -> Clicked {
     Box::new(cx.listener(move |this: &mut Shell, _: &gpui::ClickEvent, window: &mut Window, cx: &mut Context<Shell>| {
@@ -470,6 +484,7 @@ fn pod_row(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
     let (project, slug) = (pod.project_id, pod.slug.clone());
     let paths: Vec<String> = pod.members.iter().map(|member| member.worktree.path.clone()).collect();
     let state = windows_of(shell, &paths);
+    let activate = paths.clone();
     let key = format!("{project}-{slug}");
 
     let mut second = div().flex().flex_wrap().items_center().gap(pt(4.0)).pl(pt(16.0));
@@ -541,8 +556,8 @@ fn pod_row(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
                 )),
         )
         .child(second)
-        .tip(palette, "Open this pod\nEvery repository of it, in the window")
-        .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenPod { project, slug: slug.clone() }, window, cx)))
+        .tip(palette, activate_help(shell, &activate, true))
+        .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Activate(activate.clone()), window, cx)))
         .on_mouse_down(
             gpui::MouseButton::Right,
             cx.listener(move |this, _, window, cx| {
@@ -617,8 +632,8 @@ fn worktree_row(shell: &Shell, worktree: &Worktree, show_repo: bool, cx: &mut Co
                 )),
         )
         .child(second)
-        .tip(palette, "Open this worktree\nIn the window, as a tab")
-        .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenWorktree { path: open_path.clone() }, window, cx)))
+        .tip(palette, activate_help(shell, std::slice::from_ref(&open_path), false))
+        .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Activate(vec![open_path.clone()]), window, cx)))
         .on_mouse_down(
             gpui::MouseButton::Right,
             cx.listener(move |this, _, window, cx| {
@@ -698,6 +713,31 @@ fn header(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                         this.open_panel_menu(window, items, cx);
                     }),
                 ),
+        );
+    }
+    if let Some(release) = &shell.updates.known.available {
+        bar = bar.child(
+            div()
+                .id("bar-update")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(pt(4.0))
+                .h(pt(22.0))
+                .px(pt(8.0))
+                .rounded_full()
+                .bg(palette.accent.opacity(0.16))
+                .text_size(pt(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(palette.accent)
+                .cursor_pointer()
+                .child(icon("arrow-down").size(pt(10.0)).text_color(palette.accent))
+                .child(format!("Update to {}", release.version))
+                .tip(
+                    palette,
+                    format!("{} is available\nOpens Settings → Updates with the release notes and the Update button", release.name),
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.run(Act::Update(crate::updates_pane::UpdateAct::Show), window, cx))),
         );
     }
     if !shell.snapshot.windows_readable {
@@ -1200,6 +1240,7 @@ mod tests {
         for act in [
             Act::Refresh,
             Act::OpenInCursor(vec!["/w".into()]),
+            Act::Activate(vec!["/w".into()]),
             Act::OpenInTerminal(vec!["/w".into()]),
             Act::Pod(PodAct::Windows { paths: vec!["/w".into()], what: WindowsMove::Minimize }),
             Act::Pod(PodAct::Reveal(vec!["/w".into()])),

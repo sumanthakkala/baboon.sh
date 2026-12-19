@@ -23,6 +23,7 @@ actions!(
     [
         ZoomIn,
         ShowSettings,
+        CheckForUpdates,
         ZoomOut,
         ZoomReset,
         Find,
@@ -243,6 +244,7 @@ pub enum Act {
     },
     /// Settings → GitHub.
     GitHubPane(crate::github_pane::GitHubPaneAct),
+    Update(crate::updates_pane::UpdateAct),
     /// Settings → Linear & Jira.
     Tickets(crate::tickets_pane::TicketsAct),
     /// Settings → Reviews.
@@ -291,6 +293,9 @@ pub enum Act {
     Popover(Option<crate::indicators::Popover>),
     /// Opens folders in Cursor, or brings their windows forward.
     OpenInCursor(Vec<String>),
+    /// A click on a pod or a worktree in the menu bar: what is open of it comes to the front;
+    /// with nothing open, it opens in what the click setting names.
+    Activate(Vec<String>),
     /// A window of the chosen terminal app in each folder.
     OpenInTerminal(Vec<String>),
     /// A page let go over a pane: a tab or a sidebar row dragged there.
@@ -396,6 +401,10 @@ pub struct Shell {
     /// The agent CLIs installed on this Mac that can write a commit message. None until
     /// looked for, and never looked for under test: a test hands in a stand-in.
     pub commit_agents: Option<std::sync::Arc<baboon_core::commit_message::Agents>>,
+    /// What is known about updates, and the check by the clock (the app's alone).
+    pub updates: crate::updates_pane::UpdatesView,
+    /// Where releases come from, for the pane to say.
+    pub updates_repo: String,
     /// The terminal whose page should take the keys at the next draw.
     pub focus_terminal: Option<String>,
     /// The sheet over the window, when there is one.
@@ -518,6 +527,8 @@ impl Shell {
             folds: HashSet::new(),
             screens: Default::default(),
             commit_agents: None,
+            updates: crate::updates_pane::UpdatesView::default(),
+            updates_repo: baboon_core::update::Updater::default().repo,
             watching: None,
             scripts: Default::default(),
             scripts_reading: Default::default(),
@@ -1020,6 +1031,11 @@ impl Shell {
                 self.github_pane_act(act, cx);
                 return;
             }
+            Act::Update(act) => {
+                self.update_act(act, window, cx);
+                cx.notify();
+                return;
+            }
             Act::Tickets(act) => {
                 self.tickets_act(act, cx);
                 return;
@@ -1082,6 +1098,21 @@ impl Shell {
             }
             Act::Jump(act) => {
                 self.jump_act(act, window, cx);
+                return;
+            }
+            Act::Activate(paths) => {
+                let open = paths.iter().any(|path| self.snapshot.windows.get(path).is_some_and(|state| state.is_open()));
+                let (front, cursor, terminal) = self.snapshot.prefs.click_opens.plan(open);
+                if front {
+                    let what = baboon_server::api::WindowsMove::Front;
+                    self.run(Act::Pod(crate::pod_menu::PodAct::Windows { paths: paths.clone(), what }), window, cx);
+                }
+                if cursor {
+                    self.run(Act::OpenInCursor(paths.clone()), window, cx);
+                }
+                if terminal {
+                    self.run(Act::OpenInTerminal(paths), window, cx);
+                }
                 return;
             }
             Act::OpenInCursor(paths) => {
@@ -1462,7 +1493,17 @@ impl Render for Shell {
                 let height = f32::from(viewport.height) / zoom - crate::topbar::HEIGHT - crate::tabstrip::HEIGHT;
                 crate::workbench::page(self, target, f32::from(viewport.width) / zoom, height, window, cx).into_any_element()
             }
-            None => self.main_page(self.selection.main_view, window, cx),
+            // A release that waits is said over every main page but another program's window.
+            None => match crate::updates_pane::banner(self, cx).filter(|_| self.selection.main_view != MainView::DockedApps) {
+                Some(banner) => div()
+                    .flex()
+                    .flex_col()
+                    .size_full()
+                    .child(banner)
+                    .child(div().flex_1().min_h_0().child(self.main_page(self.selection.main_view, window, cx)))
+                    .into_any_element(),
+                None => self.main_page(self.selection.main_view, window, cx),
+            },
         };
         crate::app_menu::answer(div().id("shell").key_context(CONTEXT).track_focus(&self.focus), cx)
             .on_action(cx.listener(|this, _: &ZoomIn, window, cx| this.run(Act::ZoomBy(1), window, cx)))
@@ -1472,6 +1513,11 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &FindInTalk, window, cx| this.find_in_talk(window, cx)))
             .on_action(cx.listener(|this, _: &Reload, window, cx| this.run(Act::Refresh, window, cx)))
             .on_action(cx.listener(|this, _: &Jump, window, cx| this.run(Act::Jump(crate::jump::JumpAct::Toggle), window, cx)))
+            .on_action(
+                cx.listener(|this, _: &CheckForUpdates, window, cx| {
+                    this.run(Act::Update(crate::updates_pane::UpdateAct::Show), window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &ShowSettings, window, cx| {
                 this.run(Act::Settings(crate::settings::SettingsAct::Open(None)), window, cx)
             }))

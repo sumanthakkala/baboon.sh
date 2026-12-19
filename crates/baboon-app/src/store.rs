@@ -24,6 +24,8 @@ pub struct Snapshot {
     pub theme_id: String,
     pub favorite_themes: Vec<String>,
     pub zoom: f64,
+    /// The settings the window reads as it draws.
+    pub prefs: baboon_core::window::WindowPrefs,
     pub scope: ProjectScope,
     pub kind: PodKind,
     pub sort: PodSort,
@@ -116,6 +118,7 @@ impl Snapshot {
             theme_id: engine.theme().id.to_string(),
             favorite_themes: engine.favorite_theme_ids(),
             zoom: engine.ui_zoom(),
+            prefs: engine.window_prefs(),
             scope: engine.project_scope(),
             kind: engine.pods_kind(),
             sort: engine.pods_sort(),

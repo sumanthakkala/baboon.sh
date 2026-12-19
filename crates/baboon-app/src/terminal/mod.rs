@@ -146,9 +146,9 @@ fn locked(screen: &Mutex<Screen>) -> std::sync::MutexGuard<'_, Screen> {
 impl TerminalView {
     /// A view on a terminal the app hosts. The emulator becomes the terminal's listener: it is
     /// handed everything kept so far, then every byte as it arrives.
-    pub fn hosted(terminal: Arc<Terminal>, cx: &mut Context<Self>) -> TerminalView {
+    pub fn hosted(terminal: Arc<Terminal>, scrollback: usize, cx: &mut Context<Self>) -> TerminalView {
         let (columns, rows) = terminal.size();
-        let screen = Arc::new(Mutex::new(Screen::new(columns as usize, rows as usize, 10_000, Colours::dark((16, 16, 20)))));
+        let screen = Arc::new(Mutex::new(Screen::new(columns as usize, rows as usize, scrollback, Colours::dark((16, 16, 20)))));
         let (wake, mut woken) = unbounded::<()>();
         let fed = screen.clone();
         // On the terminal's reader thread: the bytes go into the emulator there, and the
@@ -709,12 +709,18 @@ pub fn page(shell: &Shell, id: &str, width: f32, height: f32, window: &mut Windo
 
 /// Makes a view for every hosted terminal that has none, and lets go of the views of
 /// terminals that are gone.
-pub fn reconcile(screens: &mut std::collections::HashMap<String, Entity<TerminalView>>, terminals: &[Arc<Terminal>], cx: &mut App) {
+/// A new view keeps `scrollback` lines; one already made keeps what it was made with.
+pub fn reconcile(
+    screens: &mut std::collections::HashMap<String, Entity<TerminalView>>,
+    terminals: &[Arc<Terminal>],
+    scrollback: usize,
+    cx: &mut App,
+) {
     screens.retain(|id, _| terminals.iter().any(|terminal| terminal.id == *id));
     for terminal in terminals {
         if !screens.contains_key(&terminal.id) {
             let hosted = terminal.clone();
-            screens.insert(terminal.id.clone(), cx.new(|cx| TerminalView::hosted(hosted, cx)));
+            screens.insert(terminal.id.clone(), cx.new(|cx| TerminalView::hosted(hosted, scrollback, cx)));
         }
     }
 }

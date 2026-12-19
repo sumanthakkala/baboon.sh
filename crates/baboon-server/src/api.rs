@@ -299,6 +299,44 @@ impl Api {
         self.windows_read = Some(Instant::now());
     }
 
+    /// What is known about updates: the last check, the release waiting, an install's phase.
+    pub fn updates(&self) -> &update::Updates {
+        &self.updates
+    }
+
+    /// Asks GitHub for the latest release and keeps the answer. One request, made here.
+    pub fn check_for_updates(&mut self) {
+        let stored = self.github_stored();
+        let hint = self.github_access.auth_hint(stored.as_deref());
+        let github = self.github();
+        let updater = self.updater.clone();
+        self.updates.check(baboon_ipc::VERSION, baboon_core::time::now_seconds(), || updater.latest_release(&github?, &hint));
+    }
+
+    /// The banner about the release waiting was closed; a different release brings it back.
+    pub fn dismiss_update_banner(&mut self) {
+        self.updates.banner_dismissed = true;
+    }
+
+    /// Starts installing the release waiting, on a thread of its own: the app restarts at the
+    /// end, and whoever asked must hear back first. Refused when this copy is not an app
+    /// bundle — a build run from a terminal, a test — so nothing is ever installed over those.
+    pub fn install_update(&mut self) -> Result<(), String> {
+        if let Some(refusal) = self.updates.refusal() {
+            return Err(refusal);
+        }
+        let target = std::env::current_exe().ok().and_then(|exe| update::bundle_of(&exe));
+        let target = target.ok_or("This copy is not an app bundle, so there is nothing to install an update over.")?;
+        let (github, updater, phase) = (self.github()?, self.updater.clone(), self.updates.phase.clone());
+        let Some(release) = self.updates.available.clone() else { return Err("No update available.".into()) };
+        std::thread::spawn(move || {
+            if update::Updates::install(&phase, &release, &updater, &github, &target).is_ok() && update::relaunch(&target).is_ok() {
+                std::process::exit(0);
+            }
+        });
+        Ok(())
+    }
+
     fn update_json(&self) -> Value {
         let date = |at: Option<f64>| at.map(|at| baboon_core::time::from_unix(at as i64));
         json!({
@@ -1549,29 +1587,10 @@ impl Api {
                 Ok(json!({ "opened": paths, "app": app.name }))
             }
             "update.check" => {
-                let stored = self.github_stored();
-                let hint = self.github_access.auth_hint(stored.as_deref());
-                let github = self.github();
-                let updater = self.updater.clone();
-                self.updates.check(baboon_ipc::VERSION, baboon_core::time::now_seconds(), || updater.latest_release(&github?, &hint));
+                self.check_for_updates();
                 Ok(self.update_json())
             }
-            "update.install" => {
-                if let Some(refusal) = self.updates.refusal() {
-                    return Err(refusal);
-                }
-                let target = std::env::current_exe().ok().and_then(|exe| update::bundle_of(&exe));
-                let target = target.ok_or("This copy is not an app bundle, so there is nothing to install an update over.")?;
-                let (github, updater, phase) = (self.github()?, self.updater.clone(), self.updates.phase.clone());
-                let Some(release) = self.updates.available.clone() else { return Err("No update available.".into()) };
-                // On a thread of its own: the app restarts at the end, and the reply must go out first.
-                std::thread::spawn(move || {
-                    if update::Updates::install(&phase, &release, &updater, &github, &target).is_ok() && update::relaunch(&target).is_ok() {
-                        std::process::exit(0);
-                    }
-                });
-                Ok(json!({ "started": true }))
-            }
+            "update.install" => self.install_update().map(|()| json!({ "started": true })),
             "workbench.open" => self.open_workbench(params),
             "workbench.close" => {
                 let mut window = self.window();

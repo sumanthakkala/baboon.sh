@@ -99,6 +99,8 @@ fn main() {
                 shell.sounds = true;
                 shell.grotto.native_clipboard = true;
                 shell.start_watching(cx);
+                shell.updates.auto = true;
+                shell.start_update_checks(cx);
                 // The agent CLIs that can write a commit message: a handful of stats, once.
                 if let Some(home) = std::env::var_os("HOME") {
                     shell.commit_agents =
@@ -111,7 +113,7 @@ fn main() {
                 cx.spawn(async move |this, cx| {
                     while let Some(update) = updates.next().await {
                         let applied = this.update(cx, |shell, cx| {
-                            baboon_app::terminal::reconcile(&mut shell.screens, &update.terminals, cx);
+                            baboon_app::terminal::reconcile(&mut shell.screens, &update.terminals, shell.snapshot.prefs.scrollback, cx);
                             shell.apply(update.snapshot, cx);
                             shell.show_pages(update.show, cx);
                             shell.take_alerts(update.alerts, cx);

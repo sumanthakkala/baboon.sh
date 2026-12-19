@@ -57,7 +57,7 @@ pub fn page(shell: &Shell, worktrees: &[Worktree], width: f32, cx: &mut Context<
                         .child(div().truncate().text_size(pt(11.5)).text_color(palette.secondary()).child(item.subtitle(now))),
                 )
                 .children(item.servers.iter().take(3).map(|server| server_chip(palette, server.port)));
-            if let Some(page) = item.primary_page() {
+            if let Some(page) = item.primary_page_preferring(shell.snapshot.prefs.terminal_first) {
                 line = line.cursor_pointer().on_click(
                     cx.listener(move |this, _, window, cx| this.run(Act::Open { page: page.clone(), beside: false }, window, cx)),
                 );

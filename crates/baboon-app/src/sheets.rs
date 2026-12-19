@@ -386,8 +386,40 @@ impl Shell {
         cx.notify();
     }
 
+    /// With the setting on (or an operation that ends somewhere else) and nothing failed: a
+    /// moment to see the last tick land, then the sheet is gone. A pod's creation waits to be
+    /// opened, and one that offers something to do next waits for that.
+    fn close_operation_if_wanted(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.sheet, Some(Sheet::Operation)) {
+            return;
+        }
+        let Some(operation) = self.operations.shown() else { return };
+        let wanted = self.snapshot.prefs.auto_close_log || operation.closes_when_done;
+        if !wanted
+            || !operation.is_finished
+            || operation.pod.is_some()
+            || operation.finish_action.is_some()
+            || operation.has_failures()
+            || operation.cancel_requested
+        {
+            return;
+        }
+        let id = operation.id;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(900)).await;
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                if shell.operations.shown_id() == Some(id) && matches!(shell.sheet, Some(Sheet::Operation)) {
+                    shell.operations.dismiss(id);
+                    shell.sheet = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Redraws while an operation is under way: the record is looked at, never the engine.
-    pub(crate) fn watch_operations(&mut self, cx: &mut Context<Self>) {
+    pub fn watch_operations(&mut self, cx: &mut Context<Self>) {
         if std::mem::replace(&mut self.watching_operations, true) {
             return;
         }
@@ -399,8 +431,10 @@ impl Shell {
                 let now = operations.revision();
                 let running = operations.running();
                 let told = this.update(cx, |shell: &mut Shell, cx| {
-                    if now != seen {
+                    // The last pass looks too: an operation can end before the first look at it.
+                    if now != seen || running == 0 {
                         cx.notify();
+                        shell.close_operation_if_wanted(cx);
                     }
                     if running == 0 {
                         shell.watching_operations = false;

@@ -632,7 +632,82 @@ pub fn zoom_percent(zoom: f64) -> String {
     format!("{}%", (zoom * 100.0).round() as i64)
 }
 
+/// The settings the window reads on every draw, taken off the engine with each snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowPrefs {
+    /// A click on a running agent's row opens its terminal; off, its conversation.
+    pub terminal_first: bool,
+    /// The lines a new hosted terminal keeps to scroll back through.
+    pub scrollback: usize,
+    /// The progress sheet goes away by itself once an operation ends well.
+    pub auto_close_log: bool,
+    /// What a click on a pod or a worktree in the menu bar opens when nothing of it is open.
+    pub click_opens: ClickOpens,
+    /// Updates are looked for when the app starts and every six hours.
+    pub check_updates: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ClickOpens {
+    #[default]
+    Cursor,
+    Terminal,
+    Both,
+}
+
+impl ClickOpens {
+    /// What a click does: (bring what is open to the front, open Cursor, open a terminal).
+    /// With anything open nothing more is opened — which apps a pod is open in was chosen
+    /// with the explicit buttons.
+    pub fn plan(self, anything_open: bool) -> (bool, bool, bool) {
+        if anything_open {
+            return (true, false, false);
+        }
+        (false, self != ClickOpens::Terminal, self != ClickOpens::Cursor)
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            ClickOpens::Cursor => "Cursor",
+            ClickOpens::Terminal => "a terminal",
+            ClickOpens::Both => "Cursor and a terminal",
+        }
+    }
+}
+
+impl Default for WindowPrefs {
+    fn default() -> WindowPrefs {
+        WindowPrefs {
+            terminal_first: true,
+            scrollback: 10_000,
+            auto_close_log: false,
+            click_opens: ClickOpens::Cursor,
+            check_updates: true,
+        }
+    }
+}
+
 impl crate::engine::Engine {
+    pub fn window_prefs(&self) -> WindowPrefs {
+        let settings = self.state.extra.get("settings");
+        let read = |key: &str| settings.and_then(|settings| settings.get(key));
+        WindowPrefs {
+            terminal_first: read("hostedRowOpens").and_then(Value::as_str) != Some("conversation"),
+            scrollback: match read("terminalScrollback").and_then(Value::as_str) {
+                Some("short") => 2_000,
+                Some("huge") => 50_000,
+                _ => 10_000,
+            },
+            auto_close_log: read("autoCloseOperationLog").and_then(Value::as_bool).unwrap_or(false),
+            check_updates: read("checkForUpdatesOnLaunch").and_then(Value::as_bool).unwrap_or(true),
+            click_opens: match read("clickOpens").and_then(Value::as_str) {
+                Some("terminal") => ClickOpens::Terminal,
+                Some("both") => ClickOpens::Both,
+                _ => ClickOpens::Cursor,
+            },
+        }
+    }
+
     /// The window's zoom: 1 is actual size.
     pub fn ui_zoom(&self) -> f64 {
         self.state
@@ -924,6 +999,17 @@ mod tests {
         assert_eq!((zoom_stepped(1.8, 1), zoom_stepped(0.7, -3)), (1.8, 0.7));
         assert_eq!((zoom_percent(1.25).as_str(), zoom_percent(0.9).as_str()), ("125%", "90%"));
         let (mut engine, _home) = crate::board::tests::engine("zoom", false);
+        // What the window reads as it draws: the defaults, then what was chosen.
+        assert_eq!(engine.window_prefs(), WindowPrefs::default());
+        for (key, value) in [("hostedRowOpens", "conversation"), ("terminalScrollback", "huge"), ("clickOpens", "both")] {
+            engine.set_setting(&[key], Value::from(value));
+        }
+        engine.set_setting(&["autoCloseOperationLog"], Value::from(true));
+        let prefs = engine.window_prefs();
+        assert_eq!((prefs.terminal_first, prefs.scrollback, prefs.auto_close_log), (false, 50_000, true));
+        assert_eq!(prefs.click_opens, ClickOpens::Both);
+        assert_eq!((ClickOpens::Both.plan(false), ClickOpens::Both.plan(true)), ((false, true, true), (true, false, false)));
+        assert_eq!((ClickOpens::Cursor.plan(false), ClickOpens::Terminal.plan(false)), ((false, true, false), (false, false, true)));
         assert_eq!(engine.ui_zoom(), 1.0);
         assert!(engine.set_ui_zoom(1.25) && !engine.set_ui_zoom(1.25));
         assert!(engine.set_ui_zoom(9.0));

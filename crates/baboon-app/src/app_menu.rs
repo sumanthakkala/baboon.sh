@@ -90,6 +90,8 @@ pub fn menus() -> Vec<Menu> {
     use crate::shell as keys;
     vec![
         Menu::new("Baboon.sh").items([
+            MenuItem::action("Check for Updates…", keys::CheckForUpdates),
+            MenuItem::separator(),
             MenuItem::action("Settings…", keys::ShowSettings),
             MenuItem::action("Keyboard Shortcuts", Shortcuts),
             MenuItem::separator(),

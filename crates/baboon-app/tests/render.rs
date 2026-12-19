@@ -121,6 +121,8 @@ fn fixture(theme: &str, scope: ProjectScope) -> Snapshot {
         theme_id: theme.into(),
         favorite_themes: vec!["cursor-dark".into(), "ember".into()],
         zoom: 1.0,
+        // A row of a running agent opens its conversation here, as these tests were written.
+        prefs: baboon_core::window::WindowPrefs { terminal_first: false, ..Default::default() },
         scope,
         kind: PodKind::Work,
         sort: PodSort::Newest,
@@ -250,6 +252,13 @@ impl Driven {
             assert!(started.elapsed() < std::time::Duration::from_secs(45), "waited for {what}");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+    }
+
+    /// Lets time go by on the window's own clock, for what waits on a timer.
+    fn pass(&mut self, time: std::time::Duration) {
+        self.settle();
+        self.cx.advance_clock(time);
+        self.settle();
     }
 
     /// Draws a frame, so that what was just changed is laid out and can be clicked.
@@ -821,8 +830,13 @@ fn the_menu_bar_panel_lists_pods_and_repositories_and_acts_on_them() {
     window.click(119.0, 110.0);
     assert!(window.read(|shell| matches!(shell.sheet, Some(baboon_app::sheets::Sheet::NewPod(_)))));
     window.run(baboon_app::Act::Sheet(baboon_app::sheets::SheetAct::Dismiss));
-    // The row itself opens the pod, in the window.
+    // The row itself is the pod's windows — what is open comes to the front, and with nothing
+    // open it opens in what the click setting names — never a tab in this window: Open
+    // Workbench in the row's menu is that.
     window.click(160.0, 201.0);
+    assert_eq!(window.read(|shell| shell.selection.workbench.clone()), None);
+    let Target::Pod { project_id, slug } = target.clone() else { unreachable!() };
+    window.run(baboon_app::Act::OpenPod { project: project_id, slug });
     assert_eq!(window.read(|shell| shell.selection.workbench.clone()), Some(target));
 }
 
@@ -1067,7 +1081,7 @@ fn a_real_shell_takes_the_keys_and_its_output_comes_back() {
     });
     let hosted = vec![terminal.clone()];
     window.update(|shell, cx| {
-        baboon_app::terminal::reconcile(&mut shell.screens, &hosted, cx);
+        baboon_app::terminal::reconcile(&mut shell.screens, &hosted, 10_000, cx);
         shell.focus_terminal = Some(hosted[0].id.clone());
         cx.notify();
     });
@@ -4789,4 +4803,101 @@ fn the_stash_thread_groups_runs_pages_back_and_hands_things_back_out() {
     // The hover toolbar shows over the message under the pointer.
     window.hover(600.0, 560.0);
     window.picture("stash-hover-toolbar");
+}
+
+/// With the setting on, the progress sheet of an operation that ended well goes by itself; one
+/// with a failure stays up to be read.
+#[test]
+fn the_progress_sheet_closes_by_itself_once_done_when_asked_to() {
+    use baboon_app::sheets::Sheet;
+    use baboon_core::engine::StepStatus;
+    use baboon_core::operations::Progress;
+    let mut window = Driven::open(1100.0, 760.0, busy("cursor-dark"), |_| {});
+    let begin = |window: &mut Driven| {
+        window.update(|shell, cx| {
+            let log = shell.operations.begin(Progress::titled("Removing worktree", "Worktree removed", "web", &["web"]), true, true);
+            shell.sheet = Some(Sheet::Operation);
+            shell.watch_operations(cx);
+            log
+        })
+    };
+    // Off, as it is until chosen: the finished sheet waits for a hand.
+    let log = begin(&mut window);
+    log.step(0, StepStatus::Done);
+    log.finish();
+    window.pass(std::time::Duration::from_millis(1500));
+    assert!(window.read(|shell| matches!(shell.sheet, Some(Sheet::Operation))));
+    window.run(baboon_app::Act::Sheet(baboon_app::sheets::SheetAct::Dismiss));
+    // On: a moment after the last tick, the sheet and the record are gone.
+    window.update(|shell, _| std::sync::Arc::make_mut(&mut shell.snapshot).prefs.auto_close_log = true);
+    let log = begin(&mut window);
+    log.step(0, StepStatus::Done);
+    log.finish();
+    window.pass(std::time::Duration::from_millis(200));
+    assert!(window.read(|shell| matches!(shell.sheet, Some(Sheet::Operation))), "a moment to see the last tick land");
+    window.pass(std::time::Duration::from_millis(1000));
+    assert!(window.read(|shell| shell.sheet.is_none() && shell.operations.shown().is_none()));
+    // A failure is there to be read, whatever the setting says.
+    let log = begin(&mut window);
+    log.step(0, StepStatus::Failed("the folder is in use".into()));
+    log.finish();
+    window.pass(std::time::Duration::from_millis(1500));
+    assert!(window.read(|shell| matches!(shell.sheet, Some(Sheet::Operation))));
+}
+
+/// A release newer than this copy: Check Now finds it, the pane shows its notes and the Update
+/// button, the main pages carry the banner until it is closed, and the menu bar says so too.
+/// An install is refused here — a test is not an app bundle — and the pane says why.
+#[test]
+fn a_newer_release_is_found_shown_with_its_notes_and_offered_everywhere() {
+    use baboon_app::updates_pane::UpdateAct;
+    use baboon_core::settings_catalog::Tab;
+    let (api, base) = live_project("updates");
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = asked.clone();
+    let github = baboon_core::http::standin::StandIn::serve(move |request| {
+        if !request.path().ends_with("/releases/latest") {
+            return (404, "application/json", "{}".into());
+        }
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let release = json!({
+            "tag_name": "v99.1.0", "name": "Baboon.sh 99.1.0", "published_at": "2026-12-01T10:00:00Z",
+            "html_url": "https://github.example/releases/v99.1.0",
+            "body": "## What is new\n\n- Panes **remember** their tabs\n- `baboon update` says what it did\n",
+            "assets": [{ "id": 1, "name": "Baboon.sh-99.1.0.zip", "size": 10, "url": "https://github.example/assets/1" }]
+        });
+        (200, "application/json", release.to_string())
+    });
+    let mut api = api.with_secrets(Box::new(baboon_core::secrets::MemorySecrets::with(&[("github-token", "ghp_test")])));
+    api.github_api = github.url.clone();
+    let mut window = Driven::open_live(1280.0, 860.0, api);
+    // Nothing is asked until someone asks: a test has no check by the clock.
+    window.settle();
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(window.read(|shell| shell.updates.known.available.is_none() && !shell.updates.auto));
+
+    // The menu's "Check for Updates…": the pane, and one request.
+    window.run(baboon_app::Act::Update(UpdateAct::Show));
+    assert!(window.read(|shell| shell.settings.open && shell.settings.tab == Some(Tab::Updates)));
+    window.until("the release", |shell| shell.updates.known.available.is_some() && !shell.updates.checking);
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let known = window.read(|shell| shell.updates.known.clone());
+    assert_eq!(known.status.as_deref(), Some("Baboon.sh 99.1.0 is available."));
+    assert_eq!(known.available.as_ref().map(|release| release.version.as_str()), Some("99.1.0"));
+    window.picture("updates-pane");
+
+    // Update: this copy is no app bundle, so nothing is downloaded and the pane says why.
+    window.run(baboon_app::Act::Update(UpdateAct::Install));
+    window.until("the refusal", |shell| shell.updates.known.status.as_deref().is_some_and(|status| status.contains("not an app bundle")));
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // Out of the settings: the banner is over the page until it is closed.
+    window.run(baboon_app::Act::Settings(baboon_app::settings::SettingsAct::Close));
+    window.picture("updates-banner");
+    assert!(window.read(|shell| !shell.updates.known.banner_dismissed));
+    window.run(baboon_app::Act::Update(UpdateAct::DismissBanner));
+    assert!(window.read(|shell| shell.updates.known.banner_dismissed));
+    // The engine was told as well: the next look at it does not bring the banner back.
+    window.engine_until("the engine to hear", |api| api.updates().banner_dismissed);
+    let _ = std::fs::remove_dir_all(base);
 }

@@ -1214,7 +1214,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
             .into_any_element()
         }
         Item::Live(_, item) => {
-            let page = item.primary_page();
+            let page = item.primary_page_preferring(shell.snapshot.prefs.terminal_first);
             let selected = item.face_for(showing).is_some();
             // How full the session's context is, once its log says; until then, its state.
             let ring = item.session.as_ref().map(|session| match session.context.as_ref().and_then(|context| context.fraction()) {

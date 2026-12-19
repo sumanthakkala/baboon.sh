@@ -129,7 +129,7 @@ fn rows(tab: Tab, view: &SettingsView) -> Vec<Row> {
             ),
             toggle("Show a notification", &["agentAlertNotify"], true),
         ],
-        Tab::Updates => vec![toggle("Check when the app starts", &["checkForUpdatesOnLaunch"], true), Row::Note(format!("This is Baboon.sh {}.", env!("CARGO_PKG_VERSION")))],
+        Tab::Updates => vec![toggle("Check when the app starts, and every 6 hours", &["checkForUpdatesOnLaunch"], true)],
         Tab::Cursor => vec![
             choice("Opening a pod or worktree uses", &["clickOpens"], &[("Cursor", "cursor"), ("Terminal", "terminal"), ("Cursor and a terminal", "both")], "cursor"),
             Row::Head("Cursor"),
@@ -310,6 +310,9 @@ impl Shell {
                 }
                 if tab == Tab::GitHub {
                     self.sync_github_pane(cx);
+                }
+                if tab == Tab::Updates {
+                    self.sync_updates(cx);
                 }
             }
             SettingsAct::Set { path, value } => {
@@ -739,6 +742,13 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         Tab::SiliconBurn => detail.child(crate::burn::settings_pane(shell, cx)),
         Tab::Tickets => detail.child(crate::tickets_pane::view(shell, cx)),
         Tab::GitHub => detail.child(crate::github_pane::view(shell, cx)),
+        Tab::Updates => {
+            let mut list = card(palette, 12.0).flex().flex_col().w_full().py(pt(4.0));
+            for (index, each) in rows(tab, view).into_iter().enumerate() {
+                list = list.child(row(shell, index, each, cx));
+            }
+            detail.child(crate::updates_pane::view(shell, cx)).child(list)
+        }
         _ => {
             let mut list = card(palette, 12.0).flex().flex_col().w_full().py(pt(4.0));
             for (index, each) in rows(tab, view).into_iter().enumerate() {
