@@ -24,6 +24,7 @@ pub mod github;
 pub mod headroom;
 pub mod history;
 pub mod hosted;
+pub mod hosting;
 pub mod http;
 pub mod jsonbytes;
 pub mod locks;
