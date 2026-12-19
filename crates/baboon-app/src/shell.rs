@@ -258,6 +258,8 @@ pub enum Act {
     OpenInCursor(Vec<String>),
     /// A window of the chosen terminal app in each folder.
     OpenInTerminal(Vec<String>),
+    /// The terminal chooser and the top bar's terminal menu.
+    Terminal(crate::terminal_chooser::TerminalAct),
     StopProcess {
         pid: i32,
         force: bool,
@@ -345,6 +347,9 @@ pub struct Shell {
     pub grotto: crate::grotto::GrottoView,
     pub routines: crate::routines::RoutinesView,
     pub pulse: crate::pulse::PulseView,
+    /// The terminal apps installed and the default among them, as last asked: what the top
+    /// bar's terminal menu lists.
+    pub terminals: Option<baboon_server::api::TerminalChoices>,
     pub settings: crate::settings::SettingsView,
     pub docked: crate::docked::DockedView,
     pub review: Option<crate::reviews::ReviewSheet>,
@@ -440,6 +445,7 @@ impl Shell {
             grotto: crate::grotto::GrottoView::default(),
             routines: crate::routines::RoutinesView::default(),
             pulse: crate::pulse::PulseView::default(),
+            terminals: None,
             settings: crate::settings::SettingsView::default(),
             docked: crate::docked::DockedView::default(),
             review: None,
@@ -935,13 +941,12 @@ impl Shell {
                 }
             }
             Act::OpenInTerminal(paths) => {
-                if !paths.is_empty() {
-                    self.ask(move |api| {
-                        let mut params = serde_json::Map::new();
-                        params.insert("paths".into(), serde_json::json!(paths));
-                        let _ = api.handle("terminal.open", &params);
-                    });
-                }
+                self.terminal_act(crate::terminal_chooser::TerminalAct::OpenAt(paths), cx);
+                return;
+            }
+            Act::Terminal(act) => {
+                self.terminal_act(act, cx);
+                return;
             }
             Act::Backup(act) => {
                 self.backup_act(act, window, cx);
@@ -1033,6 +1038,10 @@ impl Shell {
                 let on_pulse = self.selection.workbench.is_none() && self.selection.main_view == MainView::PulseDeck;
                 self.pulse_visible(on_pulse, cx);
                 self.pulse_bar_tick(cx);
+                if self.terminals.is_none() {
+                    self.terminals = Some(Default::default());
+                    self.terminal_act(crate::terminal_chooser::TerminalAct::Look, cx);
+                }
                 self.reviews_tick(cx);
                 // Locked, a docked window another hand moved is put back at the next look.
                 let on_docked =

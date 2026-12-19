@@ -2335,6 +2335,66 @@ fn the_tickets_pane_keeps_a_key_only_once_its_service_has_said_whose_it_is() {
 }
 
 #[test]
+fn a_terminal_is_asked_for_once_and_then_opened_in_the_one_chosen() {
+    use baboon_app::sheets::Sheet;
+    use baboon_app::terminal_chooser::TerminalAct;
+    use baboon_core::terminals::TerminalApp;
+    // Terminals made up: nothing installed here is looked for, and nothing is opened (the
+    // API under test drives no windows).
+    let app = |bundle_id: &str, name: &str| TerminalApp {
+        bundle_id: bundle_id.into(),
+        name: name.into(),
+        path: format!("/Applications/{name}.app"),
+        opens_as_tabs: false,
+    };
+    let (mut api, base) = live_project("terminal-chooser");
+    api.terminals = Some(vec![app("com.example.swift-term", "SwiftTerm"), app("com.example.plain", "Plain Terminal")]);
+    let mut window = Driven::open_live(1300.0, 900.0, api);
+    let root = window.read(|shell| shell.snapshot.selected().unwrap().root_path.clone());
+
+    // No default yet: the sheet asks which, the first one picked, kept from now on.
+    window.run(baboon_app::Act::OpenInTerminal(vec![root.clone()]));
+    window.until("the chooser", |shell| matches!(shell.sheet, Some(Sheet::Terminal(_))));
+    let asked = window.read(|shell| match &shell.sheet {
+        Some(Sheet::Terminal(chooser)) => (chooser.apps.len(), chooser.selected, chooser.make_default, chooser.default.clone()),
+        _ => unreachable!(),
+    });
+    assert_eq!(asked, (2, Some(0), true, None));
+    window.run(baboon_app::Act::Terminal(TerminalAct::Pick(1)));
+    window.picture("terminal-chooser");
+    window.run(baboon_app::Act::Terminal(TerminalAct::Open));
+    window.until("the default to be kept", |shell| {
+        shell.sheet.is_none() && shell.terminals.as_ref().is_some_and(|choices| choices.default.as_deref() == Some("com.example.plain"))
+    });
+    window.until("the state file", |_| {
+        std::fs::read(base.join("home/state.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .is_some_and(|state| state["settings"]["terminalBundleID"] == "com.example.plain")
+    });
+
+    // From now on a folder opens with no question, and the bar's menu marks the default.
+    window.run(baboon_app::Act::OpenInTerminal(vec![root.clone()]));
+    window.settle();
+    assert!(window.read(|shell| shell.sheet.is_none()));
+    let titles = window.read(|shell| {
+        baboon_app::terminal_chooser::menu(shell, "/work")
+            .iter()
+            .map(|item| item.title().to_string())
+            .filter(|title| !title.is_empty())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(titles, ["Open in SwiftTerm", "Open in Plain Terminal (default)", "Choose Default Terminal…", "Reveal Root in Finder"]);
+
+    // Choosing again shows the sheet with the default picked and named.
+    window.run(baboon_app::Act::Terminal(TerminalAct::Choose(vec![root.clone(), format!("{root}/other")])));
+    window.until("the chooser again", |shell| matches!(&shell.sheet, Some(Sheet::Terminal(chooser)) if chooser.selected == Some(1)));
+    window.run(baboon_app::Act::Sheet(baboon_app::sheets::SheetAct::Dismiss));
+    assert!(window.read(|shell| shell.sheet.is_none()));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
 fn settings_find_a_setting_by_name_and_write_it_where_the_state_file_keeps_it() {
     use baboon_app::settings::SettingsAct;
     use baboon_core::settings_catalog::Tab;

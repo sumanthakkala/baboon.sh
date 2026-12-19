@@ -58,6 +58,8 @@ pub struct Api {
     pub github_access: github::Access,
     /// The token pasted in Settings, as last read from the keychain.
     github_stored: Option<Option<String>>,
+    /// The terminal apps to offer in place of the ones installed: a test's made-up list.
+    pub terminals: Option<Vec<terminals::TerminalApp>>,
     /// Cursor and its windows; `None` where the desktop is left alone.
     cursor: Option<Controller<Ax>>,
     windows_read: Option<Instant>,
@@ -70,6 +72,13 @@ pub struct Api {
 }
 
 type Args = Map<String, Value>;
+
+/// The terminal apps installed, best first, and the bundle id of the default among them.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TerminalChoices {
+    pub apps: Vec<terminals::TerminalApp>,
+    pub default: Option<String>,
+}
 
 /// Which ticket trackers can be asked, and the Jira site as the settings keep it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -224,6 +233,7 @@ impl Api {
             github_api: github::API_BASE.into(),
             github_access: github::Access::default(),
             github_stored: None,
+            terminals: None,
             cursor: None,
             windows_read: None,
             updates: update::Updates::default(),
@@ -490,6 +500,32 @@ impl Api {
     fn jira(&mut self) -> Jira {
         let config = JiraConfig::from_settings(self.engine.state.extra.get("settings"));
         Jira::new(config, self.credentials().1)
+    }
+
+    fn installed_terminals(&self) -> Vec<terminals::TerminalApp> {
+        self.terminals.clone().unwrap_or_else(terminals::installed)
+    }
+
+    /// The terminal apps a folder can be opened in, and which of them is the default.
+    pub fn terminal_choices(&mut self) -> TerminalChoices {
+        let apps = self.installed_terminals();
+        let default = self.engine.default_terminal(&apps).map(|app| app.bundle_id);
+        TerminalChoices { apps, default }
+    }
+
+    /// A window of the terminal app in each folder; `make_default` keeps the app as the one
+    /// to use from now on. The app's name, for saying what was done.
+    pub fn open_terminals(&mut self, paths: &[String], bundle_id: &str, make_default: bool) -> Result<String, String> {
+        let app =
+            self.installed_terminals().into_iter().find(|app| app.bundle_id == bundle_id).ok_or("That terminal is no longer installed.")?;
+        if make_default {
+            self.engine.set_default_terminal(Some(&app));
+        }
+        if let Ok(cursor) = self.cursor() {
+            cursor.open_terminal_group(paths, &app);
+            self.refresh_windows(true);
+        }
+        Ok(app.name)
     }
 
     /// Whether each tracker has what it needs to be asked, and the Jira site as kept.
@@ -1002,7 +1038,7 @@ impl Api {
                 .into_iter()
                 .map(|provider| (provider.raw().to_string(), provider.title().to_string()))
                 .collect(),
-            terminal_name: self.engine.default_terminal(&terminals::installed()).map(|app| app.name),
+            terminal_name: self.engine.default_terminal(&self.installed_terminals()).map(|app| app.name),
         }
     }
 
@@ -1255,7 +1291,7 @@ impl Api {
                 if paths.is_empty() {
                     return Err("terminal.open needs a pod or paths".into());
                 }
-                let installed = terminals::installed();
+                let installed = self.installed_terminals();
                 let app = text(params, "app").and_then(|key| terminals::find(&installed, key).cloned());
                 let app = app
                     .or_else(|| self.engine.default_terminal(&installed))

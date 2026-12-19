@@ -45,7 +45,9 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
     let clock_widths: Vec<f32> = faces.iter().map(|face| crate::pulse::bar_clock_width(face, now)).collect();
     let stat_widths: Vec<f32> = stats.iter().map(|stat| crate::pulse::bar_stat_width(*stat)).collect();
     let strip = |widths: &[f32]| if widths.is_empty() { 0.0 } else { widths.iter().sum::<f32>() + 26.0 };
-    let (left, right) = (TRAFFIC_LIGHTS + 250.0, if has_filter { 430.0 } else { 240.0 });
+    // The terminal button is there with a project.
+    let terminal = if shell.snapshot.selected().is_some() { 34.0 } else { 0.0 };
+    let (left, right) = (TRAFFIC_LIGHTS + 250.0, terminal + if has_filter { 430.0 } else { 240.0 });
     let side = (left + strip(&clock_widths[..clock_widths.len().min(1)])).max(right + strip(&stat_widths[..stat_widths.len().min(2)]));
     let folds = titled + 2.0 * side + SLACK > width;
     // Folded and still short of room: the filter becomes its glyph, as the More menu would hold it.
@@ -211,6 +213,21 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
                 this.open_menu(window.mouse_position(), items, cx);
             })),
     );
+    // A terminal at the project's root: the default one, or the chooser the first time.
+    if let Some(root) = shell.snapshot.selected().map(|project| project.root_path.clone()).filter(|_| !tight) {
+        let menu_root = root.clone();
+        actions = actions.child(
+            icon_button(palette, "terminal-button", "terminal", 16.0)
+                .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenInTerminal(vec![root.clone()]), window, cx)))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _, window, cx| {
+                        let items = crate::terminal_chooser::menu(this, &menu_root);
+                        this.open_menu(window.mouse_position(), items, cx);
+                    }),
+                ),
+        );
+    }
     actions = actions
         .child(
             icon_button(palette, "theme-button", "brush", 16.0)

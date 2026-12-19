@@ -42,6 +42,7 @@ pub mod shell;
 pub mod store;
 pub mod tabstrip;
 pub mod terminal;
+pub mod terminal_chooser;
 pub mod theme;
 pub mod tickets_pane;
 pub mod topbar;

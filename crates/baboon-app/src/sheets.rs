@@ -83,6 +83,8 @@ pub enum Sheet {
     DeletePod(DeletePod),
     /// The operation `Operations` has on show.
     Operation,
+    /// Which terminal app to open folders in.
+    Terminal(crate::terminal_chooser::Chooser),
 }
 
 pub struct NewPod {
@@ -476,6 +478,7 @@ impl Shell {
             SheetAct::Submit => match &self.sheet {
                 Some(Sheet::NewPod(_)) => self.create_pod(cx),
                 Some(Sheet::DeletePod(_)) => self.delete_pod(cx),
+                Some(Sheet::Terminal(_)) => self.terminal_act(crate::terminal_chooser::TerminalAct::Open, cx),
                 _ => {}
             },
             SheetAct::ToggleRepo(name) => {
@@ -630,7 +633,7 @@ fn row(palette: &Palette, name: &str, field: Div) -> Div {
         .child(field)
 }
 
-fn tick(palette: &Palette, on: bool) -> Div {
+pub(crate) fn tick(palette: &Palette, on: bool) -> Div {
     div()
         .flex()
         .flex_none()
@@ -1203,6 +1206,7 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
         Sheet::NewPod(sheet) => new_pod(shell, sheet, cx),
         Sheet::DeletePod(sheet) => delete_pod(shell, sheet, cx),
         Sheet::Operation => operation(shell, &shell.operations.shown()?, cx),
+        Sheet::Terminal(chooser) => crate::terminal_chooser::view(shell, chooser, cx),
     };
     Some(
         div()
