@@ -39,6 +39,10 @@ pub enum RepoAct {
     },
     /// The published repository's page on GitHub.
     OpenPublished,
+    /// New Repository from the New Pod sheet: no pod of its own, and it comes back selected.
+    NewForPod,
+    /// Explore GitHub from the New Pod sheet, the same way.
+    ExploreForPod,
 }
 
 /// One step of the operation, as the engine answered it.
@@ -90,6 +94,8 @@ pub enum Kind {
 }
 
 pub struct RepoSheet {
+    /// Opened from the New Pod sheet: the repository made joins the pod being set up there.
+    pub for_pod: bool,
     pub kind: Kind,
     pub working: bool,
     pub problem: Option<String>,
@@ -168,6 +174,7 @@ impl Shell {
                         owner: None,
                         private: true,
                     }),
+                    for_pod: false,
                     working: false,
                     problem: None,
                     steps: Vec::new(),
@@ -182,6 +189,7 @@ impl Shell {
                 window.focus(&gpui::Focusable::focus_handle(query.read(cx), cx), cx);
                 self.repo_sheet = Some(RepoSheet {
                     kind: Kind::Explore(Explore { query, filter: String::new(), repos: None, pod: true, cloning: None }),
+                    for_pod: false,
                     working: false,
                     problem: None,
                     steps: Vec::new(),
@@ -197,6 +205,18 @@ impl Shell {
                         }
                     },
                 );
+            }
+            RepoAct::NewForPod | RepoAct::ExploreForPod => {
+                let explore = act == RepoAct::ExploreForPod;
+                self.repo_act(if explore { RepoAct::Explore } else { RepoAct::New }, window, cx);
+                if let Some(sheet) = &mut self.repo_sheet {
+                    sheet.for_pod = true;
+                    match &mut sheet.kind {
+                        Kind::New(new) => new.pod = false,
+                        Kind::Explore(explore) => explore.pod = false,
+                        Kind::Publish(_) => {}
+                    }
+                }
             }
             RepoAct::PublishExisting { project, name } => {
                 let Some(path) = self.snapshot.projects.iter().find(|each| each.id == project).map(|each| each.repo_path(&name)) else {
@@ -215,6 +235,7 @@ impl Shell {
                         private: true,
                         url: None,
                     }),
+                    for_pod: false,
                     working: false,
                     problem: None,
                     steps: Vec::new(),
@@ -329,6 +350,20 @@ impl Shell {
                     } else {
                         "The repository was not made.".into()
                     });
+                } else if sheet.for_pod {
+                    // Back to the New Pod sheet, with the repository there and selected.
+                    self.repo_sheet = None;
+                    let name = answer["repo"].as_str().unwrap_or_default().to_string();
+                    if let Some(crate::sheets::Sheet::NewPod(new)) = &mut self.sheet {
+                        if !name.is_empty() {
+                            if !new.project.repos.iter().any(|repo| repo.name == name) {
+                                if let Ok(repo) = serde_json::from_value(json!({ "name": name })) {
+                                    new.project.repos.push(repo);
+                                }
+                            }
+                            new.repos.insert(name);
+                        }
+                    }
                 } else {
                     self.repo_sheet = None;
                     if let (Some(project), Some(slug)) = (window_project, slug) {

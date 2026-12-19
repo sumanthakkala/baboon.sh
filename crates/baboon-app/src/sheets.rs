@@ -11,6 +11,7 @@ use crate::input::{InputEvent, TextInput};
 use crate::menu::MenuItem;
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
+use crate::tip::Tipped;
 use baboon_core::engine::{PodRequest, StepStatus};
 use baboon_core::models::{IssueRef, Pod, Project};
 use baboon_core::naming;
@@ -120,6 +121,9 @@ pub struct NewPod {
     search: u64,
     pub issues: Vec<IssueRef>,
     pub error: Option<String>,
+    /// Why no worktree can be made now (the disk is below the Headroom minimum), read once
+    /// when the sheet opens.
+    pub room_problem: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -270,13 +274,15 @@ impl Shell {
             search: 0,
             issues: Vec::new(),
             error: None,
+            room_problem: None,
             _subscriptions: vec![on_name, on_slug, on_branch, on_base, on_query],
         }));
         self.ask_then(
             cx,
-            |api| api.trackers(),
-            |shell, trackers, cx| {
+            |api| (api.trackers(), api.engine.worktree_room_problem()),
+            |shell, (trackers, room_problem), cx| {
                 if let Some(Sheet::NewPod(sheet)) = &mut shell.sheet {
+                    sheet.room_problem = room_problem;
                     sheet.trackers = Some(trackers);
                     cx.notify();
                 }
@@ -976,8 +982,27 @@ fn new_pod(shell: &Shell, sheet: &NewPod, cx: &mut Context<Shell>) -> AnyElement
     if sheet.project.repos.is_empty() {
         repos = repos.child(div().text_size(pt(12.5)).text_color(palette.secondary()).child("This project has no repositories yet."));
     }
+    // A pod of this name is added to, not made again: the repositories it has are settled.
+    let existing = shell.pod(sheet.project.id, &slug).filter(|pod| !pod.members.is_empty());
+    let has = |repo: &str| existing.is_some_and(|pod| pod.members.iter().any(|member| member.repo_name == repo));
     for repo in &sheet.project.repos {
         let on = sheet.repos.contains(&repo.name);
+        if has(&repo.name) {
+            repos = repos.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(pt(9.0))
+                    .w_full()
+                    .h(pt(26.0))
+                    .px(pt(6.0))
+                    .opacity(0.55)
+                    .child(tick(palette, true))
+                    .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(repo.name.clone()))
+                    .child(div().text_size(pt(11.0)).text_color(palette.secondary()).child("already exists")),
+            );
+            continue;
+        }
         repos = repos.child(
             div()
                 .id(SharedString::from(format!("repo-{}", repo.name)))
@@ -1007,10 +1032,64 @@ fn new_pod(shell: &Shell, sheet: &NewPod, cx: &mut Context<Shell>) -> AnyElement
                 .on_click(act(cx, SheetAct::ToggleRepo(repo.name.clone()))),
         );
     }
+    // A new idea's repository, made without leaving the pod being set up: the same sheets, on
+    // this project, and the repository comes back selected.
+    repos = repos.child(
+        div()
+            .flex()
+            .items_center()
+            .gap(pt(6.0))
+            .pt(pt(4.0))
+            .child(div().flex_1())
+            .child(
+                pill_button(palette, "new-pod-from-github", Some("arrow-down"), "From GitHub…", false)
+                    .h(pt(21.0))
+                    .text_size(pt(11.5))
+                    .tip(palette, format!("Clone one of your GitHub repositories into {} and add it to this pod", sheet.project.name))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.run(Act::Repo(crate::repo_sheets::RepoAct::ExploreForPod), window, cx)),
+                    ),
+            )
+            .child(
+                pill_button(palette, "new-pod-new-repo", Some("plus"), "New Repository…", false)
+                    .h(pt(21.0))
+                    .text_size(pt(11.5))
+                    .tip(palette, format!("Make a repository in {} (and on GitHub) and add it to this pod", sheet.project.name))
+                    .on_click(cx.listener(|this, _, window, cx| this.run(Act::Repo(crate::repo_sheets::RepoAct::NewForPod), window, cx))),
+            ),
+    );
     body = body.child(repos);
     if let Some(problem) = &sheet.error {
         body = body.child(div().text_size(pt(12.0)).text_color(palette.red()).child(problem.clone()));
     }
+    if let Some(problem) = &sheet.room_problem {
+        body = body.child(
+            div()
+                .flex()
+                .items_start()
+                .gap(pt(6.0))
+                .text_size(pt(11.5))
+                .text_color(palette.red())
+                .child(div().pt(pt(2.0)).child(icon("drive").size(pt(12.0)).text_color(palette.red())))
+                .child(div().flex_1().min_w_0().child(format!("Not now: {problem}.")))
+                .child(
+                    div()
+                        .id("new-pod-headroom")
+                        .flex_none()
+                        .text_color(palette.accent)
+                        .cursor_pointer()
+                        .child("Headroom Settings…")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let tab = baboon_core::settings_catalog::Tab::Headroom;
+                            this.run(Act::Sheet(SheetAct::Dismiss), window, cx);
+                            this.run(Act::Settings(crate::settings::SettingsAct::Open(Some(tab))), window, cx)
+                        })),
+                ),
+        );
+    }
+    let adds_to = existing.map(|pod| pod.name());
+    let adding = adds_to.is_some();
+    let blocked = sheet.room_problem.is_some();
 
     card(palette, "sheet-new-pod", 560.0)
         .child(
@@ -1031,9 +1110,30 @@ fn new_pod(shell: &Shell, sheet: &NewPod, cx: &mut Context<Shell>) -> AnyElement
         .child(body)
         .child(
             foot(palette)
-                .child(div().flex_1())
+                .children(adds_to.map(|name| {
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap(pt(5.0))
+                        .text_size(pt(11.5))
+                        .text_color(palette.secondary())
+                        .child(icon("info").size(pt(11.0)).text_color(palette.secondary()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(format!("Pod “{name}” already exists — the selected repositories will be added to it.")),
+                        )
+                }))
+                .when(!adding, |this| this.child(div().flex_1()))
                 .child(pill_button(palette, "sheet-cancel", None, "Cancel", false).on_click(act(cx, SheetAct::Dismiss)))
-                .child(pill_button(palette, "sheet-submit", Some("plus"), "Create Pod", true).on_click(act(cx, SheetAct::Submit))),
+                .child(
+                    pill_button(palette, "sheet-submit", Some("plus"), "Create Pod", true)
+                        .when(blocked, |this| this.opacity(0.4))
+                        .when(!blocked, |this| this.on_click(act(cx, SheetAct::Submit))),
+                ),
         )
         .into_any_element()
 }

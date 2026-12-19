@@ -5732,3 +5732,53 @@ fn a_pod_tile_wears_its_cursor_windows_as_dots() {
     window.settle();
     window.picture("pods-window-dots");
 }
+
+/// The New Pod sheet knows a pod of the same name: its repositories are settled and the rest
+/// are added to it. A repository made from the sheet comes back selected, with no pod of its own.
+#[test]
+fn the_new_pod_sheet_adds_to_a_pod_that_exists_and_makes_a_repository_on_the_way() {
+    use baboon_app::repo_sheets::{Kind, RepoAct};
+    use baboon_app::sheets::{Sheet, SheetAct};
+    let (mut api, base) = live_project("newpod-more");
+    api.call_tool("create_pod", json!({ "name": "one" }).as_object().unwrap()).unwrap();
+    let project = Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap();
+    let mut window = Driven::open_live(1280.0, 900.0, api);
+    window.until("the pod", move |shell| shell.pod(project, "one").is_some());
+    window.run(baboon_app::Act::Sheet(SheetAct::NewPod(None)));
+    window.until("the trackers", |shell| matches!(&shell.sheet, Some(Sheet::NewPod(sheet)) if sheet.trackers.is_some()));
+    assert!(window.read(|shell| matches!(&shell.sheet, Some(Sheet::NewPod(sheet)) if sheet.room_problem.is_none())));
+    window.type_text("one");
+    let members = window.read(move |shell| {
+        shell.pod(project, "one").map(|pod| pod.members.iter().map(|member| member.repo_name.clone()).collect::<Vec<_>>())
+    });
+    assert_eq!(members, Some(vec!["api".to_string()]), "the pod has api already");
+
+    // A repository made on the way: the same sheet, no pod of its own, selected when it is there.
+    window.run(baboon_app::Act::Repo(RepoAct::NewForPod));
+    assert!(
+        window.read(|shell| matches!(&shell.repo_sheet, Some(sheet) if sheet.for_pod && matches!(&sheet.kind, Kind::New(new) if !new.pod)))
+    );
+    window.update(|shell, cx| {
+        let Kind::New(new) = &shell.repo_sheet.as_ref().unwrap().kind else { panic!("the New Repository sheet") };
+        new.name.clone().update(cx, |input, cx| input.set_text("side", cx));
+    });
+    window.run(baboon_app::Act::Repo(RepoAct::Create));
+    window.until("the repository", |shell| shell.repo_sheet.is_none());
+    assert!(base.join("proj/side/.git").exists());
+    assert!(!base.join("proj/side.worktrees").exists(), "it got no pod of its own");
+    let (chosen, listed) = window.read(|shell| match &shell.sheet {
+        Some(Sheet::NewPod(sheet)) => (sheet.repos.contains("side"), sheet.project.repos.iter().any(|repo| repo.name == "side")),
+        _ => (false, false),
+    });
+    assert!(chosen && listed, "the New Pod sheet is still up, with the repository selected");
+    window.settle();
+    window.picture("sheet-new-pod-existing");
+
+    // Created: the pod that was there gains the worktrees, api's is left as it was.
+    window.run(baboon_app::Act::Sheet(SheetAct::Submit));
+    window.until("the pod to grow", |shell| shell.operations.shown().is_some_and(|progress| progress.is_finished));
+    assert!(base.join("proj/side.worktrees/side.one").exists());
+    window.until("its members", move |shell| shell.pod(project, "one").is_some_and(|pod| pod.members.len() >= 2));
+    drop(window);
+    let _ = std::fs::remove_dir_all(&base);
+}

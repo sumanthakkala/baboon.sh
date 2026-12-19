@@ -159,12 +159,14 @@ fn drawing(name: &str) -> Option<&'static str> {
         }
         "compact" => r#"<path d="M4 20l6-6M10 19v-5H5M20 4l-6 6M14 5v5h5"/>"#,
         "ring-track" => r#"<circle cx="12" cy="12" r="9"/>"#,
+        "info" => r#"<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>"#,
         _ => return None,
     })
 }
 
 /// The glyphs there are, for a test and a render of all of them.
-pub const NAMES: [&str; 100] = [
+pub const NAMES: [&str; 101] = [
+    "info",
     "sparkles",
     "hash",
     "bold",
