@@ -52,6 +52,8 @@ pub enum RepoAct {
     Back,
     Ssh(bool),
     ByDefault,
+    /// The folder of the name typed becomes the repository, its files in the first commit.
+    Adopt,
     /// A repository already in the project, taken into the pod being set up.
     UseInPod(String),
     /// New Repository from the New Pod sheet: no pod of its own, and it comes back selected.
@@ -78,6 +80,35 @@ pub struct NewRepo {
     pub owners: Option<Result<Vec<Owner>, String>>,
     pub owner: Option<String>,
     pub private: bool,
+    /// The branch the first commit goes on; empty is main.
+    pub branch: Entity<TextInput>,
+    /// The folder of that name is there with files in it and no repository: offered as one.
+    pub folder_has_files: bool,
+    /// Its files go into the first commit.
+    pub adopt: bool,
+    pub by_default: bool,
+    /// The remote is written for SSH rather than HTTPS.
+    pub ssh: bool,
+    /// What is wrong with the name as typed, said before Create is pressed.
+    pub name_problem: Option<String>,
+}
+
+impl NewRepo {
+    /// Looks at the folder the name as typed would be: whether it could be adopted and what,
+    /// if anything, is wrong with the name. Reads the disk: called when the name or the choice
+    /// changes, never while drawing.
+    pub fn look(&mut self, project: &baboon_core::models::Project, cx: &gpui::App) {
+        let name = baboon_core::naming::sanitize_repo_name(self.name.read(cx).text().trim());
+        let path = project.root().join(&name);
+        self.folder_has_files = !name.is_empty()
+            && !baboon_core::git::is_git_repo(&path)
+            && std::fs::read_dir(&path).map(|mut items| items.next().is_some()).unwrap_or(false);
+        self.name_problem = if name.is_empty() {
+            None
+        } else {
+            baboon_core::engine::Engine::repo_name_problem(project, &name, self.adopt && self.folder_has_files)
+        };
+    }
 }
 
 pub struct Explore {
@@ -160,8 +191,12 @@ impl Shell {
         });
         let subscription = cx.subscribe_in(&input, window, |this: &mut Shell, _, event: &InputEvent, window, cx| match event {
             InputEvent::Changed(text) => {
+                let project = this.snapshot.selected().cloned();
                 if let Some(sheet) = &mut this.repo_sheet {
                     sheet.problem = None;
+                    if let (Kind::New(new), Some(project)) = (&mut sheet.kind, &project) {
+                        new.look(project, cx);
+                    }
                     if let Kind::Explore(explore) = &mut sheet.kind {
                         // Whichever field was typed in, the filter is what the search holds.
                         let _ = text;
@@ -196,6 +231,7 @@ impl Shell {
                 }
                 let (name, on_name) = self.repo_field("repository-name", window, cx);
                 let (description, on_description) = self.repo_field("What it is for (optional)", window, cx);
+                let (branch, on_branch) = self.repo_field("main", window, cx);
                 window.focus(&gpui::Focusable::focus_handle(name.read(cx), cx), cx);
                 self.repo_sheet = Some(RepoSheet {
                     kind: Kind::New(NewRepo {
@@ -207,12 +243,18 @@ impl Shell {
                         owners: None,
                         owner: None,
                         private: true,
+                        branch,
+                        folder_has_files: false,
+                        adopt: false,
+                        by_default: false,
+                        ssh: false,
+                        name_problem: None,
                     }),
                     for_pod: false,
                     working: false,
                     problem: None,
                     steps: Vec::new(),
-                    _subscriptions: vec![on_name, on_description],
+                    _subscriptions: vec![on_name, on_description, on_branch],
                 });
             }
             RepoAct::Explore => {
@@ -368,6 +410,7 @@ impl Shell {
             RepoAct::Create => self.create_repo(cx),
             RepoAct::Clone(repo) => self.clone_repo(repo, cx),
             change => {
+                let project = self.snapshot.selected().cloned();
                 let Some(sheet) = &mut self.repo_sheet else { return };
                 sheet.problem = None;
                 let mut ask_owners = false;
@@ -381,6 +424,14 @@ impl Shell {
                     (Kind::Explore(explore), RepoAct::Back) => explore.chosen = None,
                     (Kind::Explore(explore), RepoAct::Ssh(ssh)) => explore.ssh = ssh,
                     (Kind::Explore(explore), RepoAct::ByDefault) => explore.by_default = !explore.by_default,
+                    (Kind::New(new), RepoAct::ByDefault) => new.by_default = !new.by_default,
+                    (Kind::New(new), RepoAct::Ssh(ssh)) => new.ssh = ssh,
+                    (Kind::New(new), RepoAct::Adopt) => {
+                        new.adopt = !new.adopt;
+                        if let Some(project) = &project {
+                            new.look(project, cx);
+                        }
+                    }
                     (Kind::New(new), RepoAct::Publish) => {
                         new.publish = !new.publish;
                         ask_owners = new.publish && new.owners.is_none();
@@ -476,7 +527,13 @@ impl Shell {
             "description": new.description.read(cx).text().trim(),
             "template": match new.template { RepoTemplate::Readme => "readme", RepoTemplate::AgentReady => "agent-ready", RepoTemplate::Empty => "empty" },
             "no_pod": !new.pod,
+            "include_by_default": new.by_default,
+            "adopt_existing_files": new.adopt && new.folder_has_files,
         });
+        let branch = new.branch.read(cx).text().trim().to_string();
+        if !branch.is_empty() {
+            asked["branch"] = json!(branch);
+        }
         if new.publish {
             let Some(owner) = new.owner.clone() else {
                 sheet.problem = Some("GitHub has not said who you can create under yet.".into());
@@ -485,6 +542,7 @@ impl Shell {
             };
             asked["owner"] = json!(owner);
             asked["visibility"] = json!(if new.private { "private" } else { "public" });
+            asked["ssh"] = json!(new.ssh);
         }
         sheet.working = true;
         sheet.problem = None;
@@ -644,6 +702,7 @@ fn new_repo(shell: &Shell, sheet: &RepoSheet, new: &NewRepo, cx: &mut Context<Sh
         .py(pt(16.0))
         .child(div().flex().flex_col().gap(pt(5.0)).child(label(palette, "Name")).child(boxed(palette, &new.name)))
         .child(div().flex().flex_col().gap(pt(5.0)).child(label(palette, "Description")).child(boxed(palette, &new.description)))
+        .child(div().flex().flex_col().gap(pt(5.0)).child(label(palette, "Default branch")).child(boxed(palette, &new.branch)))
         .child(
             div()
                 .flex()
@@ -653,17 +712,43 @@ fn new_repo(shell: &Shell, sheet: &RepoSheet, new: &NewRepo, cx: &mut Context<Sh
                 .child(templates)
                 .child(div().text_size(pt(11.5)).text_color(palette.secondary()).child(about)),
         )
+        .when(new.folder_has_files, |this| {
+            this.child(
+                choice(
+                    palette,
+                    "repo-adopt",
+                    new.adopt,
+                    true,
+                    "Make this folder a repository: its files go into the first commit",
+                    "For work started before the repository. Git’s ignore rules apply if the folder has a .gitignore; anything else in it — build output, secrets — is committed too.",
+                )
+                .on_click(act(cx, RepoAct::Adopt)),
+            )
+        })
         .child(
             choice(
                 palette,
-                "repo-pod",
-                new.pod,
+                "repo-by-default",
+                new.by_default,
                 true,
-                "Start a pod in it",
-                "A first pod, “First steps”, on its own branch and worktree, opened when the repository is ready.",
+                "Include in new pods by default",
+                "Ticked already whenever a pod is set up in this project. Also in the project’s settings.",
             )
-            .on_click(act(cx, RepoAct::Pod)),
+            .on_click(act(cx, RepoAct::ByDefault)),
         )
+        .when(!sheet.for_pod, |this| {
+            this.child(
+                choice(
+                    palette,
+                    "repo-pod",
+                    new.pod,
+                    true,
+                    "Start a pod in it",
+                    "A first pod, “First steps”, on its own branch and worktree, opened when the repository is ready.",
+                )
+                .on_click(act(cx, RepoAct::Pod)),
+            )
+        })
         .child(
             choice(
                 palette,
@@ -678,6 +763,44 @@ fn new_repo(shell: &Shell, sheet: &RepoSheet, new: &NewRepo, cx: &mut Context<Sh
     if new.publish {
         let owner = owner_row(palette, &new.owners, &new.owner, new.private, cx);
         body = body.child(div().pl(pt(24.0)).child(owner));
+        if let (Some(Ok(_)), Some(owner)) = (&new.owners, &new.owner) {
+            let typed = baboon_core::naming::sanitize_repo_name(new.name.read(cx).text().trim());
+            let name = if typed.is_empty() { "…".to_string() } else { typed };
+            let remote =
+                if new.ssh { format!("git@github.com:{owner}/{name}.git") } else { format!("https://github.com/{owner}/{name}.git") };
+            body = body.child(
+                div()
+                    .pl(pt(24.0))
+                    .flex()
+                    .items_center()
+                    .gap(pt(6.0))
+                    .child(pill_button(palette, "repo-https", None, "HTTPS", !new.ssh).h(pt(22.0)).on_click(act(cx, RepoAct::Ssh(false))))
+                    .child(pill_button(palette, "repo-ssh", None, "SSH", new.ssh).h(pt(22.0)).on_click(act(cx, RepoAct::Ssh(true))))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(crate::terminal::FONT)
+                            .text_size(pt(11.0))
+                            .text_color(palette.tertiary())
+                            .child(remote),
+                    ),
+            );
+        }
+    }
+    if let Some(problem) = &new.name_problem {
+        body = body.child(
+            div()
+                .flex()
+                .items_start()
+                .gap(pt(6.0))
+                .w_full()
+                .text_size(pt(11.5))
+                .text_color(palette.orange())
+                .child(div().flex_none().pt(pt(2.0)).child(icon("warning").size(pt(12.0)).text_color(palette.orange())))
+                .child(div().flex_1().min_w_0().child(problem.clone())),
+        );
     }
     body = body.children(steps(palette, sheet));
     card(palette, "new-repo-sheet", 540.0)

@@ -5824,3 +5824,48 @@ fn the_new_pod_sheet_adds_to_a_pod_that_exists_and_makes_a_repository_on_the_way
     drop(window);
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// A folder with work in it becomes the repository: the sheet offers it once the name is typed,
+/// says what is wrong until it is taken, and the files go into the first commit on the branch asked for.
+#[test]
+fn a_folder_with_files_is_adopted_as_a_new_repository_on_the_branch_asked_for() {
+    use baboon_app::repo_sheets::{Kind, RepoAct};
+    let (api, base) = live_project("adopt");
+    std::fs::create_dir_all(base.join("proj/started")).unwrap();
+    std::fs::write(base.join("proj/started/notes.txt"), "begun before git\n").unwrap();
+    let mut window = Driven::open_live(1280.0, 900.0, api);
+    let run = |window: &mut Driven, act: RepoAct| window.run(baboon_app::Act::Repo(act));
+    run(&mut window, RepoAct::New);
+    window.type_text("started");
+    let state = |window: &mut Driven| {
+        window.read(|shell| match &shell.repo_sheet.as_ref().unwrap().kind {
+            Kind::New(new) => (new.folder_has_files, new.name_problem.clone()),
+            _ => Default::default(),
+        })
+    };
+    let (has_files, problem) = state(&mut window);
+    assert!(has_files);
+    assert!(problem.as_deref().is_some_and(|problem| problem.ends_with("exists and is not empty.")), "{problem:?}");
+    window.picture("new-repo-adopt");
+    run(&mut window, RepoAct::Adopt);
+    assert_eq!(state(&mut window), (true, None));
+    run(&mut window, RepoAct::Pod);
+    run(&mut window, RepoAct::ByDefault);
+    window.update(|shell, cx| {
+        let Kind::New(new) = &shell.repo_sheet.as_ref().unwrap().kind else { panic!("the New Repository sheet") };
+        new.branch.clone().update(cx, |input, cx| input.set_text("trunk", cx));
+    });
+    run(&mut window, RepoAct::Create);
+    window.until("the repository", |shell| shell.repo_sheet.is_none());
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(base.join("proj/started")).args(args).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    assert_eq!(git(&["branch", "--show-current"]), "trunk");
+    assert!(git(&["ls-files"]).lines().any(|file| file == "notes.txt"), "the folder's file is in the first commit");
+    window.until("in new pods by default", |shell| {
+        shell.snapshot.selected().is_some_and(|project| project.repos.iter().any(|repo| repo.name == "started" && repo.include_by_default))
+    });
+    drop(window);
+    let _ = std::fs::remove_dir_all(&base);
+}
