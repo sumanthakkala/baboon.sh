@@ -4,6 +4,7 @@
 
 pub mod attention;
 pub mod ax;
+pub mod backup;
 pub mod board;
 pub mod branches;
 pub mod changes;
