@@ -25,6 +25,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 const ROW: f32 = 19.0;
+/// How many files' places are remembered after their tabs close, as Monaco keeps 32 view states
+/// a page.
+pub const VIEW_STATES: usize = 32;
 
 /// A file as the page shows it: what was read, cut once into what is drawn.
 pub struct Doc {
@@ -152,6 +155,10 @@ pub struct Files {
     pub new_entry: Option<NewEntry>,
     /// A line to go to once a file opened from a link has its editor.
     pub reveals: HashMap<String, usize>,
+    /// Where the reader was in the files whose editors went with their tabs, the most recent
+    /// last: given back when the file opens again. At most `VIEW_STATES`; a place in a file is
+    /// worth remembering, not worth growing for.
+    pub views: std::collections::VecDeque<(String, crate::editor::ViewState)>,
     reading: HashSet<String>,
     pub(crate) generations: HashMap<String, u64>,
     store: Arc<Mutex<FilePreviewStore>>,
@@ -294,11 +301,21 @@ impl Shell {
         .detach();
     }
 
-    /// Drops what was read of files no pane holds any more.
-    pub fn forget_closed_files(&mut self, open: &HashSet<String>) {
+    /// Drops what was read of files no pane holds any more, keeping where the reader was in each.
+    pub fn forget_closed_files(&mut self, open: &HashSet<String>, cx: &gpui::App) {
         self.files.docs.retain(|path, _| open.contains(path));
         self.files.generations.retain(|path, _| open.contains(path));
-        self.files.editors.retain(|path, _| open.contains(path));
+        let closing: Vec<String> = self.files.editors.keys().filter(|path| !open.contains(*path)).cloned().collect();
+        for path in closing {
+            if let Some(editor) = self.files.editors.remove(&path) {
+                let views = &mut self.files.views;
+                views.retain(|(kept, _)| *kept != path);
+                views.push_back((path, editor.read(cx).view_state()));
+                while views.len() > VIEW_STATES {
+                    views.pop_front();
+                }
+            }
+        }
     }
 
     // MARK: A new file or folder
@@ -423,8 +440,12 @@ impl Shell {
             editor.wrap = wraps;
             editor
         });
+        // A link's line wins over where the reader was; else the reader is put back there.
+        let kept = self.files.views.iter().position(|(kept, _)| kept == path).and_then(|at| self.files.views.remove(at));
         if let Some(line) = self.files.reveals.remove(path) {
             editor.update(cx, |editor, cx| editor.go_to_line(line, cx));
+        } else if let Some((_, state)) = kept {
+            editor.update(cx, |editor, cx| editor.restore(&state, cx));
         }
         let at = path.to_string();
         cx.subscribe(&editor, move |shell: &mut Shell, editor, _: &EditorEvent, cx| shell.typed(&at, &editor, cx)).detach();

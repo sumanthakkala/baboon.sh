@@ -286,6 +286,17 @@ fn colored_runs(line: &str, spans: &[Span], font: &Font, base: Hsla, colors: &[H
     runs
 }
 
+/// Where a reader was in a file: what was scrolled to, the caret and selection, what was folded.
+/// Kept when the file's editor goes with its tab and given to the next one, as Monaco's view
+/// states are.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewState {
+    scroll: Point<Pixels>,
+    anchor: usize,
+    head: usize,
+    folds: std::collections::BTreeSet<usize>,
+}
+
 /// What the last frame measured, for the mouse to be answered with.
 #[derive(Clone)]
 struct Metrics {
@@ -1383,6 +1394,23 @@ impl Editor {
             })
         });
         (self.scroll.y, minimap)
+    }
+
+    /// Where the reader is in the file, to be given back to the next editor of it.
+    pub fn view_state(&self) -> ViewState {
+        ViewState { scroll: self.scroll, anchor: self.buffer.anchor, head: self.buffer.head, folds: self.folds.clone() }
+    }
+
+    /// Puts the reader back where a view state says: what does not fit the text as it is now
+    /// (a place past its end, a fold on a line that opens nothing) is let go.
+    pub fn restore(&mut self, state: &ViewState, cx: &mut Context<Self>) {
+        self.buffer.move_to(state.anchor, false);
+        self.buffer.move_to(state.head, true);
+        self.folds = state.folds.clone();
+        self.fold_generation += 1;
+        // Clamped to the text when the next frame is laid out.
+        self.scroll = state.scroll;
+        cx.notify();
     }
 
     /// Where the fold mark beside a line is drawn, in the window, as of the last frame: for a

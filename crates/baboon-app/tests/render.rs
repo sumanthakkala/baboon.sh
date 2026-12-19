@@ -2183,7 +2183,7 @@ fn a_file_is_typed_into_saved_in_place_and_a_save_over_someone_elses_write_asks_
     let showing = window.read(|shell| shell.selection.layout_for(None).focused);
     window.run(baboon_app::Act::ClosePaneTab { pane: showing, page: Page::file(&link) });
     // The editor goes with the tab; the typing does not.
-    window.update(|shell, _| shell.forget_closed_files(&Default::default()));
+    window.update(|shell, cx| shell.forget_closed_files(&Default::default(), cx));
     let at = link.clone();
     assert!(window.read(move |shell| !shell.files.editors.contains_key(&at)));
     open(&mut window, &link);
@@ -7130,6 +7130,17 @@ fn code_folds_by_indentation_from_the_keys_and_the_marks() {
     assert_eq!(line(&mut window), 5, "down from line 3 steps over the folded lines");
     window.keys("up");
     assert_eq!(line(&mut window), 3);
+
+    // Closed and opened again, the file is as it was left: the caret's line and the fold.
+    let showing = window.read(|shell| shell.selection.layout_for(None).focused);
+    window.run(baboon_app::Act::ClosePaneTab { pane: showing, page: Page::file(&file) });
+    window.update(|shell, cx| shell.forget_closed_files(&Default::default(), cx));
+    let at = file.clone();
+    assert!(window.read(move |shell| !shell.files.editors.contains_key(&at)));
+    window.run(baboon_app::Act::OpenFile { path: file.clone(), beside: false, keep: true });
+    let at = file.clone();
+    window.until("the editor again", move |shell| shell.files.editors.contains_key(&at));
+    assert_eq!((line(&mut window), fold_at(&mut window, 2)), (3, Some(true)));
     let _ = std::fs::remove_dir_all(&folder);
 }
 

@@ -1676,7 +1676,7 @@ impl Shell {
                 for path in showing {
                     self.load_file(&path, cx);
                 }
-                self.forget_closed_files(&open);
+                self.forget_closed_files(&open, cx);
                 // What the pages on screen show is read again; nothing hidden is.
                 for path in self.showing_changes() {
                     if !self.changes.get(&path).is_some_and(|state| state.loading || state.busy) {
