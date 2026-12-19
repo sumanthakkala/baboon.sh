@@ -1,0 +1,764 @@
+//! Git Ops: where each repository's default branch stands against what is deployed, read from
+//! GitHub Actions, and the button that ships it.
+//!
+//! A repository's timeline is read off the interface's thread and off the engine's worker
+//! (the read waits on GitHub): the worker hands out a client, a background thread asks, and
+//! the answer goes back to the engine, which keeps the last good timeline when one fails.
+//! While the page shows a repository it is read again on a pace set by what it shows — every
+//! few seconds while a deploy is being listed, a quarter of a minute while one runs, a minute
+//! otherwise.
+
+use crate::controls::{card, empty_state, pill_button};
+use crate::icons::icon;
+use crate::menu::MenuItem;
+use crate::shell::{Act, Shell};
+use crate::theme::{pt, Palette};
+use baboon_core::deployments::{self, CommitRow, Env, EnvDeploy, Health, Level, RepoDeployState, Target};
+use baboon_server::api::DeployBoard;
+use gpui::{div, prelude::*, AnyElement, Context, Div, FontWeight, Hsla, SharedString, Window};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum GitOpsAct {
+    /// Shows one repository's deploys.
+    Show(String),
+    Refresh,
+    /// Asks before shipping: the confirmation names the workflow and the branch.
+    AskDeploy {
+        app: String,
+        env: Env,
+    },
+    Deploy {
+        repo: String,
+        app: String,
+        env: Env,
+    },
+    DismissProblem,
+}
+
+#[derive(Default)]
+pub struct GitOpsView {
+    /// The repository chosen, when it is still one of the page's.
+    pub repo: Option<String>,
+    pub board: DeployBoard,
+    /// Slugs being read now.
+    pub loading: HashSet<String>,
+    /// When each slug was last asked for.
+    asked: HashMap<String, f64>,
+    /// A deploy GitHub refused, in its words.
+    pub problem: Option<String>,
+    /// The clock the ages are measured against; a test fixes it.
+    pub now: Option<f64>,
+}
+
+impl GitOpsView {
+    pub fn now(&self) -> f64 {
+        self.now.unwrap_or_else(baboon_core::time::now_seconds)
+    }
+
+    /// The repository on show: the one chosen, else the first.
+    pub fn shown(&self) -> Option<&(String, String)> {
+        self.repo.as_ref().and_then(|chosen| self.board.repos.iter().find(|(name, _)| name == chosen)).or_else(|| self.board.repos.first())
+    }
+
+    pub fn state(&self, slug: &str) -> Option<&RepoDeployState> {
+        self.board.states.get(slug)
+    }
+
+    /// How long a timeline may stand before it is read again.
+    fn pace(&self, slug: &str) -> f64 {
+        match self.state(slug) {
+            Some(have) if have.is_awaiting_run() => 5.0,
+            Some(have) if have.is_deploying() => 15.0,
+            _ => 60.0,
+        }
+    }
+}
+
+impl Shell {
+    /// Brings the page's list up to date and reads the shown repository when it is due.
+    pub fn refresh_gitops(&mut self, force: bool, cx: &mut Context<Self>) {
+        if !self.has_engine() {
+            return;
+        }
+        self.ask_then(
+            cx,
+            |api| api.deploy_board(),
+            move |shell, board, cx| {
+                shell.gitops.board = board;
+                cx.notify();
+                let Some((name, slug)) = shell.gitops.shown().cloned() else { return };
+                let now = shell.gitops.now();
+                let due = shell.gitops.asked.get(&slug).is_none_or(|last| now - last >= shell.gitops.pace(&slug));
+                if shell.gitops.loading.contains(&slug) || !(force || due) {
+                    return;
+                }
+                shell.gitops.loading.insert(slug.clone());
+                shell.gitops.asked.insert(slug.clone(), now);
+                shell.ask_then(
+                    cx,
+                    move |api| api.deploy_reader(&name),
+                    move |shell, reader, cx| {
+                        let Some((slug, github)) = reader else {
+                            // The repository left the page between the two questions.
+                            shell.gitops.loading.clear();
+                            return;
+                        };
+                        cx.spawn(async move |this, cx| {
+                            let asked = slug.clone();
+                            let read = cx
+                                .background_executor()
+                                .spawn(async move {
+                                    match github {
+                                        Ok(client) => {
+                                            deployments::repo_state(&client, &asked, baboon_core::time::now_seconds()).map_err(Err)
+                                        }
+                                        Err(why) => Err(Ok(why)),
+                                    }
+                                })
+                                .await;
+                            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                                let kept = slug.clone();
+                                shell.ask_then(
+                                    cx,
+                                    move |api| {
+                                        match read {
+                                            Ok(state) => api.take_deployments(&kept, Ok(state)),
+                                            Err(Err(error)) => api.take_deployments(&kept, Err(error)),
+                                            // No client at all: said as it is.
+                                            Err(Ok(why)) => api.engine.take_deployments(&kept, Err(why), baboon_core::time::now_seconds()),
+                                        }
+                                        api.deploy_board()
+                                    },
+                                    move |shell, board, cx| {
+                                        shell.gitops.board = board;
+                                        shell.gitops.loading.remove(&slug);
+                                        cx.notify();
+                                    },
+                                );
+                            });
+                        })
+                        .detach();
+                    },
+                );
+            },
+        );
+    }
+
+    pub fn gitops_act(&mut self, act: GitOpsAct, window: &mut Window, cx: &mut Context<Self>) {
+        match act {
+            GitOpsAct::Show(name) => {
+                self.gitops.repo = Some(name);
+                self.refresh_gitops(false, cx);
+            }
+            GitOpsAct::Refresh => self.refresh_gitops(true, cx),
+            GitOpsAct::AskDeploy { app, env } => {
+                let Some((repo, slug)) = self.gitops.shown().cloned() else { return };
+                let Some(state) = self.gitops.state(&slug) else { return };
+                let Some(deploy) = state.targets.iter().find(|target| target.app == app).and_then(|target| target.deploy(env)) else {
+                    return;
+                };
+                let items = vec![
+                    MenuItem::Header(format!("Deploy {} to {} for {app}?", state.default_branch, env.label())),
+                    MenuItem::Header(format!("Dispatches “{}” on {}.", deploy.workflow_name, state.default_branch)),
+                    MenuItem::action(format!("Deploy to {}", env.label()), Act::GitOps(GitOpsAct::Deploy { repo, app, env })),
+                ];
+                self.open_menu(window.mouse_position(), items, cx);
+                return;
+            }
+            GitOpsAct::Deploy { repo, app, env } => {
+                self.gitops.problem = None;
+                self.ask_then(
+                    cx,
+                    move |api| (api.deploy(&repo, &app, env), api.deploy_board()),
+                    |shell, (done, board), cx| {
+                        shell.gitops.board = board;
+                        shell.gitops.problem = done.err();
+                        cx.notify();
+                    },
+                );
+            }
+            GitOpsAct::DismissProblem => self.gitops.problem = None,
+        }
+        cx.notify();
+    }
+}
+
+// MARK: Drawing
+
+fn env_tint(palette: &Palette, env: Env) -> Hsla {
+    match env {
+        Env::Int => palette.blue(),
+        Env::Prod => palette.green(),
+    }
+}
+
+fn ago(now: f64, then: f64) -> String {
+    match crate::graph::ago(now as i64, then as i64).as_str() {
+        "now" => "just now".into(),
+        other => format!("{other} ago"),
+    }
+}
+
+/// "INT", or "Web · PROD" on a commit of a repository with several apps.
+fn env_badge(palette: &Palette, env: Env, app: Option<&str>, healthy: bool, deploying: bool) -> Div {
+    let white = gpui::white();
+    let dot = || div().flex_none().size(pt(5.0)).rounded_full().bg(white);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(pt(4.0))
+        .px(pt(6.0))
+        .py(pt(1.0))
+        .rounded(pt(4.0))
+        .bg(env_tint(palette, env).opacity(if deploying { 0.65 } else { 1.0 }))
+        .text_size(pt(10.5))
+        .font_weight(FontWeight::BOLD)
+        .text_color(white)
+        .when(deploying, |this| this.child(dot()))
+        .children(app.map(|app| format!("{app} ·")))
+        .child(env.label())
+        .when(!healthy, |this| this.child(dot().border_1().border_color(palette.red())))
+}
+
+fn chip(id: String, tint: Hsla, glyph: Option<&'static str>, text: String, url: String, cx: &mut Context<Shell>) -> AnyElement {
+    div()
+        .id(SharedString::from(id))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(pt(4.0))
+        .px(pt(7.0))
+        .py(pt(1.5))
+        .rounded_full()
+        .bg(tint.opacity(0.15))
+        .text_size(pt(11.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(tint)
+        .cursor_pointer()
+        .hover(|style| style.bg(tint.opacity(0.24)))
+        .children(glyph.map(|glyph| icon(glyph).size(pt(11.0)).text_color(tint)))
+        .child(text)
+        .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenUrl(url.clone()), window, cx)))
+        .into_any_element()
+}
+
+/// A clock from when a run began: "0:42", "12:05".
+fn clock(since: f64, now: f64) -> String {
+    let seconds = (now - since).max(0.0) as i64;
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+/// What is happening to an environment now: starting, queued or deploying with a clock, just
+/// landed, or the newest run failed. Nothing while all is quiet.
+fn status_chip(palette: &Palette, deploy: &EnvDeploy, repo_url: &str, now: f64, cx: &mut Context<Shell>) -> Option<AnyElement> {
+    let url = deploy.latest_run_url.clone().unwrap_or_else(|| repo_url.to_string());
+    let id = format!("deploy-status-{}", deploy.id());
+    if deploy.is_deploying() {
+        let word = match deploy.latest_status {
+            Health::Dispatched => "starting",
+            Health::Queued => "queued",
+            _ => "deploying",
+        };
+        let mut text = word.to_string();
+        if let Some(since) = deploy.latest_run_at {
+            text.push_str(&format!(" {}", clock(since, now)));
+        }
+        if let Some(short) = deploy.latest_short_sha().filter(|_| deploy.latest_sha != deploy.sha) {
+            text.push_str(&format!(" {short}"));
+        }
+        return Some(chip(id, palette.orange(), Some("clock"), text, url, cx));
+    }
+    if deploy.is_failing() {
+        return Some(chip(id, palette.red(), Some("warning"), "last run failed".into(), url, cx));
+    }
+    let landed = deploy.latest_finished_at.filter(|_| deploy.landed_recently(now))?;
+    Some(chip(id, palette.green(), Some("check"), format!("deployed {}", ago(now, landed)), url, cx))
+}
+
+fn deploy_button(id: String, title: String, glyph: &'static str, tint: Hsla, app: &str, env: Env, cx: &mut Context<Shell>) -> AnyElement {
+    let app = app.to_string();
+    div()
+        .id(SharedString::from(id))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(pt(5.0))
+        .h(pt(24.0))
+        .px(pt(9.0))
+        .rounded(pt(6.0))
+        .border_1()
+        .border_color(tint.opacity(0.5))
+        .text_size(pt(12.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(tint)
+        .cursor_pointer()
+        .hover(|style| style.bg(tint.opacity(0.14)))
+        .child(icon(glyph).size(pt(11.0)).text_color(tint))
+        .child(title)
+        .on_click(cx.listener(move |this, _, window, cx| this.run(Act::GitOps(GitOpsAct::AskDeploy { app: app.clone(), env }), window, cx)))
+        .into_any_element()
+}
+
+fn env_row(palette: &Palette, env: Env, deploy: Option<&EnvDeploy>, state: &RepoDeployState, now: f64, cx: &mut Context<Shell>) -> Div {
+    let mut row = div().flex().items_center().gap(pt(8.0)).w_full().px(pt(14.0)).py(pt(8.0)).text_size(pt(12.5)).child(env_badge(
+        palette,
+        env,
+        None,
+        !deploy.is_some_and(EnvDeploy::is_failing),
+        false,
+    ));
+    match deploy.and_then(|deploy| Some((deploy.sha.clone()?, deploy.short_sha()?))) {
+        Some((sha, short)) => {
+            let url = format!("{}/commit/{sha}", state.repo_url);
+            row = row.child(
+                div()
+                    .id(SharedString::from(format!("deployed-sha-{}-{}", deploy.map(EnvDeploy::id).unwrap_or_default(), env.raw())))
+                    .font_family("Menlo")
+                    .cursor_pointer()
+                    .hover(|style| style.text_color(palette.accent))
+                    .child(short)
+                    .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenUrl(url.clone()), window, cx))),
+            );
+        }
+        None => row = row.child(div().font_family("Menlo").text_color(palette.tertiary()).child("not deployed")),
+    }
+    if let Some(behind) = deploy.and_then(|deploy| deploy.behind_by) {
+        row = row.child(if behind == 0 {
+            div().font_weight(FontWeight::MEDIUM).text_color(palette.green()).child("latest")
+        } else {
+            div().text_color(palette.secondary()).child(format!("{behind} behind"))
+        });
+    } else if deploy.is_some_and(|deploy| deploy.sha.is_some()) {
+        row = row.child(div().text_color(palette.tertiary()).child("older than the window"));
+    }
+    if let Some(at) = deploy.and_then(|deploy| deploy.deployed_at) {
+        row = row.child(div().text_color(palette.tertiary()).child(ago(now, at)));
+    }
+    if let Some(deploy) = deploy {
+        row = row.children(status_chip(palette, deploy, &state.repo_url, now, cx));
+    }
+    row = row.child(div().flex_1());
+    if let Some(deploy) = deploy {
+        row = row.child(deploy_button(
+            format!("deploy-{}", deploy.id()),
+            "Deploy".into(),
+            "arrow-up",
+            env_tint(palette, env),
+            &deploy.app,
+            env,
+            cx,
+        ));
+    }
+    row
+}
+
+fn target_card(palette: &Palette, target: &Target, state: &RepoDeployState, now: f64, cx: &mut Context<Shell>) -> Div {
+    let mut head = div()
+        .flex()
+        .items_center()
+        .gap(pt(8.0))
+        .w_full()
+        .px(pt(14.0))
+        .py(pt(10.0))
+        .child(div().flex_1().min_w_0().truncate().text_size(pt(14.0)).font_weight(FontWeight::SEMIBOLD).child(target.app.clone()));
+    match target.int_ahead_of_prod {
+        Some(ahead) if ahead > 0 && target.prod.is_some() => {
+            head = head.child(deploy_button(
+                format!("ship-{}", target.app),
+                format!("{ahead} to ship"),
+                "arrow-up",
+                palette.orange(),
+                &target.app,
+                Env::Prod,
+                cx,
+            ));
+        }
+        Some(0) => {
+            head = head.child(div().text_size(pt(12.5)).font_weight(FontWeight::MEDIUM).text_color(palette.green()).child("in sync"))
+        }
+        _ => {}
+    }
+    card(palette, 12.0)
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .child(head)
+        .child(crate::controls::divider(palette))
+        .child(env_row(palette, Env::Int, target.int.as_ref(), state, now, cx))
+        .child(div().pl(pt(14.0)).child(crate::controls::divider(palette)))
+        .child(env_row(palette, Env::Prod, target.prod.as_ref(), state, now, cx))
+}
+
+/// A lane per app down the timeline: where prod sits, where int sits, and what waits above.
+struct Lane {
+    int: Option<usize>,
+    prod: Option<usize>,
+    int_healthy: bool,
+    prod_healthy: bool,
+    int_heading: Option<usize>,
+    prod_heading: Option<usize>,
+}
+
+fn lanes(state: &RepoDeployState) -> Vec<Lane> {
+    // Where a deploy in flight is heading, when that is not where the environment already is.
+    let heading = |deploy: Option<&EnvDeploy>| {
+        deploy.filter(|deploy| deploy.is_deploying() && deploy.latest_sha != deploy.sha).and_then(|deploy| deploy.latest_behind_by)
+    };
+    state
+        .targets
+        .iter()
+        .map(|target| Lane {
+            int: target.int.as_ref().and_then(|deploy| deploy.behind_by),
+            prod: target.prod.as_ref().and_then(|deploy| deploy.behind_by),
+            // Red means a deploy failed, not that one is merely in flight.
+            int_healthy: !target.int.as_ref().is_some_and(EnvDeploy::is_failing),
+            prod_healthy: !target.prod.as_ref().is_some_and(EnvDeploy::is_failing),
+            int_heading: heading(target.int.as_ref()),
+            prod_heading: heading(target.prod.as_ref()),
+        })
+        .collect()
+}
+
+fn lane_width(state: &RepoDeployState) -> f32 {
+    let widest = state.targets.iter().map(|target| target.app.chars().count()).max().unwrap_or(0) as f32 * 6.4 + 14.0;
+    widest.clamp(34.0, if state.targets.len() > 3 { 44.0 } else { 104.0 })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn commit_row(
+    palette: &Palette,
+    commit: &CommitRow,
+    index: usize,
+    lanes: &[Lane],
+    width: f32,
+    show_app: bool,
+    now: f64,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let mut row = div()
+        .id(SharedString::from(format!("deploy-commit-{}", commit.sha)))
+        .flex()
+        .items_center()
+        .w_full()
+        .h(pt(30.0))
+        .rounded(pt(5.0))
+        .cursor_pointer()
+        .hover(|style| style.bg(palette.primary(0.06)));
+    for lane in lanes {
+        // Everything at or below prod is live; at or below int is staged; the rest waits.
+        let rail = if lane.prod.is_some_and(|at| index >= at) {
+            env_tint(palette, Env::Prod).opacity(0.75)
+        } else if lane.int.is_some_and(|at| index >= at) {
+            env_tint(palette, Env::Int).opacity(0.7)
+        } else {
+            palette.primary(0.12)
+        };
+        let filled = |tint: Hsla| div().absolute().size(pt(11.0)).rounded_full().bg(tint).border_2().border_color(palette.surface);
+        let hollow = |tint: Hsla| div().absolute().size(pt(11.0)).rounded_full().bg(palette.surface).border_2().border_color(tint);
+        let node = if lane.prod == Some(index) {
+            Some(filled(if lane.prod_healthy { env_tint(palette, Env::Prod) } else { palette.red() }))
+        } else if lane.int == Some(index) {
+            Some(filled(if lane.int_healthy { env_tint(palette, Env::Int) } else { palette.red() }))
+        } else if lane.prod_heading == Some(index) {
+            Some(hollow(env_tint(palette, Env::Prod)))
+        } else if lane.int_heading == Some(index) {
+            Some(hollow(env_tint(palette, Env::Int)))
+        } else {
+            None
+        };
+        row = row.child(
+            div()
+                .relative()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .w(pt(width))
+                .h_full()
+                .child(div().w(pt(4.0)).h_full().bg(rail))
+                .children(node),
+        );
+    }
+    let mut text = div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap(pt(8.0))
+        .pl(pt(12.0))
+        .pr(pt(8.0))
+        .text_size(pt(12.5))
+        .child(div().flex_none().font_family("Menlo").text_color(palette.secondary()).child(commit.short_sha()));
+    for marker in &commit.markers {
+        text = text.child(env_badge(palette, marker.env, show_app.then_some(marker.app.as_str()), marker.healthy, marker.deploying));
+    }
+    text = text.child(div().flex_1().min_w_0().truncate().child(commit.message.lines().next().unwrap_or_default().to_string()));
+    if let Some(author) = commit.author() {
+        text = text.child(
+            div().flex_none().max_w(pt(140.0)).truncate().text_size(pt(11.0)).text_color(palette.tertiary()).child(author.to_string()),
+        );
+    }
+    if let Some(at) = commit.committed_at {
+        text = text.child(div().flex_none().text_size(pt(11.0)).text_color(palette.tertiary()).child(ago(now, at)));
+    }
+    let url = commit.url.clone();
+    row.child(text).on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenUrl(url.clone()), window, cx))).into_any_element()
+}
+
+fn timeline(palette: &Palette, state: &RepoDeployState, now: f64, cx: &mut Context<Shell>) -> Div {
+    let lanes = lanes(state);
+    let width = lane_width(state);
+    let legend = |tint: Hsla, label: &'static str| {
+        div()
+            .flex()
+            .items_center()
+            .gap(pt(5.0))
+            .child(div().size(pt(8.0)).rounded_full().bg(tint))
+            .child(div().text_size(pt(11.0)).text_color(palette.tertiary()).child(label))
+    };
+    let mut head = div().flex().flex_none().items_center().w_full().px(pt(20.0)).py(pt(6.0));
+    for target in &state.targets {
+        head = head.child(
+            div()
+                .flex_none()
+                .w(pt(width))
+                .truncate()
+                .text_center()
+                .text_size(pt(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(palette.secondary())
+                .child(target.app.clone()),
+        );
+    }
+    head = head
+        .child(
+            div().pl(pt(12.0)).font_family("Menlo").text_size(pt(11.0)).text_color(palette.tertiary()).child(state.default_branch.clone()),
+        )
+        .child(div().flex_1());
+    if !lanes.is_empty() {
+        head = head.child(
+            div()
+                .flex()
+                .gap(pt(12.0))
+                .child(legend(env_tint(palette, Env::Prod).opacity(0.75), "in prod"))
+                .child(legend(env_tint(palette, Env::Int).opacity(0.7), "in int"))
+                .child(legend(palette.primary(0.12), "pending")),
+        );
+    }
+    let mut rows = div().flex().flex_col().w_full().px(pt(20.0)).py(pt(8.0));
+    for (index, commit) in state.commits.iter().enumerate() {
+        rows = rows.child(commit_row(palette, commit, index, &lanes, width, state.targets.len() > 1, now, cx));
+    }
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .child(head)
+        .child(crate::controls::divider(palette))
+        .child(div().id("deploy-timeline").flex_1().min_h_0().w_full().overflow_y_scroll().child(rows))
+}
+
+fn banner(palette: &Palette, level: Level, message: &str, dismiss: Option<AnyElement>) -> Div {
+    let (tint, glyph) = match level {
+        Level::Error => (palette.red(), "warning"),
+        Level::Warning => (palette.orange(), "warning"),
+        Level::Info => (palette.secondary(), "circle"),
+    };
+    div()
+        .flex()
+        .items_start()
+        .gap(pt(8.0))
+        .mx(pt(20.0))
+        .mt(pt(12.0))
+        .px(pt(12.0))
+        .py(pt(8.0))
+        .rounded(pt(8.0))
+        .bg(tint.opacity(0.1))
+        .text_size(pt(12.5))
+        .child(div().pt(pt(2.0)).child(icon(glyph).size(pt(12.0)).text_color(tint)))
+        .child(div().flex_1().child(message.to_string()))
+        .children(dismiss)
+}
+
+fn sidebar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
+    let palette = &shell.palette;
+    let view = &shell.gitops;
+    let shown = view.shown().map(|(name, _)| name.clone());
+    let mut list = div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .gap(pt(2.0))
+        .w(pt(230.0))
+        .h_full()
+        .p(pt(10.0))
+        .border_r_1()
+        .border_color(palette.primary(0.08))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(pt(6.0))
+                .px(pt(8.0))
+                .pb(pt(6.0))
+                .child(icon("branch").size(pt(13.0)).text_color(palette.secondary()))
+                .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Deploys"))
+                .child(
+                    div()
+                        .id("gitops-refresh")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(pt(22.0))
+                        .rounded(pt(5.0))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(palette.primary(0.08)))
+                        .child(icon("refresh").size(pt(12.0)).text_color(palette.secondary()))
+                        .on_click(cx.listener(|this, _, window, cx| this.run(Act::GitOps(GitOpsAct::Refresh), window, cx))),
+                ),
+        );
+    if view.board.repos.is_empty() {
+        list = list
+            .child(div().px(pt(8.0)).text_size(pt(12.0)).text_color(palette.tertiary()).child("No repository here has a GitHub origin"));
+    }
+    for (name, slug) in &view.board.repos {
+        let selected = shown.as_deref() == Some(name.as_str());
+        let state = view.state(slug);
+        let mark = if view.board.errors.contains_key(slug) || state.is_some_and(|state| state.deploys().iter().any(EnvDeploy::is_failing)) {
+            Some(palette.red())
+        } else if state.is_some_and(RepoDeployState::is_deploying) {
+            Some(palette.orange())
+        } else {
+            None
+        };
+        let chosen = name.clone();
+        list = list.child(
+            div()
+                .id(SharedString::from(format!("gitops-repo-{name}")))
+                .flex()
+                .items_center()
+                .gap(pt(8.0))
+                .w_full()
+                .h(pt(30.0))
+                .px(pt(8.0))
+                .rounded(pt(7.0))
+                .cursor_pointer()
+                .when(selected, |this| this.bg(palette.accent.opacity(0.16)))
+                .when(!selected, |this| this.hover(|style| style.bg(palette.primary(0.06))))
+                .child(icon("box").size(pt(13.0)).text_color(if selected { palette.accent } else { palette.secondary() }))
+                .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                .children(mark.map(|tint| div().flex_none().size(pt(7.0)).rounded_full().bg(tint)))
+                .on_click(cx.listener(move |this, _, window, cx| this.run(Act::GitOps(GitOpsAct::Show(chosen.clone())), window, cx))),
+        );
+    }
+    list
+}
+
+fn pane(shell: &Shell, name: &str, slug: &str, cx: &mut Context<Shell>) -> Div {
+    let palette = &shell.palette;
+    let view = &shell.gitops;
+    let now = view.now();
+    let state = view.state(slug);
+    let problem = view.board.errors.get(slug);
+    let reading = view.loading.contains(slug);
+    let url = state.map(|state| state.repo_url.clone()).unwrap_or_else(|| format!("https://github.com/{slug}"));
+    let freshness = match state {
+        _ if reading => "Reading…".to_string(),
+        Some(state) => format!("updated {}", ago(now, state.fetched_at)),
+        None => String::new(),
+    };
+    let head = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(pt(10.0))
+        .w_full()
+        .h(pt(52.0))
+        .px(pt(20.0))
+        .border_b_1()
+        .border_color(palette.primary(0.08))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .child(div().text_size(pt(15.0)).font_weight(FontWeight::SEMIBOLD).child(name.to_string()))
+                .child(div().truncate().text_size(pt(11.0)).text_color(palette.secondary()).child(slug.to_string())),
+        )
+        .child(div().text_size(pt(11.0)).text_color(palette.tertiary()).child(freshness))
+        .child(
+            pill_button(palette, "gitops-open-github", Some("globe"), "GitHub", false)
+                .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenUrl(url.clone()), window, cx))),
+        );
+    let mut body = div().flex().flex_col().flex_1().min_w_0().h_full().child(head);
+    if let Some(problem) = &view.problem {
+        let dismiss = div()
+            .id("gitops-dismiss-problem")
+            .cursor_pointer()
+            .child(icon("x").size(pt(12.0)).text_color(palette.secondary()))
+            .on_click(cx.listener(|this, _, window, cx| this.run(Act::GitOps(GitOpsAct::DismissProblem), window, cx)))
+            .into_any_element();
+        body = body.child(banner(palette, Level::Error, problem, Some(dismiss)));
+    }
+    let Some(state) = state else {
+        return match problem {
+            Some(problem) => body.child(empty_state(palette, "warning", &format!("Could not load {name}"), problem, None)),
+            None => body.child(empty_state(palette, "clock", &format!("Reading {slug}'s workflows and commits…"), "", None)),
+        };
+    };
+    // A failed read keeps the last good timeline and says so above it.
+    if let Some(problem) = problem {
+        body = body.child(banner(palette, Level::Warning, &format!("Could not refresh: {problem}"), None));
+    }
+    for notice in &state.notices {
+        body = body.child(banner(palette, notice.level, &notice.message, None));
+    }
+    if !state.targets.is_empty() {
+        // Two to a row: wide enough for a SHA, a badge, the age and the Deploy button.
+        let mut band = div().flex().flex_col().flex_none().gap(pt(12.0)).w_full().p(pt(20.0));
+        for pair in state.targets.chunks(2) {
+            let mut row = div().flex().items_start().gap(pt(12.0)).w_full();
+            for target in pair {
+                row = row.child(target_card(palette, target, state, now, cx));
+            }
+            if pair.len() == 1 && state.targets.len() > 1 {
+                row = row.child(div().flex_1());
+            }
+            band = band.child(row);
+        }
+        body = body.child(band);
+    }
+    if state.commits.is_empty() {
+        body.child(empty_state(
+            palette,
+            "branch",
+            "No commit timeline",
+            &format!("GitHub returned no commits for {}.", state.default_branch),
+            None,
+        ))
+    } else {
+        body.child(timeline(palette, state, now, cx))
+    }
+}
+
+pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
+    let palette = &shell.palette;
+    let content = match shell.gitops.shown() {
+        Some((name, slug)) => pane(shell, name, slug, cx),
+        None => div().flex().flex_1().child(empty_state(
+            palette,
+            "branch",
+            "No GitHub repositories",
+            "Git Ops reads deploy workflows from GitHub Actions. None of this project's repositories has a GitHub origin.",
+            None,
+        )),
+    };
+    div().flex().size_full().child(sidebar(shell, cx)).child(content)
+}

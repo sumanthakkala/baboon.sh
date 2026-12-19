@@ -1332,6 +1332,107 @@ fn a_pod_is_made_from_the_sheet_opened_and_deleted_again() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A stand-in for GitHub's Actions API: `acme/api` with one app deployed to int and prod, and a
+/// queued prod run once a deploy has been dispatched.
+fn deploys_stand_in() -> (baboon_core::http::standin::StandIn, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dispatched = std::sync::Arc::new(AtomicBool::new(false));
+    let flag = dispatched.clone();
+    let server = baboon_core::http::standin::StandIn::serve(move |asked| {
+        let answer = |value: serde_json::Value| (200, "application/json", value.to_string());
+        let run = |sha: &str, status: &str, conclusion: Option<&str>, at: &str| json!({ "head_sha": sha, "status": status, "conclusion": conclusion, "created_at": at, "updated_at": at, "html_url": format!("https://github.com/acme/api/actions/runs/{sha}") });
+        let commit = |sha: &str, message: &str, at: &str| json!({ "sha": sha, "html_url": format!("https://github.com/acme/api/commit/{sha}"), "commit": { "message": message, "author": { "name": "Robin", "date": at } }, "author": { "login": "robin" } });
+        match (asked.method.as_str(), asked.path()) {
+            ("GET", "/repos/acme/api") => answer(json!({ "default_branch": "main", "html_url": "https://github.com/acme/api" })),
+            ("GET", "/repos/acme/api/actions/workflows") => answer(json!({ "workflows": [
+                { "id": 10, "name": "Deploy Api INT", "state": "active" },
+                { "id": 11, "name": "Deploy Api PROD", "state": "active" },
+                { "id": 12, "name": "CI", "state": "active" }
+            ] })),
+            ("GET", "/repos/acme/api/actions/workflows/10/runs") => {
+                answer(json!({ "workflow_runs": [run("aaaaaaa1", "completed", Some("success"), "2026-09-10T17:30:00Z")] }))
+            }
+            ("GET", "/repos/acme/api/actions/workflows/11/runs") if flag.load(Ordering::SeqCst) => answer(json!({ "workflow_runs": [
+                run("aaaaaaa1", "queued", None, "2030-01-01T00:00:00Z"), run("ccccccc3", "completed", Some("success"), "2026-09-09T12:00:00Z")
+            ] })),
+            ("GET", "/repos/acme/api/actions/workflows/11/runs") => {
+                answer(json!({ "workflow_runs": [run("ccccccc3", "completed", Some("success"), "2026-09-09T12:00:00Z")] }))
+            }
+            ("GET", "/repos/acme/api/commits") => answer(json!([
+                commit("aaaaaaa1", "Rank exact matches first", "2026-09-10T17:00:00Z"),
+                commit("bbbbbbb2", "Fix the login loop on expired sessions", "2026-09-10T09:00:00Z"),
+                commit("ccccccc3", "Billing export: stream rows", "2026-09-09T11:00:00Z"),
+                commit("ddddddd4", "Bump dependencies", "2026-09-08T11:00:00Z")
+            ])),
+            ("POST", "/repos/acme/api/actions/workflows/11/dispatches") => {
+                flag.store(true, Ordering::SeqCst);
+                (204, "application/json", String::new())
+            }
+            ("POST", _) => (422, "application/json", r#"{"message":"Workflow does not have 'workflow_dispatch' trigger"}"#.into()),
+            _ => (404, "application/json", "{}".into()),
+        }
+    });
+    (server, dispatched)
+}
+
+#[test]
+fn git_ops_reads_a_repositorys_deploys_and_ships_one_after_asking() {
+    use baboon_app::gitops::GitOpsAct;
+    use baboon_core::deployments::{Env, Health};
+    let (api, base) = live_project("gitops");
+    // Only `api` has a GitHub origin; the token is one a test made up, and GitHub is a stand-in.
+    git(&base.join("proj/api"), &["remote", "add", "origin", "https://github.com/acme/api.git"]);
+    let (server, dispatched) = deploys_stand_in();
+    let mut api = api.with_secrets(Box::new(baboon_core::secrets::MemorySecrets::with(&[("github-token", "ghp_test")])));
+    api.github_api = server.url.clone();
+    api.engine.refresh();
+    let mut window = Driven::open_live(1400.0, 900.0, api);
+    window.run(baboon_app::Act::ShowMainView(MainView::GitOps));
+    window.until("the timeline", |shell| shell.gitops.state("acme/api").is_some() && shell.gitops.loading.is_empty());
+    assert_eq!(window.read(|shell| shell.gitops.board.repos.clone()), [("api".to_string(), "acme/api".to_string())]);
+    let state = window.read(|shell| shell.gitops.state("acme/api").cloned().unwrap());
+    assert_eq!(state.commits.len(), 4);
+    let target = &state.targets[0];
+    assert_eq!((target.app.as_str(), target.int_ahead_of_prod), ("Api", Some(2)));
+    assert_eq!(target.int.as_ref().unwrap().behind_by, Some(0));
+    assert_eq!(target.prod.as_ref().unwrap().behind_by, Some(2));
+    assert!(server.asked().iter().all(|asked| asked.header("authorization") == Some("Bearer ghp_test")));
+    window.picture("gitops");
+    // Shipping is asked first: the confirmation names the workflow and the branch.
+    window.run(baboon_app::Act::GitOps(GitOpsAct::AskDeploy { app: "Api".into(), env: Env::Prod }));
+    let asked = window.read(|shell| shell.menu.as_ref().map(|menu| menu.items.len()));
+    assert_eq!(asked, Some(3));
+    assert!(!dispatched.load(std::sync::atomic::Ordering::SeqCst));
+    window.picture("gitops-confirm");
+    window.run(baboon_app::Act::DismissMenu);
+    window.run(baboon_app::Act::GitOps(GitOpsAct::Deploy { repo: "api".into(), app: "Api".into(), env: Env::Prod }));
+    window.until("the deploy to start", |shell| {
+        shell
+            .gitops
+            .state("acme/api")
+            .is_some_and(|state| state.targets[0].prod.as_ref().is_some_and(|prod| prod.latest_status == Health::Dispatched))
+    });
+    assert!(dispatched.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(window.read(|shell| shell.gitops.problem.clone()), None);
+    window.picture("gitops-starting");
+    // The next read finds the run GitHub now lists.
+    window.run(baboon_app::Act::GitOps(GitOpsAct::Refresh));
+    window.until("the run to be listed", |shell| {
+        shell
+            .gitops
+            .state("acme/api")
+            .is_some_and(|state| state.targets[0].prod.as_ref().is_some_and(|prod| prod.latest_status == Health::Queued))
+    });
+    // A workflow GitHub will not dispatch says why, on the page.
+    window.run(baboon_app::Act::GitOps(GitOpsAct::Deploy { repo: "api".into(), app: "Api".into(), env: Env::Int }));
+    window.until("the refusal", |shell| shell.gitops.problem.is_some());
+    assert!(window.read(|shell| shell.gitops.problem.clone().unwrap()).contains("workflow_dispatch"));
+    window.picture("gitops-refused");
+    window.run(baboon_app::Act::GitOps(GitOpsAct::DismissProblem));
+    assert_eq!(window.read(|shell| shell.gitops.problem.clone()), None);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A provider's month, made up: a figure a day that rises towards today.
 fn burnt(provider: baboon_core::process::Provider, now: f64, scale: i64) -> baboon_core::usage::ProviderUsage {
     use baboon_core::pricing::Tokens;

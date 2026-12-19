@@ -209,6 +209,7 @@ pub enum Act {
     Sheet(crate::sheets::SheetAct),
     Repos(crate::repos::ReposAct),
     Burn(crate::burn::BurnAct),
+    GitOps(crate::gitops::GitOpsAct),
     StopProcess {
         pid: i32,
         force: bool,
@@ -288,6 +289,8 @@ pub struct Shell {
     pub repos_dirty_only: bool,
     /// Silicon Burn's last scan and what the page shows of it.
     pub burn: crate::burn::BurnView,
+    /// Git Ops: the deploys of the project's GitHub repositories.
+    pub gitops: crate::gitops::GitOpsView,
     /// A divider between panes being dragged: the split's shares as they are under the pointer.
     pub divider_drag: Option<DividerDrag>,
     /// What the window holds about each worktree's changes, by the worktree's path.
@@ -352,6 +355,7 @@ impl Shell {
             watching_operations: false,
             repos_dirty_only: false,
             burn: crate::burn::BurnView::default(),
+            gitops: crate::gitops::GitOpsView::default(),
             changes: Default::default(),
             files: Default::default(),
             talks: Default::default(),
@@ -406,6 +410,9 @@ impl Shell {
     fn page_shown(&mut self, view: MainView, cx: &mut Context<Self>) {
         if view == MainView::SiliconBurn && self.burn.is_old() {
             self.refresh_burn(false, cx);
+        }
+        if view == MainView::GitOps {
+            self.refresh_gitops(false, cx);
         }
     }
 
@@ -741,6 +748,10 @@ impl Shell {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                 return;
             }
+            Act::GitOps(act) => {
+                self.gitops_act(act, window, cx);
+                return;
+            }
             Act::Burn(act) => {
                 self.burn_act(act, cx);
                 return;
@@ -1024,6 +1035,7 @@ impl Render for Shell {
                 MainView::Pods => pods::page(self, window, cx).into_any_element(),
                 MainView::Repos => crate::repos::page(self, cx).into_any_element(),
                 MainView::SiliconBurn => crate::burn::page(self, cx).into_any_element(),
+                MainView::GitOps => crate::gitops::page(self, cx).into_any_element(),
                 other => crate::controls::empty_state(&palette, "grid", other.title(), "This page is on its way in the Rust app.", None)
                     .into_any_element(),
             },

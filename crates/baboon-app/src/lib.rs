@@ -11,6 +11,7 @@ pub mod changes;
 pub mod controls;
 pub mod conversation;
 pub mod files;
+pub mod gitops;
 pub mod graph;
 pub mod icons;
 pub mod input;

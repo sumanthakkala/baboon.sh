@@ -71,6 +71,15 @@ pub struct Api {
 
 type Args = Map<String, Value>;
 
+/// The Git Ops page's deploys, as a value.
+#[derive(Debug, Clone, Default)]
+pub struct DeployBoard {
+    /// Repository name and its GitHub slug, in the page's order.
+    pub repos: Vec<(String, String)>,
+    pub states: std::collections::HashMap<String, baboon_core::deployments::RepoDeployState>,
+    pub errors: std::collections::HashMap<String, String>,
+}
+
 /// What the delete sheet lists before anything goes.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DeletePreview {
@@ -420,6 +429,40 @@ impl Api {
         });
         self.refresh_activity(true);
         done
+    }
+
+    // MARK: Deploys
+
+    /// The Git Ops page's repositories (those with a GitHub origin, pinned first) and what is
+    /// known of each one's deploys.
+    pub fn deploy_board(&self) -> DeployBoard {
+        let repos = self
+            .engine
+            .git_ops_repo_names()
+            .into_iter()
+            .filter_map(|name| Some((self.engine.github_slug(&name)?, name)))
+            .map(|(slug, name)| (name, slug))
+            .collect();
+        DeployBoard { repos, states: self.engine.deploys.states.clone(), errors: self.engine.deploys.errors.clone() }
+    }
+
+    /// What reading one repository's deploys takes: its slug and a client, or why there is no
+    /// client. The read itself waits on GitHub and is made off this thread
+    /// (`deployments::repo_state`), its answer handed to `take_deployments`.
+    pub fn deploy_reader(&mut self, repo_name: &str) -> Option<(String, Result<GitHub, String>)> {
+        let slug = self.engine.github_slug(repo_name)?;
+        Some((slug, self.github()))
+    }
+
+    pub fn take_deployments(&mut self, slug: &str, read: Result<baboon_core::deployments::RepoDeployState, GitHubError>) {
+        let read = read.map_err(|error| self.github_failure(error));
+        self.engine.take_deployments(slug, read, baboon_core::time::now_seconds());
+    }
+
+    /// Dispatches one deploy workflow on the repository's default branch.
+    pub fn deploy(&mut self, repo_name: &str, app: &str, env: baboon_core::deployments::Env) -> Result<(), String> {
+        let github = self.github();
+        self.engine.deploy(&github, repo_name, app, env, baboon_core::time::now_seconds())
     }
 
     /// The ticket trackers that are connected, by the name `tickets` takes.
