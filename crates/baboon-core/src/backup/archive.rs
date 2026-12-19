@@ -71,6 +71,11 @@ impl Cancel {
         Cancel::default()
     }
 
+    /// A cancel that is the flag of an operation's Abort: setting either is setting both.
+    pub fn sharing(flag: Arc<AtomicBool>) -> Cancel {
+        Cancel(flag)
+    }
+
     pub fn is_set(&self) -> bool {
         self.0.load(Ordering::SeqCst)
     }

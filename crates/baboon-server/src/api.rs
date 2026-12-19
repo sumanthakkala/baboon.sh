@@ -1427,9 +1427,33 @@ impl Api {
         places: &baboon_core::backup::Places,
         real_machine: bool,
     ) -> baboon_core::backup::run::Report {
+        self.run_backup_logged(choice, catalog, places, real_machine, &baboon_core::operations::Log::silent())
+    }
+
+    /// A backup as an operation: its steps are the log's as they change, Abort stops the
+    /// archive mid-file, and once written the operation offers the file in the Finder.
+    pub fn run_backup_logged(
+        &mut self,
+        choice: &baboon_core::backup::BackupChoice,
+        catalog: &baboon_core::backup::Catalog,
+        places: &baboon_core::backup::Places,
+        real_machine: bool,
+        log: &baboon_core::operations::Log,
+    ) -> baboon_core::backup::run::Report {
         use baboon_core::backup::{archive::Cancel, run::Machine};
         let machine = if real_machine { Machine::real(&places.home) } else { Machine::bare() };
-        self.engine.run_backup(choice, catalog, places, self.secrets.as_ref(), &machine, &Cancel::new(), None)
+        let mut mirror = |steps: &[baboon_core::engine::Step]| log.mirror(steps);
+        let report = self.engine.run_backup(
+            choice,
+            catalog,
+            places,
+            self.secrets.as_ref(),
+            &machine,
+            &Cancel::sharing(log.token()),
+            Some(&mut mirror),
+        );
+        finish_backup_operation(&report, log);
+        report
     }
 
     /// Puts the chosen parts of a backup back; the engine rescans, as after any operation.
@@ -1442,11 +1466,39 @@ impl Api {
         places: &baboon_core::backup::Places,
         real_machine: bool,
     ) -> baboon_core::backup::run::Report {
+        self.run_restore_logged(file, passphrase, manifest, choice, places, real_machine, &baboon_core::operations::Log::silent())
+    }
+
+    /// A restore as an operation, as `run_backup_logged` is a backup; when the app's own data
+    /// is among what was put back, the operation offers the relaunch that takes it up.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_restore_logged(
+        &mut self,
+        file: &std::path::Path,
+        passphrase: &str,
+        manifest: &baboon_core::backup::Manifest,
+        choice: &baboon_core::backup::RestoreChoice,
+        places: &baboon_core::backup::Places,
+        real_machine: bool,
+        log: &baboon_core::operations::Log,
+    ) -> baboon_core::backup::run::Report {
         use baboon_core::backup::{archive::Cancel, run, run::Machine};
         let machine = if real_machine { Machine::real(&places.home) } else { Machine::bare() };
-        let report = run::run_restore(file, passphrase, manifest, choice, places, self.secrets.as_ref(), &machine, &Cancel::new(), None);
+        let mut mirror = |steps: &[baboon_core::engine::Step]| log.mirror(steps);
+        let report = run::run_restore(
+            file,
+            passphrase,
+            manifest,
+            choice,
+            places,
+            self.secrets.as_ref(),
+            &machine,
+            &Cancel::sharing(log.token()),
+            Some(&mut mirror),
+        );
         self.engine.refresh();
         self.scanned = None;
+        finish_backup_operation(&report, log);
         report
     }
 
@@ -2517,4 +2569,27 @@ pub fn session_json(session: &Session, worktree: &str) -> Value {
         out[key] = json!(file.to_string_lossy());
     }
     out
+}
+
+/// The last word of a backup's or a restore's operation: its steps as they ended, and the
+/// button it ends on. The window answers "reveal:" with the Finder and "relaunch" by quitting
+/// and opening the app again.
+fn finish_backup_operation(report: &baboon_core::backup::run::Report, log: &baboon_core::operations::Log) {
+    use baboon_core::backup::run::Finish;
+    use baboon_core::operations::FinishAction;
+    log.mirror(&report.steps);
+    match &report.finish {
+        Some(Finish::ShowInFinder(path)) => log.offer(FinishAction {
+            title: "Show in Finder".into(),
+            help: "Reveal the backup file".into(),
+            action: format!("reveal:{}", path.to_string_lossy()),
+        }),
+        Some(Finish::Relaunch) => log.offer(FinishAction {
+            title: "Relaunch Baboon".into(),
+            help: "Quit and reopen Baboon with the restored pods, tabs and settings".into(),
+            action: "relaunch".into(),
+        }),
+        None => {}
+    }
+    log.finish();
 }

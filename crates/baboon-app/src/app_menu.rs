@@ -58,6 +58,9 @@ pub enum QuitAct {
     Completely,
     Cancel,
     Anyway,
+    /// After a restore that put the app's own data back: the same question, then the app
+    /// quits and opens again, taking up what was restored.
+    Relaunch,
 }
 
 pub fn bind(cx: &mut App) {
@@ -281,7 +284,16 @@ impl Shell {
                     self.quit_now(cx);
                 }
             }
-            QuitAct::Cancel => self.quit_prompt = None,
+            QuitAct::Relaunch => {
+                self.relaunches = true;
+                if self.may_quit(cx) {
+                    self.quit_now(cx);
+                }
+            }
+            QuitAct::Cancel => {
+                self.quit_prompt = None;
+                self.relaunches = false;
+            }
             QuitAct::Anyway => {
                 self.quit_prompt = None;
                 self.quit_allowed = true;
@@ -303,6 +315,13 @@ impl Shell {
             worker.shutdown();
         }
         if self.quits {
+            // The relauncher waits for this process to be gone, then opens the bundle again; a
+            // copy that is not an app bundle has nothing to open and only quits.
+            if self.relaunches {
+                if let Some(bundle) = std::env::current_exe().ok().and_then(|exe| baboon_core::update::bundle_of(&exe)) {
+                    let _ = baboon_core::update::relaunch(&bundle);
+                }
+            }
             cx.quit();
         }
     }

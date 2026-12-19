@@ -61,6 +61,9 @@ pub enum SheetAct {
 /// What a finished operation's offer does: `open:<url>` opens a page, `reveal:<path>` shows a
 /// file or folder in the Finder.
 pub fn finish_act(action: &str) -> Option<Act> {
+    if action == "relaunch" {
+        return Some(Act::Quit(crate::app_menu::QuitAct::Relaunch));
+    }
     if let Some(url) = action.strip_prefix("open:") {
         return Some(Act::OpenUrl(url.to_string()));
     }

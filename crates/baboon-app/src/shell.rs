@@ -535,6 +535,8 @@ pub struct Shell {
     pub quit_prompt: Option<Vec<String>>,
     /// Quit Anyway was chosen: the window may close with files unsaved.
     pub quit_allowed: bool,
+    /// Quitting is to be followed by opening the app again (Relaunch after a restore).
+    pub relaunches: bool,
     /// Whether quitting ends the process: the app's window, not one drawn under test.
     pub quits: bool,
     /// Whether an alert is heard; only the app itself turns this on.
@@ -692,6 +694,7 @@ impl Shell {
             pane_drop: None,
             quit_prompt: None,
             quit_allowed: false,
+            relaunches: false,
             quits: false,
             sounds: false,
             asks_accessibility: false,

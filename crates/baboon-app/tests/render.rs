@@ -5056,18 +5056,90 @@ fn a_backup_is_written_to_one_file_and_read_back_by_the_restore_sheet() {
     window.run(baboon_app::Act::Backup(BackupAct::Section(Section::Secrets)));
     window.run(baboon_app::Act::Backup(BackupAct::Run));
     assert!(window.read(|shell| shell.backup_sheet.as_ref().unwrap().problem.clone()).unwrap().contains("passphrase"));
-    window.update(|shell, cx| {
-        shell.backup_sheet.as_ref().unwrap().passphrase.clone().update(cx, |input, cx| input.set_text("correct horse", cx))
-    });
-    window.picture("backup-sheet");
+    let type_into = |window: &mut Driven, confirm: bool, text: &'static str| {
+        window.update(move |shell, cx| {
+            let sheet = shell.backup_sheet.as_mut().unwrap();
+            // Typing clears what was said about the last try; setting the text does not type.
+            sheet.problem = None;
+            let field = if confirm { sheet.confirm.clone() } else { sheet.passphrase.clone() };
+            field.update(cx, |input, cx| input.set_text(text, cx))
+        })
+    };
+    // Too short a passphrase, then one typed differently twice, are refused before anything runs.
+    type_into(&mut window, false, "short");
     window.run(baboon_app::Act::Backup(BackupAct::Run));
-    window.until("the backup", |shell| shell.backup_sheet.as_ref().unwrap().report.is_some());
-    let report = window.read(|shell| shell.backup_sheet.as_ref().unwrap().report.clone().unwrap());
-    assert!(!report.has_failures(), "{}", report.transcript());
+    assert!(window.read(|shell| shell.backup_sheet.as_ref().unwrap().problem.clone()).unwrap().contains("at least 8"));
+    type_into(&mut window, false, "correct horse");
+    type_into(&mut window, true, "correct hose");
+    window.run(baboon_app::Act::Backup(BackupAct::Run));
+    assert_eq!(window.read(|shell| shell.backup_sheet.as_ref().unwrap().problem.clone()).as_deref(), Some("The passphrases differ."));
+    type_into(&mut window, true, "correct horse");
+
+    // Repositories are chosen one by one: none chosen is no repositories part at all.
+    let backup_state = |window: &mut Driven| {
+        window.read(|shell| match &shell.backup_sheet.as_ref().unwrap().kind {
+            Kind::Backup(backup) => (backup.repos.len(), backup.chosen().contains(&Section::Repos), backup.estimate()),
+            Kind::Restore(_) => (0, false, String::new()),
+        })
+    };
+    let (repos, part, estimate) = backup_state(&mut window);
+    assert!(repos >= 1 && part && estimate.contains(&format!("plus {repos} repository recipe")), "{estimate}");
+    window.run(baboon_app::Act::Backup(BackupAct::AllRepos));
+    let (none, part, estimate) = backup_state(&mut window);
+    assert_eq!((none, part), (0, false));
+    assert!(estimate.starts_with("About ") && !estimate.contains("recipe"), "{estimate}");
+    let first = window.read(|shell| match &shell.backup_sheet.as_ref().unwrap().kind {
+        Kind::Backup(backup) => backup.catalog.as_ref().unwrap().repos[0].path.clone(),
+        Kind::Restore(_) => String::new(),
+    });
+    window.run(baboon_app::Act::Backup(BackupAct::Repo(first)));
+    assert_eq!(backup_state(&mut window).0, 1);
+    window.run(baboon_app::Act::Backup(BackupAct::AllRepos));
+    assert_eq!(backup_state(&mut window).0, repos);
+    window.picture("backup-sheet");
+
+    // Abort: the engine's jobs run one at a time, so a job holding the worker keeps the backup
+    // waiting until Abort has been pressed; it then stops before writing the file.
+    let (gate, held) = std::sync::mpsc::channel::<()>();
+    window.update(move |shell, _| {
+        shell.ask(move |_| {
+            let _ = held.recv();
+        })
+    });
+    window.run(baboon_app::Act::Backup(BackupAct::Run));
+    assert!(window.read(|shell| shell.backup_sheet.is_none()), "the sheet gives way to the operation");
+    let id = window.read(|shell| shell.operations.shown_id()).expect("the operation is on screen");
+    window.run(baboon_app::Act::Sheet(baboon_app::sheets::SheetAct::Abort(id)));
+    gate.send(()).unwrap();
+    window.until("the aborted backup", move |shell| shell.operations.get(id).is_some_and(|operation| operation.is_finished));
+    let aborted = window.read(move |shell| shell.operations.get(id).unwrap());
+    assert!(aborted.cancel_requested && aborted.has_failures(), "{aborted:?}");
+    assert!(!file.exists(), "an aborted backup writes no file");
+    window.run(baboon_app::Act::Sheet(baboon_app::sheets::SheetAct::Clear(id)));
+
+    // Run again, to the end: the steps come and go under Activity, and the operation ends on
+    // Show in Finder.
+    window.run(baboon_app::Act::Backup(BackupAct::OpenBackup));
+    window.until(
+        "the catalog again",
+        |shell| matches!(&shell.backup_sheet.as_ref().unwrap().kind, Kind::Backup(backup) if backup.catalog.is_some()),
+    );
+    window.run(baboon_app::Act::Backup(BackupAct::File(file.clone())));
+    window.run(baboon_app::Act::Backup(BackupAct::Section(Section::Secrets)));
+    type_into(&mut window, false, "correct horse");
+    type_into(&mut window, true, "correct horse");
+    window.run(baboon_app::Act::Backup(BackupAct::Run));
+    let id = window.read(|shell| shell.operations.shown_id()).unwrap();
+    window.until("the backup", move |shell| shell.operations.get(id).is_some_and(|operation| operation.is_finished));
+    let written = window.read(move |shell| shell.operations.get(id).unwrap());
+    assert!(!written.has_failures(), "{written:?}");
+    assert_eq!((written.title.as_str(), written.done_title.as_str()), ("Backing up", "Backup written"));
+    assert!(written.steps.len() >= 3, "the operation shows the backup's own steps: {:?}", written.steps);
+    let offer = written.finish_action.clone().unwrap();
+    assert_eq!((offer.title.as_str(), offer.action.clone()), ("Show in Finder", format!("reveal:{}", file.to_string_lossy())));
     assert!(file.exists());
     window.picture("backup-done");
-    window.run(baboon_app::Act::Backup(BackupAct::Cancel));
-    assert!(window.read(|shell| shell.backup_sheet.is_none()));
+    window.run(baboon_app::Act::Sheet(baboon_app::sheets::SheetAct::Clear(id)));
 
     // Restore: the file says it needs its passphrase, then what it holds.
     std::fs::remove_file(home.join(".zshrc")).unwrap();
@@ -5091,14 +5163,44 @@ fn a_backup_is_written_to_one_file_and_read_back_by_the_restore_sheet() {
         Kind::Backup(_) => (0, true),
     });
     assert_eq!((held, on), (5, false), "the keys are in the file and are not put back unasked");
+    // The repositories in it, one by one, each saying where it goes and that it is already here.
+    let (recipes, present) = window.read(|shell| match &shell.backup_sheet.as_ref().unwrap().kind {
+        Kind::Restore(restore) => (restore.repos.len(), restore.present.len()),
+        Kind::Backup(_) => (0, 0),
+    });
+    assert!(recipes >= 1 && present == recipes, "every repository of the backup is still on this Mac: {recipes} {present}");
+    // What a check offers is drawn with its fix; under test a fix never runs.
+    window.update(|shell, _| {
+        if let Some(baboon_app::backup_sheets::BackupSheet { kind: Kind::Restore(restore), .. }) = &mut shell.backup_sheet {
+            restore.checks.push(baboon_core::backup::setup::Check {
+                id: "brew".into(),
+                title: "Homebrew".into(),
+                detail: "The backup's Mac had Homebrew and 4 of its packages".into(),
+                status: baboon_core::backup::setup::Status::Missing,
+                fix: Some(baboon_core::backup::setup::Fix::Terminal { title: "Install…".into(), command: "true".into() }),
+                blocks: [Section::Repos].into_iter().collect(),
+            });
+        }
+    });
+    window.run(baboon_app::Act::Backup(BackupAct::Fix("brew".into())));
     window.picture("restore-sheet");
+    window.update(|shell, _| {
+        if let Some(baboon_app::backup_sheets::BackupSheet { kind: Kind::Restore(restore), .. }) = &mut shell.backup_sheet {
+            restore.checks.clear();
+        }
+    });
     window.run(baboon_app::Act::Backup(BackupAct::Run));
-    window.until("the restore", |shell| shell.backup_sheet.as_ref().unwrap().report.is_some());
-    let report = window.read(|shell| shell.backup_sheet.as_ref().unwrap().report.clone().unwrap());
-    assert!(!report.has_failures(), "{}", report.transcript());
+    assert!(window.read(|shell| shell.backup_sheet.is_none()));
+    let id = window.read(|shell| shell.operations.shown_id()).unwrap();
+    window.until("the restore", move |shell| shell.operations.get(id).is_some_and(|operation| operation.is_finished));
+    let restored = window.read(move |shell| shell.operations.get(id).unwrap());
+    assert!(!restored.has_failures(), "{restored:?}");
     assert_eq!(std::fs::read_to_string(home.join(".zshrc")).unwrap(), "export EDITOR=vi\n", "the deleted file is back");
     assert!(base.join("home/Pending Restore").exists(), "the app's own data waits for the next launch");
-    assert_eq!(report.finish, Some(baboon_core::backup::run::Finish::Relaunch));
+    // It ends on Relaunch; under test the window does not quit, so pressing it only asks.
+    assert_eq!(restored.finish_action.as_ref().map(|offer| offer.action.as_str()), Some("relaunch"));
+    window.run(baboon_app::Act::Sheet(baboon_app::sheets::SheetAct::Finish));
+    assert!(window.read(|shell| shell.relaunches));
     let _ = std::fs::remove_dir_all(&base);
 }
 
