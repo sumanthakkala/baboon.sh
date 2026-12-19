@@ -23,6 +23,8 @@ use std::sync::Arc;
 
 /// A list younger than this is shown as it is while the page is up.
 const FRESH_FOR: f64 = 120.0;
+/// How often the clock reads the review queue: one GraphQL query, however many repositories.
+const POLL_EVERY: f64 = 180.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PullsAct {
@@ -60,6 +62,12 @@ pub struct PullsView {
     pub read_at: Option<f64>,
     /// The clock the ages are measured against; a test fixes it.
     pub now: Option<f64>,
+    /// Reads the pull requests and the review queue by the clock, whatever page is showing,
+    /// so a review asked of the user is announced soon after it is made. On only in the app
+    /// itself: a test asks when it means to.
+    pub auto: bool,
+    /// When the clock last asked.
+    pub(crate) polled_at: Option<f64>,
     /// How wide the page was drawn last, in points: what the columns are fitted to.
     pub width: std::rc::Rc<std::cell::Cell<f32>>,
     /// The bands' heads and rows as one list, of which only what is on screen is built.
@@ -255,6 +263,19 @@ impl Shell {
                 cx.notify();
             },
         );
+    }
+
+    /// The clock's look: at launch, then every three minutes, with the window in use or not.
+    pub fn pulls_tick(&mut self, cx: &mut Context<Self>) {
+        if !self.pulls.auto {
+            return;
+        }
+        let now = self.pulls.now();
+        if self.pulls.polled_at.is_some_and(|at| now - at < POLL_EVERY) {
+            return;
+        }
+        self.pulls.polled_at = Some(now);
+        self.refresh_pulls(false, cx);
     }
 
     /// Reads the pull requests again when the list has gone old, or at once when `force`.

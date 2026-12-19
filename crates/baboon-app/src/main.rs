@@ -106,6 +106,7 @@ fn main() {
                     real_machine: true,
                 });
                 shell.sounds = true;
+                shell.pulls.auto = true;
                 // Notifications belong to an app bundle: a bare binary has no identity to
                 // post them under, and asking the system would end the process.
                 if let Some(notifier) = baboon_app::notify_native::install() {
@@ -192,6 +193,10 @@ fn main() {
                     store.perform(|api| baboon_core::shell::as_background(|| api.refresh_activity(false)));
                     // Keep Awake reaches its end, or its limit, with the window in use or not.
                     if this.update(cx, |shell, cx| shell.awake_tick(cx)).is_err() {
+                        return;
+                    }
+                    // Reviews asked of the user are found whether or not the window is in use.
+                    if this.update(cx, |shell, cx| shell.pulls_tick(cx)).is_err() {
                         return;
                     }
                     if active && this.update_in(cx, |shell, window, cx| shell.run(baboon_app::Act::Tick, window, cx)).is_err() {

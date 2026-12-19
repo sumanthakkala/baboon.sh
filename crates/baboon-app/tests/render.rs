@@ -3290,6 +3290,22 @@ fn git_ops_lists_pull_requests_in_bands_and_what_asks_for_a_review() {
     });
     let from = pictures.url.clone();
     window.update(move |shell, _| shell.faces.base = Some(from));
+    // The clock reads the queue with another page in front, and not again within three minutes.
+    assert!(window.read(|shell| !shell.pulls.auto && shell.pulls.read_at.is_none()), "a test asks when it means to");
+    window.update(|shell, cx| {
+        shell.pulls_tick(cx);
+        assert!(shell.pulls.read_at.is_none(), "off, the clock asks nothing");
+        shell.pulls.auto = true;
+        shell.pulls_tick(cx);
+    });
+    window.until("the clock's read", |shell| !shell.pulls.loading && !shell.pulls.board.viewer.is_empty());
+    let read_at = window.read(|shell| shell.pulls.read_at);
+    assert!(read_at.is_some());
+    window.update(|shell, cx| {
+        shell.pulls_tick(cx);
+        shell.pulls.auto = false;
+    });
+    assert_eq!(window.read(|shell| (shell.pulls.read_at, shell.pulls.loading)), (read_at, false));
     window.run(baboon_app::Act::ShowMainView(MainView::GitOps));
     window.run(baboon_app::Act::Pulls(PullsAct::Show { all: false }));
     window.until("the pull requests", |shell| !shell.pulls.loading && !shell.pulls.board.viewer.is_empty());
@@ -3321,6 +3337,17 @@ fn git_ops_lists_pull_requests_in_bands_and_what_asks_for_a_review() {
         window.read(|shell| (shell.pulls.board.authors.clone(), shell.pulls.board.reviewers.clone())),
         (vec!["kim".to_string(), "me".into(), "robin".into()], vec!["kim".to_string(), "me".into(), "robin".into()])
     );
+    // The Git Ops tab's own menu leads to the requests, and its tip counts the ones not seen.
+    let menu = window.read(|shell| {
+        baboon_app::topbar::switcher_menu(shell, MainView::GitOps).iter().map(|item| item.title().to_string()).collect::<Vec<_>>()
+    });
+    assert_eq!(menu[..4], ["Show Review Requests", "Mark Review Requests as Seen", "", "Review Notifications…"], "{menu:?}");
+    assert_eq!(
+        baboon_app::topbar::switcher_help(MainView::GitOps, 2, false, false),
+        "Git Ops — 2 review requests you have not looked at. Click to see them; right-click to mark them seen."
+    );
+    assert_eq!(baboon_app::topbar::switcher_help(MainView::GitOps, 0, false, true), "Git Ops");
+    assert!(baboon_app::topbar::switcher_help(MainView::DockedApps, 0, true, false).ends_with("Double-click to unlock them."));
     // The bands and their rows are one lazy list: three heads and four rows.
     assert_eq!(window.read(|shell| shell.pulls.listed.count()), 7);
     window.picture("pulls-everyone");

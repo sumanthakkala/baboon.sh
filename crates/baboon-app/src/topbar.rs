@@ -173,17 +173,45 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
             icon: Some(glyph(view)),
             selected: showing_page && shell.selection.main_view == view,
         };
+        // Git Ops carries the review watch's count: requests standing and not looked at yet.
+        let waiting = if view == MainView::GitOps { shell.pulls.board.unseen } else { 0 };
+        let help = switcher_help(view, waiting, shell.docked.settings.locked, folds);
+        let mut tab = segment(palette, &one, folds, 26.0);
+        if waiting > 0 {
+            tab = if folds {
+                // Folded to its glyph, a dot at its corner says there is something.
+                tab.relative().child(div().absolute().top(pt(3.0)).right(pt(4.0)).size(pt(7.0)).rounded_full().bg(palette.accent))
+            } else {
+                tab.child(
+                    div()
+                        .flex_none()
+                        .px(pt(5.0))
+                        .py(pt(1.0))
+                        .rounded_full()
+                        .bg(palette.accent)
+                        .text_size(pt(10.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(palette.on_accent())
+                        .child(if waiting > 99 { "99+".to_string() } else { waiting.to_string() }),
+                )
+            };
+        }
         switcher = switcher.child(
-            segment(palette, &one, folds, 26.0)
-                .tip(palette, if folds { view.title() } else { "" })
-                .on_click(cx.listener(move |this, _, window, cx| this.run(Act::ShowMainView(view), window, cx)))
+            tab.tip(palette, help)
+                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    this.run(Act::ShowMainView(view), window, cx);
+                    // Docked Apps: a double-click locks or unlocks the docked windows — the
+                    // first click has already gone to the tab, as any click does.
+                    if view == MainView::DockedApps && event.click_count() == 2 {
+                        let locked = this.docked.settings.locked;
+                        this.run(Act::Docked(crate::docked::DockedAct::Lock(!locked)), window, cx);
+                    }
+                }))
                 .on_mouse_down(
                     gpui::MouseButton::Right,
                     cx.listener(move |this, _, window, cx| {
-                        let content = baboon_core::window::ColumnContent::Main(view);
-                        if this.selection.can_open_to_side(&content) {
-                            let items =
-                                vec![MenuItem::action("Open to the Side", Act::Column(crate::columns::ColumnAct::OpenToSide(content)))];
+                        let items = switcher_menu(this, view);
+                        if !items.is_empty() {
                             this.open_menu(window.mouse_position(), items, cx);
                         }
                     }),
@@ -417,4 +445,56 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
         )
         .child(switcher)
         .child(div().flex().flex_1().min_w_0().items_center().justify_end().child(actions))
+}
+
+/// What a page's tab says under the pointer: its name when it has folded to a glyph, the
+/// review requests not looked at yet on Git Ops, and what a double-click does on Docked Apps.
+pub fn switcher_help(view: MainView, waiting: usize, locked: bool, folded: bool) -> String {
+    if view == MainView::DockedApps {
+        return if locked {
+            "Docked Apps · locked: the docked windows follow this window. Double-click to unlock them.".to_string()
+        } else {
+            "Docked Apps · unlocked: the docked windows are free to move. Double-click to lock them in place.".to_string()
+        };
+    }
+    if waiting == 0 {
+        return if folded { view.title().to_string() } else { String::new() };
+    }
+    format!(
+        "{} — {} you have not looked at. Click to see them; right-click to mark them seen.",
+        view.title(),
+        if waiting == 1 { "1 review request".to_string() } else { format!("{waiting} review requests") }
+    )
+}
+
+/// A page's tab's right-click: the review requests on Git Ops, and the page beside the one in
+/// front where that can be.
+pub fn switcher_menu(shell: &Shell, view: MainView) -> Vec<MenuItem> {
+    use crate::pulls::PullsAct;
+    let mut items = Vec::new();
+    if view == MainView::GitOps {
+        items.push(MenuItem::action(
+            "Show Review Requests",
+            Act::Chain(vec![
+                Act::ShowAll,
+                Act::ShowMainView(MainView::GitOps),
+                Act::Pulls(PullsAct::Show { all: true }),
+                Act::Pulls(PullsAct::Mode(baboon_core::review_settings::Mode::Review)),
+            ]),
+        ));
+        items.push(MenuItem::action("Mark Review Requests as Seen", Act::Pulls(PullsAct::MarkSeen)).enabled(shell.pulls.board.unseen > 0));
+        items.push(MenuItem::Separator);
+        items.push(MenuItem::action(
+            "Review Notifications…",
+            Act::Settings(crate::settings::SettingsAct::Show(baboon_core::settings_catalog::Tab::Reviews)),
+        ));
+    }
+    let content = baboon_core::window::ColumnContent::Main(view);
+    if shell.selection.can_open_to_side(&content) {
+        if !items.is_empty() {
+            items.push(MenuItem::Separator);
+        }
+        items.push(MenuItem::action("Open to the Side", Act::Column(crate::columns::ColumnAct::OpenToSide(content))));
+    }
+    items
 }
