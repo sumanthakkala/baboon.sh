@@ -902,10 +902,25 @@ fn flip(palette: &Palette, id: &'static str, on: bool, act: PetAct, cx: &mut Con
 /// How loud, as ten steps: a click on a step is that loud, and the first is silence.
 pub const VOLUME_STEPS: usize = 10;
 
-/// A pet on the adoption shelf of Settings: its face, its name and what it is like.
-fn card(palette: &Palette, species: &'static Species, adopted: bool, audible: bool, cx: &mut Context<Shell>) -> AnyElement {
+/// A pet on the adoption shelf of Settings: its face, its name and what it is like. Where
+/// things may move (`at` is the clock), it breathes and blinks every 4.2 seconds, as it would
+/// on the stage; otherwise it sits still.
+fn card(
+    palette: &Palette,
+    species: &'static Species,
+    adopted: bool,
+    audible: bool,
+    at: Option<f64>,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
     let id = species.id.to_string();
-    let pose = baboon_core::pets::engine::Pose { hanging: species.motion == Motion::Ceiling, ..Default::default() };
+    let mut pose = baboon_core::pets::engine::Pose { hanging: species.motion == Motion::Ceiling, ..Default::default() };
+    if let Some(at) = at {
+        pose.breath = at * 2.4;
+        if at.rem_euclid(4.2) < 0.13 {
+            pose.eyes = baboon_core::pets::engine::Eyes::Blink;
+        }
+    }
     let (width, height) = art::canvas_size(40.0);
     div()
         .id(SharedString::from(format!("pet-card-{}", species.id)))
@@ -950,6 +965,7 @@ fn card(palette: &Palette, species: &'static Species, adopted: bool, audible: bo
 /// Settings → Pets: the switch, how big they are, what they notice, what is heard, and the
 /// shelf to adopt from, by kind.
 pub fn settings_pane(shell: &Shell, cx: &mut Context<Shell>) -> Div {
+    let at = shell.motion.moving().then(|| shell.motion.now());
     let palette = &shell.palette;
     let settings = &shell.pets.settings;
     let note = |text: &'static str| div().px(pt(14.0)).py(pt(6.0)).text_size(pt(11.5)).text_color(palette.secondary()).child(text);
@@ -1028,7 +1044,7 @@ pub fn settings_pane(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         let cards: Vec<AnyElement> = CATALOG
             .iter()
             .filter(|species| species.group == group)
-            .map(|species| card(palette, species, settings.adopted.iter().any(|id| id == species.id), settings.sounds, cx))
+            .map(|species| card(palette, species, settings.adopted.iter().any(|id| id == species.id), settings.sounds, at, cx))
             .collect();
         pane = pane.child(
             div()

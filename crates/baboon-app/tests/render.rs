@@ -7551,6 +7551,10 @@ fn pets_live_on_the_stage_take_their_own_clicks_and_have_a_room() {
     window.run(baboon_app::Act::Pets(PetAct::SetSize(baboon_core::pets::Size::Large)));
     assert_eq!(window.read(|shell| (shell.pets.engine.actors.len(), shell.pets.engine.size)), (11, baboon_core::pets::Size::Large));
     window.run(baboon_app::Act::Settings(baboon_app::settings::SettingsAct::Open(Some(baboon_core::settings_catalog::Tab::Pets))));
+    // The shelf's pets breathe and blink while it shows, so the clock runs for it: drawn here
+    // at 42.05 s, a twentieth of a second into a blink (every 4.2 s).
+    window.update(|shell, _| shell.motion.frozen = Some(42.05));
+    assert!(window.read(|shell| shell.motion_fps().is_some()), "the shelf keeps the clock going");
     window.settle();
     window.picture("pets-settings");
 }

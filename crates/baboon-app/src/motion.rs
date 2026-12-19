@@ -379,6 +379,8 @@ impl Shell {
         };
         let looping = !self.snapshot.attention.is_empty()
             || on_page(MainView::PulseDeck)
+            // The pets on the adoption shelf breathe while Settings shows them.
+            || (self.settings.open && self.settings.tab == Some(baboon_core::settings_catalog::Tab::Pets))
             || (self.snapshot.reviews_at_work > 0 && self.selection.available.contains(&MainView::GitOps))
             || self.agent_working_in_view()
             // A file on its way into the stash's draft turns its mark.
