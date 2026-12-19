@@ -208,6 +208,8 @@ pub enum Act {
         beside: bool,
         keep: bool,
     },
+    /// Settings → Reviews.
+    ReviewPane(crate::review_pane::ReviewPaneAct),
     /// A pod's menu: its windows, its folders, a repository to add, its name.
     Pod(crate::pod_menu::PodAct),
     /// The window's columns: open to the side, show, split, close.
@@ -856,6 +858,10 @@ impl Shell {
                 self.load_file(&path, cx);
                 let page = Page::file(&path);
                 self.panes(|layout| layout.display(&page, beside, !keep));
+            }
+            Act::ReviewPane(act) => {
+                self.review_pane_act(act, window, cx);
+                return;
             }
             Act::Pod(act) => {
                 self.pod_act(act, window, cx);

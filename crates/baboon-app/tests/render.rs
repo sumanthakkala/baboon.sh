@@ -201,6 +201,13 @@ impl Driven {
         result
     }
 
+    /// Puts the keyboard in a field.
+    fn focus(&mut self, handle: &gpui::FocusHandle) {
+        let handle = handle.clone();
+        self.window.update(&mut self.cx, |_, window, cx| window.focus(&handle, cx)).unwrap();
+        self.settle();
+    }
+
     /// Does what a click in the window would ask for.
     fn run(&mut self, act: baboon_app::Act) {
         self.window.update(&mut self.cx, |shell, window, cx| shell.run(act, window, cx)).unwrap();
@@ -2164,6 +2171,77 @@ fn a_routine_is_made_scheduled_run_in_a_terminal_and_deleted() {
     window.run(baboon_app::Act::Routines(RoutinesAct::Delete(copy.id)));
     window.run(baboon_app::Act::Routines(RoutinesAct::Delete(id)));
     window.until("none left", |shell| shell.routines.rows.is_empty());
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn the_reviews_pane_keeps_who_is_watched_the_standing_instructions_and_ends_a_loop() {
+    use baboon_app::review_pane::{Flag, ReviewPaneAct};
+    use baboon_app::settings::SettingsAct;
+    use baboon_core::settings_catalog::Tab;
+    let (mut api, base) = live_project("reviews-pane");
+    // One loop at work and one finished, as a review left them.
+    api.engine.update_review_settings(|settings| {
+        let mut going = baboon_core::review_settings::Loop::new("acme/api", 12, baboon_core::process::Provider::ClaudeCode);
+        going.runs = 2;
+        let mut done = baboon_core::review_settings::Loop::new("acme/web", 7, baboon_core::process::Provider::Codex);
+        done.status = baboon_core::review_settings::LoopStatus::Approved;
+        done.runs = 1;
+        settings.loops = vec![done, going];
+    });
+    let mut window = Driven::open_live(1300.0, 1500.0, api);
+    window.run(baboon_app::Act::Settings(SettingsAct::Open(Some(Tab::Reviews))));
+    window.until("the pane's fields", |shell| shell.settings.review.person.is_some() && shell.settings.review.fields.len() == 1);
+    let kept = || -> serde_json::Value {
+        let state: serde_json::Value =
+            std::fs::read(base.join("home/state.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        state["settings"]["review"].clone()
+    };
+
+    // Who is watched: a switch, a name typed and Return, a team through the Add button.
+    window.run(baboon_app::Act::ReviewPane(ReviewPaneAct::Toggle(Flag::Unassigned)));
+    let person = window.read(|shell| shell.settings.review.person.clone().unwrap());
+    window.update(|_, cx| person.update(cx, |input, cx| input.set_text("kim", cx)));
+    window.run(baboon_app::Act::ReviewPane(ReviewPaneAct::Watch { team: false, name: None }));
+    window.run(baboon_app::Act::ReviewPane(ReviewPaneAct::Watch { team: false, name: Some("KIM".into()) }));
+    window.run(baboon_app::Act::ReviewPane(ReviewPaneAct::Watch { team: true, name: Some(" acme/platform ".into()) }));
+    window.until("the watch to be kept", |_| kept()["watch"]["teams"] == json!(["acme/platform"]));
+    assert_eq!(kept()["watch"], json!({ "me": true, "people": ["kim"], "teams": ["acme/platform"], "unassigned": true }));
+    assert_eq!(window.update(|_, cx| person.read(cx).text().to_string()), "", "the field is emptied for the next name");
+
+    // A standing instruction: added, named and written in its fields, on by default.
+    window.run(baboon_app::Act::ReviewPane(ReviewPaneAct::AddInstruction));
+    window.until("the new instruction's fields", |shell| shell.settings.review.fields.len() == 2);
+    let added = window.read(|shell| shell.review_settings().add_ons[1].id.clone());
+    let (title, text) = window.read(|shell| shell.settings.review.fields[&added].clone());
+    // Typing is what changes it: the keys go through the fields.
+    for (field, typed) in [(&title, "Be brief"), (&text, "Keep the review under ten lines.")] {
+        window.update(|_, cx| field.update(cx, |input, cx| input.set_text("", cx)));
+        let handle = window.update(|_, cx| gpui::Focusable::focus_handle(field.read(cx), cx));
+        window.focus(&handle);
+        window.type_text(typed);
+    }
+    window.run(baboon_app::Act::ReviewPane(ReviewPaneAct::InstructionDefault(added.clone())));
+    window.until("the instruction to be kept", |_| {
+        let one = kept()["addOns"][1].clone();
+        one["title"] == json!("Be brief") && one["text"] == json!("Keep the review under ten lines.") && one["onByDefault"] == json!(true)
+    });
+    window.picture("settings-reviews");
+
+    // "Post the verdict" can go and come back, first.
+    let verdict = baboon_core::review_settings::AddOn::verdict().id;
+    window.run(baboon_app::Act::ReviewPane(ReviewPaneAct::RemoveInstruction(verdict.clone())));
+    window.until("the verdict to go", |shell| shell.settings.review.fields.len() == 1);
+    window.run(baboon_app::Act::ReviewPane(ReviewPaneAct::RestoreVerdict));
+    window.until("the verdict back", |_| kept()["addOns"][0]["id"] == json!(verdict));
+
+    // A loop at work is stopped, never forgotten; a finished one is forgotten.
+    window.run(baboon_app::Act::ReviewPane(ReviewPaneAct::ForgetLoop("acme/api#12".into())));
+    window.run(baboon_app::Act::ReviewPane(ReviewPaneAct::ForgetLoop("acme/web#7".into())));
+    window.until("the finished loop to go", |_| kept()["loops"].as_array().map(Vec::len) == Some(1));
+    window.run(baboon_app::Act::ReviewPane(ReviewPaneAct::StopLoop("acme/api#12".into())));
+    window.until("the loop to stop", |_| kept()["loops"][0]["status"] == json!("stopped"));
+    assert_eq!(kept()["loops"][0]["note"], json!("Stopped by you"));
     let _ = std::fs::remove_dir_all(&base);
 }
 

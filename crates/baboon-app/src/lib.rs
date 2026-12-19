@@ -32,6 +32,7 @@ pub mod pulls;
 pub mod pulse;
 pub mod repo_sheets;
 pub mod repos;
+pub mod review_pane;
 pub mod reviews;
 pub mod routines;
 pub mod settings;

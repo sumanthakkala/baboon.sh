@@ -40,6 +40,8 @@ pub struct SettingsView {
     pub data_folder: String,
     pub search: Option<Entity<TextInput>>,
     pub query: String,
+    /// The Reviews pane's fields.
+    pub review: crate::review_pane::ReviewPane,
     subscriptions: Vec<Subscription>,
 }
 
@@ -224,6 +226,9 @@ impl Shell {
             |shell, (values, folder), cx| {
                 shell.settings.values = values;
                 shell.settings.data_folder = folder;
+                if shell.settings.tab == Some(Tab::Reviews) {
+                    shell.sync_review_pane(cx);
+                }
                 cx.notify();
             },
         );
@@ -254,7 +259,12 @@ impl Shell {
                 self.read_settings(cx);
             }
             SettingsAct::Close => self.settings.open = false,
-            SettingsAct::Show(tab) => self.settings.tab = Some(tab),
+            SettingsAct::Show(tab) => {
+                self.settings.tab = Some(tab);
+                if tab == Tab::Reviews {
+                    self.sync_review_pane(cx);
+                }
+            }
             SettingsAct::Set { path, value } => {
                 // Shown at once; the engine's copy follows.
                 let mut place = &mut self.settings.values;
@@ -429,7 +439,7 @@ fn sidebar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     list
 }
 
-fn switch(palette: &Palette, on: bool) -> Div {
+pub(crate) fn switch(palette: &Palette, on: bool) -> Div {
     div()
         .flex()
         .flex_none()
@@ -656,6 +666,7 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     detail = match tab {
         Tab::Appearance => detail.child(appearance(shell, cx)),
         Tab::Shortcuts => detail.child(shortcuts(palette)),
+        Tab::Reviews => detail.child(crate::review_pane::view(shell, cx)),
         _ => {
             let mut list = card(palette, 12.0).flex().flex_col().w_full().py(pt(4.0));
             for (index, each) in rows(tab, view).into_iter().enumerate() {
