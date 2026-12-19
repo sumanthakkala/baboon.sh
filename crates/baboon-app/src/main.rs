@@ -48,6 +48,7 @@ fn main() {
     store.perform(|api| api.engine.refresh());
 
     gpui_platform::application().with_assets(baboon_app::icons::Assets).run(move |cx: &mut App| {
+        baboon_app::shell::bind(cx);
         let bounds = Bounds::centered(None, size(px(1320.0), px(860.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),

@@ -2,6 +2,7 @@
 //! the Workbench the selection names. The selection lives here, so a click is acknowledged at
 //! once; what it asks of the engine goes to the store and comes back as a snapshot.
 
+use crate::input::{InputEvent, TextInput};
 use crate::menu::{Menu, MenuItem};
 use crate::store::{Snapshot, Store};
 use crate::theme::{pt, Palette};
@@ -10,10 +11,58 @@ use baboon_core::models::Pod;
 use baboon_core::panes::Target;
 use baboon_core::pods_page::{PodKind, PodSort, ProjectScope};
 use baboon_core::window::{self as selection, MainView};
-use gpui::{div, prelude::*, px, Context, FocusHandle, Focusable, Pixels, Point, Window};
+use gpui::{actions, div, prelude::*, px, App, Context, Entity, FocusHandle, Focusable, KeyBinding, Pixels, Point, Window};
 use std::collections::HashSet;
 use std::sync::Arc;
 use uuid::Uuid;
+
+actions!(
+    shell,
+    [
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
+        Find,
+        Reload,
+        NextTab,
+        PreviousTab,
+        CloseCurrentTab,
+        NextTheme,
+        Page1,
+        Page2,
+        Page3,
+        Page4,
+        Page5,
+        Page6,
+        Page7
+    ]
+);
+
+const CONTEXT: &str = "Shell";
+
+/// The window's own keys, bound once when the app starts.
+pub fn bind(cx: &mut App) {
+    crate::input::bind(cx);
+    cx.bind_keys([
+        KeyBinding::new("cmd-=", ZoomIn, Some(CONTEXT)),
+        KeyBinding::new("cmd-+", ZoomIn, Some(CONTEXT)),
+        KeyBinding::new("cmd--", ZoomOut, Some(CONTEXT)),
+        KeyBinding::new("cmd-0", ZoomReset, Some(CONTEXT)),
+        KeyBinding::new("cmd-f", Find, Some(CONTEXT)),
+        KeyBinding::new("cmd-r", Reload, Some(CONTEXT)),
+        KeyBinding::new("cmd-shift-]", NextTab, Some(CONTEXT)),
+        KeyBinding::new("cmd-shift-[", PreviousTab, Some(CONTEXT)),
+        KeyBinding::new("cmd-shift-w", CloseCurrentTab, Some(CONTEXT)),
+        KeyBinding::new("cmd-shift-t", NextTheme, Some(CONTEXT)),
+        KeyBinding::new("cmd-1", Page1, Some(CONTEXT)),
+        KeyBinding::new("cmd-2", Page2, Some(CONTEXT)),
+        KeyBinding::new("cmd-3", Page3, Some(CONTEXT)),
+        KeyBinding::new("cmd-4", Page4, Some(CONTEXT)),
+        KeyBinding::new("cmd-5", Page5, Some(CONTEXT)),
+        KeyBinding::new("cmd-6", Page6, Some(CONTEXT)),
+        KeyBinding::new("cmd-7", Page7, Some(CONTEXT)),
+    ]);
+}
 
 /// Everything a click, a key or a menu can ask of the window.
 #[derive(Clone, Debug, PartialEq)]
@@ -36,6 +85,11 @@ pub enum Act {
     ToggleFold(Uuid),
     TogglePin { project: Uuid, slug: String },
     DismissMenu,
+    FocusFilter,
+    ClearFilter,
+    StepTab(i64),
+    CloseShowingTab,
+    ShowPage(usize),
 }
 
 pub struct Shell {
@@ -50,6 +104,10 @@ pub struct Shell {
     /// Projects whose pods are shown past two rows.
     pub unfolded: HashSet<Uuid>,
     pub menu: Option<Menu>,
+    /// The filter's field in the top bar.
+    pub filter: Entity<TextInput>,
+    /// The theme was changed by a click here: the fields take its colours at the next draw.
+    theme_changed: bool,
     focus: FocusHandle,
 }
 
@@ -69,7 +127,18 @@ impl Shell {
             cx.notify();
         })
         .detach();
-        Shell {
+        let filter = cx.new(|cx| TextInput::new("Filter", cx));
+        cx.subscribe_in(&filter, window, |this: &mut Shell, _, event: &InputEvent, window, cx| match event {
+            InputEvent::Changed(text) => {
+                this.search = text.clone();
+                cx.notify();
+            }
+            // Return keeps the filter and gives the keys back to the page; Escape clears it too.
+            InputEvent::Submitted(_) => window.focus(&this.focus, cx),
+            InputEvent::Cancelled => this.run(Act::ClearFilter, window, cx),
+        })
+        .detach();
+        let mut shell = Shell {
             snapshot: Arc::new(snapshot),
             selection,
             search: String::new(),
@@ -78,8 +147,21 @@ impl Shell {
             store,
             unfolded: HashSet::new(),
             menu: None,
+            filter,
+            theme_changed: false,
             focus: cx.focus_handle(),
-        }
+        };
+        shell.tint_fields(cx);
+        shell
+    }
+
+    /// The fields take the theme's colours: they are entities of their own and are told.
+    fn tint_fields(&mut self, cx: &mut Context<Self>) {
+        let (placeholder, caret, selection) = (self.palette.tertiary(), self.palette.accent, self.palette.accent.opacity(0.3));
+        self.filter.update(cx, |field, cx| {
+            field.colors(placeholder, caret, selection);
+            cx.notify();
+        });
     }
 
     fn repaint(&mut self) {
@@ -95,6 +177,7 @@ impl Shell {
         self.selection.available = snapshot.available.clone();
         self.snapshot = Arc::new(snapshot);
         self.repaint();
+        self.tint_fields(cx);
         cx.notify();
     }
 
@@ -133,10 +216,55 @@ impl Shell {
         cx.notify();
     }
 
-    pub fn run(&mut self, act: Act, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn run(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         match act {
             Act::DismissMenu => {}
+            Act::FocusFilter => {
+                // The filter is the page's: from a pod's tab, ⌘F goes back to the pages first.
+                if self.selection.workbench.is_some() {
+                    self.selection.show_all_pods();
+                    self.keep_selection();
+                }
+                let handle = self.filter.focus_handle(cx);
+                window.focus(&handle, cx);
+            }
+            Act::ClearFilter => {
+                self.search.clear();
+                self.filter.update(cx, |field, cx| field.set_text("", cx));
+                window.focus(&self.focus, cx);
+            }
+            Act::StepTab(by) => {
+                // All, then every open tab, round and round.
+                let count = self.selection.open.len() as i64 + 1;
+                let at = self
+                    .selection
+                    .workbench
+                    .as_ref()
+                    .and_then(|showing| self.selection.open.iter().position(|tab| tab == showing))
+                    .map_or(0, |index| index as i64 + 1);
+                match (at + by).rem_euclid(count) {
+                    0 => self.selection.show_all_pods(),
+                    index => {
+                        let target = self.selection.open[index as usize - 1].clone();
+                        self.selection.activate_workbench(&target);
+                    }
+                }
+                self.keep_selection();
+            }
+            Act::CloseShowingTab => {
+                if let Some(target) = self.selection.workbench.clone() {
+                    self.selection.close_tab(&target);
+                    self.keep_selection();
+                }
+            }
+            Act::ShowPage(index) => {
+                if let Some(view) = self.selection.available.get(index).copied() {
+                    self.selection.show_main_view(view);
+                    self.selection.show_all_pods();
+                    self.keep_selection();
+                }
+            }
             Act::ShowMainView(view) => {
                 self.selection.show_main_view(view);
                 self.selection.show_all_pods();
@@ -236,6 +364,7 @@ impl Shell {
         }
         self.edit(|snapshot| snapshot.theme_id = id.clone());
         self.repaint();
+        self.theme_changed = true;
         self.ask(move |api| {
             api.engine.set_theme(&id);
         });
@@ -256,6 +385,9 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The zoom is the window's rem: every length is written in points through `pt`.
         window.set_rem_size(px(16.0 * self.snapshot.zoom as f32));
+        if std::mem::take(&mut self.theme_changed) {
+            self.tint_fields(cx);
+        }
         let palette = self.palette.clone();
         let content = match &self.selection.workbench {
             Some(target) => crate::workbench::page(self, target, window, cx).into_any_element(),
@@ -267,7 +399,24 @@ impl Render for Shell {
         };
         div()
             .id("shell")
+            .key_context(CONTEXT)
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &ZoomIn, window, cx| this.run(Act::ZoomBy(1), window, cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, window, cx| this.run(Act::ZoomBy(-1), window, cx)))
+            .on_action(cx.listener(|this, _: &ZoomReset, window, cx| this.run(Act::SetZoom(1.0), window, cx)))
+            .on_action(cx.listener(|this, _: &Find, window, cx| this.run(Act::FocusFilter, window, cx)))
+            .on_action(cx.listener(|this, _: &Reload, window, cx| this.run(Act::Refresh, window, cx)))
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| this.run(Act::StepTab(1), window, cx)))
+            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| this.run(Act::StepTab(-1), window, cx)))
+            .on_action(cx.listener(|this, _: &CloseCurrentTab, window, cx| this.run(Act::CloseShowingTab, window, cx)))
+            .on_action(cx.listener(|this, _: &NextTheme, window, cx| this.run(Act::CycleTheme, window, cx)))
+            .on_action(cx.listener(|this, _: &Page1, window, cx| this.run(Act::ShowPage(0), window, cx)))
+            .on_action(cx.listener(|this, _: &Page2, window, cx| this.run(Act::ShowPage(1), window, cx)))
+            .on_action(cx.listener(|this, _: &Page3, window, cx| this.run(Act::ShowPage(2), window, cx)))
+            .on_action(cx.listener(|this, _: &Page4, window, cx| this.run(Act::ShowPage(3), window, cx)))
+            .on_action(cx.listener(|this, _: &Page5, window, cx| this.run(Act::ShowPage(4), window, cx)))
+            .on_action(cx.listener(|this, _: &Page6, window, cx| this.run(Act::ShowPage(5), window, cx)))
+            .on_action(cx.listener(|this, _: &Page7, window, cx| this.run(Act::ShowPage(6), window, cx)))
             .relative()
             .size_full()
             .flex()

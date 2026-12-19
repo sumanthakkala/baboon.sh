@@ -410,6 +410,7 @@ dependencies = [
  "gpui_platform_apple",
  "image",
  "serde_json",
+ "unicode-segmentation",
  "uuid",
 ]
 

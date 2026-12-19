@@ -102,7 +102,10 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
     // What acts on the page.
     let mut actions = div().flex().flex_none().items_center().gap(pt(6.0));
     if has_filter && tight {
-        actions = actions.child(icon_button(palette, "filter-button", "search", 15.0));
+        actions = actions.child(
+            icon_button(palette, "filter-button", "search", 15.0)
+                .on_click(cx.listener(|this, _, window, cx| this.run(Act::FocusFilter, window, cx))),
+        );
     } else if has_filter {
         actions = actions.child(
             div()
@@ -118,13 +121,19 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
                 .border_1()
                 .border_color(palette.primary(0.12))
                 .child(icon("search").size(pt(12.0)).text_color(palette.secondary()))
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(pt(12.5))
-                        .text_color(if shell.search.is_empty() { palette.tertiary() } else { palette.text() })
-                        .child(if shell.search.is_empty() { "Filter".to_string() } else { shell.search.clone() }),
-                ),
+                .child(div().flex().flex_1().min_w_0().text_size(pt(12.5)).line_height(pt(18.0)).child(shell.filter.clone()))
+                .when(!shell.search.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .id("filter-clear")
+                            .flex_none()
+                            .cursor_pointer()
+                            .child(icon("x").size(pt(9.0)).text_color(palette.secondary()))
+                            .on_click(cx.listener(|this, _, window, cx| this.run(Act::ClearFilter, window, cx))),
+                    )
+                })
+                // A press in the field is the field's, not the window's handle.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
         );
     }
     let actual = (zoom - 1.0).abs() < 0.001;

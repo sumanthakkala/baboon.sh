@@ -7,7 +7,7 @@ use baboon_core::models::{Pod, PodMember, PodRecord, Project, Worktree, Worktree
 use baboon_core::panes::Target;
 use baboon_core::pods_page::{Group, LiveSummary, PodKind, PodSort, ProjectScope};
 use baboon_core::window::{MainView, Window as Selection};
-use gpui::{prelude::*, px, size, HeadlessAppContext};
+use gpui::{prelude::*, px, size, Focusable, HeadlessAppContext};
 use serde_json::json;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -128,22 +128,169 @@ fn fixture(theme: &str, scope: ProjectScope) -> Snapshot {
     }
 }
 
-fn render(name: &str, width: f32, height: f32, snapshot: Snapshot, prepare: impl FnOnce(&mut Shell) + 'static) {
-    let mut cx = context();
-    let window = cx
-        .open_window(size(px(width), px(height)), move |window, cx| {
-            cx.new(|cx| {
-                let selection = Selection::new(snapshot.available.clone());
-                let mut shell = Shell::new(snapshot, selection, None, window, cx);
-                prepare(&mut shell);
-                shell
+/// A window drawn offscreen that a test drives as a user would: keys and clicks go through the
+/// window's own dispatch, and the result is read back from the view or saved as a picture.
+struct Driven {
+    cx: HeadlessAppContext,
+    window: gpui::WindowHandle<Shell>,
+}
+
+impl Driven {
+    fn open(width: f32, height: f32, snapshot: Snapshot, prepare: impl FnOnce(&mut Shell) + 'static) -> Driven {
+        let mut cx = context();
+        cx.update(baboon_app::shell::bind);
+        let window = cx
+            .open_window(size(px(width), px(height)), move |window, cx| {
+                cx.new(|cx| {
+                    let selection = Selection::new(snapshot.available.clone());
+                    let mut shell = Shell::new(snapshot, selection, None, window, cx);
+                    prepare(&mut shell);
+                    let handle = shell.focus_handle(cx);
+                    window.focus(&handle, cx);
+                    shell
+                })
             })
-        })
-        .unwrap();
-    cx.run_until_parked();
-    let image = cx.capture_screenshot(window.into()).unwrap();
-    assert!(image.width() as f32 >= width);
-    image.save(out(name)).unwrap();
+            .unwrap();
+        cx.run_until_parked();
+        let mut driven = Driven { cx, window };
+        driven.settle();
+        driven
+    }
+
+    /// Draws a frame, so that what was just changed is laid out and can be clicked.
+    fn settle(&mut self) {
+        self.cx.run_until_parked();
+        self.cx.update_window(self.window.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+        self.cx.run_until_parked();
+    }
+
+    fn keys(&mut self, keystrokes: &str) {
+        let keystrokes = keystrokes.to_string();
+        for keystroke in keystrokes.split(' ') {
+            let keystroke = gpui::Keystroke::parse(Box::leak(keystroke.to_string().into_boxed_str())).unwrap();
+            self.cx.update_window(self.window.into(), |_, window, cx| window.dispatch_keystroke(keystroke, cx)).unwrap();
+            self.settle();
+        }
+    }
+
+    fn type_text(&mut self, text: &str) {
+        for character in text.chars() {
+            let key = if character == ' ' { "space".to_string() } else { character.to_string() };
+            self.keys(&key);
+        }
+    }
+
+    fn click(&mut self, x: f32, y: f32) {
+        self.press(x, y, gpui::MouseButton::Left);
+    }
+
+    fn press(&mut self, x: f32, y: f32, button: gpui::MouseButton) {
+        let position = gpui::point(px(x), px(y));
+        self.cx
+            .update_window(self.window.into(), |_, window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position, pressed_button: None, modifiers: Default::default() }),
+                    cx,
+                );
+                window.dispatch_event(
+                    gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                        button,
+                        position,
+                        modifiers: Default::default(),
+                        click_count: 1,
+                        first_mouse: false,
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    gpui::PlatformInput::MouseUp(gpui::MouseUpEvent { button, position, modifiers: Default::default(), click_count: 1 }),
+                    cx,
+                );
+            })
+            .unwrap();
+        self.settle();
+    }
+
+    fn read<R>(&mut self, read: impl FnOnce(&Shell) -> R) -> R {
+        self.cx.update(|cx| read(self.window.read(cx).unwrap()))
+    }
+
+    fn picture(&mut self, name: &str) {
+        self.settle();
+        let image = self.cx.capture_screenshot(self.window.into()).unwrap();
+        image.save(out(name)).unwrap();
+    }
+}
+
+fn render(name: &str, width: f32, height: f32, snapshot: Snapshot, prepare: impl FnOnce(&mut Shell) + 'static) {
+    Driven::open(width, height, snapshot, prepare).picture(name);
+}
+
+#[test]
+fn typing_in_the_filter_narrows_the_pods_and_escape_clears_it() {
+    let mut window = Driven::open(1280.0, 820.0, fixture("cursor-dark", ProjectScope::Current), |_| {});
+    window.keys("cmd-f");
+    window.type_text("billing x");
+    window.keys("backspace backspace");
+    assert_eq!(window.read(|shell| shell.search.clone()), "billing");
+    window.picture("pods-filtered");
+    // Word and line keys.
+    window.type_text(" export");
+    window.keys("alt-backspace");
+    assert_eq!(window.read(|shell| shell.search.clone()), "billing ");
+    window.keys("cmd-a");
+    window.type_text("zzz");
+    assert_eq!(window.read(|shell| shell.search.clone()), "zzz");
+    window.picture("pods-filter-no-match");
+    window.keys("escape");
+    assert_eq!(window.read(|shell| shell.search.clone()), "");
+}
+
+#[test]
+fn keys_zoom_switch_pages_and_walk_the_tabs() {
+    let snapshot = fixture("cursor-dark", ProjectScope::Current);
+    let project = snapshot.projects[0].id;
+    let mut window = Driven::open(1280.0, 820.0, snapshot, move |shell| {
+        shell.selection.activate_workbench(&Target::Pod { project_id: project, slug: "fix-login".into() });
+        shell.selection.show_all_pods();
+    });
+    window.keys("cmd-=");
+    assert!(window.read(|shell| shell.snapshot.zoom) > 1.0);
+    window.keys("cmd-0");
+    assert_eq!(window.read(|shell| shell.snapshot.zoom), 1.0);
+    window.keys("cmd-2");
+    assert_eq!(window.read(|shell| shell.selection.main_view), MainView::Repos);
+    window.keys("cmd-1");
+    window.keys("cmd-shift-]");
+    assert!(window.read(|shell| shell.selection.workbench.is_some()), "All, then the first open tab");
+    window.keys("cmd-shift-]");
+    assert!(window.read(|shell| shell.selection.workbench.is_none()), "and round to All again");
+    window.keys("cmd-shift-[ cmd-shift-w");
+    assert!(window.read(|shell| shell.selection.open.is_empty() && shell.selection.workbench.is_none()));
+}
+
+#[test]
+fn clicks_open_a_pod_switch_scope_and_pick_from_a_menu() {
+    let mut window = Driven::open(1280.0, 820.0, fixture("cursor-dark", ProjectScope::Current), |_| {});
+    // "All projects" in the scope bar.
+    window.click(166.0, 98.0);
+    assert_eq!(window.read(|shell| shell.snapshot.scope), ProjectScope::All);
+    window.click(70.0, 98.0);
+    assert_eq!(window.read(|shell| shell.snapshot.scope), ProjectScope::Current);
+    // The sort menu: open it, pick the second entry.
+    window.click(1100.0, 98.0);
+    assert!(window.read(|shell| shell.menu.is_some()));
+    window.picture("pods-sort-menu");
+    window.click(1130.0, 136.0);
+    assert!(window.read(|shell| shell.menu.is_none()));
+    assert_eq!(window.read(|shell| shell.snapshot.sort), PodSort::Name);
+    // A tile's name opens the pod in a tab.
+    window.click(200.0, 226.0);
+    assert!(window.read(|shell| matches!(&shell.selection.workbench, Some(Target::Pod { slug, .. }) if slug == "fix-login")));
+    window.picture("workbench-placeholder");
+    // And the All tab goes back.
+    window.click(40.0, 60.0);
+    assert!(window.read(|shell| shell.selection.workbench.is_none() && shell.selection.open.len() == 1));
 }
 
 #[test]
