@@ -27,6 +27,9 @@ pub struct Snapshot {
     pub scope: ProjectScope,
     pub kind: PodKind,
     pub sort: PodSort,
+    /// The agents switched on in Settings, in their own order: the ones a session can be
+    /// started with.
+    pub providers: Vec<baboon_core::process::Provider>,
     /// One group per project in scope, each in the order its scan gave.
     pub groups: Vec<Group>,
     /// The repositories of the same projects, each with its worktrees, unfiltered.
@@ -116,6 +119,7 @@ impl Snapshot {
             scope: engine.project_scope(),
             kind: engine.pods_kind(),
             sort: engine.pods_sort(),
+            providers: api.enabled_providers(),
             groups,
             repos: engine.repo_groups(),
             spaces: spaces.clone(),

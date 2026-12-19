@@ -467,40 +467,74 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
             let path = worktree.path.clone();
             let open = !shell.folds.contains(&fold_key("collapsed", &path));
             let branch = worktree.branch.clone().unwrap_or_else(|| if worktree.is_repository { "detached" } else { "folder" }.into());
+            // The ways in, as marks the height of the row, there under the pointer: a new session
+            // of each agent the settings enable, a shell here, Cursor here.
+            let group = SharedString::from(format!("sidebar-head-{index}"));
+            let mark = |id: String, glyph: AnyElement, help: String, act: Act, cx: &mut Context<Shell>| {
+                div()
+                    .id(SharedString::from(id))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .w(pt(m::ACTION))
+                    .h_full()
+                    .rounded(pt(5.0))
+                    .hover(|style| style.bg(palette.primary(0.12)))
+                    .child(glyph)
+                    .tip(palette, help)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.run(act.clone(), window, cx)
+                    }))
+            };
+            let mut marks =
+                div().flex().flex_none().items_center().h_full().opacity(0.0).group_hover(group.clone(), |style| style.opacity(1.0));
+            for provider in shell.snapshot.providers.iter().copied() {
+                marks = marks.child(mark(
+                    format!("sidebar-start-{index}-{}", provider.raw()),
+                    provider_mark(provider, 14.0).into_any_element(),
+                    format!("New {} session in {}", provider.title(), worktree.repo_name),
+                    Act::StartAgent { path: path.clone(), provider },
+                    cx,
+                ));
+            }
+            marks = marks.child(mark(
+                format!("sidebar-shell-{index}"),
+                icon("terminal").size(pt(12.0)).text_color(palette.secondary()).into_any_element(),
+                format!("New terminal in {}\nInside Baboon.sh", worktree.repo_name),
+                Act::NewTerminal { path: path.clone() },
+                cx,
+            ));
+            let in_cursor = shell.snapshot.windows.get(&path).is_some_and(|state| state.open > 0);
+            let cursor = div()
+                .size_full()
+                .opacity(0.0)
+                .group_hover(group.clone(), |style| style.opacity(1.0))
+                .child(mark(
+                    format!("sidebar-cursor-{index}"),
+                    icon("code").size(pt(12.0)).text_color(palette.secondary()).into_any_element(),
+                    if in_cursor {
+                        format!("Bring the Cursor window for {} to the front", worktree.repo_name)
+                    } else {
+                        format!("Open {} in Cursor", worktree.repo_name)
+                    },
+                    Act::OpenInCursor(vec![path.clone()]),
+                    cx,
+                ))
+                .into_any_element();
             let body = div()
                 .flex()
                 .items_center()
+                .w_full()
+                .h_full()
                 .min_w_0()
                 .gap(pt(6.0))
                 .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(worktree.repo_name.clone()))
-                .child(div().truncate().text_size(pt(11.5)).text_color(palette.secondary()).child(branch))
+                .child(div().flex_1().min_w_0().truncate().text_size(pt(11.5)).text_color(palette.secondary()).child(branch))
+                .child(marks)
                 .into_any_element();
-            let menu_path = path.clone();
-            let add = div()
-                .id(SharedString::from(format!("sidebar-add-{index}")))
-                .flex()
-                .items_center()
-                .justify_center()
-                .size_full()
-                .rounded(pt(5.0))
-                .hover(|style| style.bg(palette.primary(0.12)))
-                .child(icon("plus").size(pt(11.0)).text_color(palette.secondary()))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    let mut items: Vec<MenuItem> = Provider::ALL
-                        .into_iter()
-                        .map(|provider| {
-                            MenuItem::action(
-                                format!("New {} Session", provider.title()),
-                                Act::StartAgent { path: menu_path.clone(), provider },
-                            )
-                        })
-                        .collect();
-                    items.push(MenuItem::Separator);
-                    items.push(MenuItem::action("New Terminal", Act::NewTerminal { path: menu_path.clone() }));
-                    this.open_menu(window.mouse_position(), items, cx);
-                }))
-                .into_any_element();
+            let add = cursor;
             row(
                 palette,
                 id,
@@ -512,6 +546,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 Some(add),
                 false,
             )
+            .group(group)
             .mt(pt(if index == 0 { 6.0 } else { 10.0 }))
             .on_click(toggle(fold_key("collapsed", &path), cx))
             .into_any_element()

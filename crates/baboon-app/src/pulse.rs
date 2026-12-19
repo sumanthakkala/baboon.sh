@@ -1071,6 +1071,15 @@ fn network_card(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             body = body.child(note(palette, extra.join(" · ")));
         }
     }
+    if speed.running {
+        // Real traffic drives the dial, from the first reading taken after the test began.
+        let began = speed.started_at.is_some_and(|at| snapshot.uptime >= at);
+        body = body.child(speed_meter(
+            palette,
+            began.then_some(snapshot.download_bytes).flatten(),
+            began.then_some(snapshot.upload_bytes).flatten(),
+        ));
+    }
     let button = if speed.running {
         div().flex().items_center().gap(pt(8.0)).child(note(palette, "Measuring your connection…")).child(div().flex_1()).child(
             pill_button(palette, "pulse-speed-cancel", None, "Cancel test", false)
@@ -1094,6 +1103,93 @@ fn network_card(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             palette,
             "Uses Apple’s network-quality servers. A test can transfer substantial data and temporarily use your full connection.",
         ))
+}
+
+/// Megabits a second from bytes a second.
+pub fn megabits(bytes: Option<f64>) -> f64 {
+    (bytes.unwrap_or(0.0) * 8.0 / 1_000_000.0).max(0.0)
+}
+
+/// The top of the dial: the next power of ten above what is moving, from 10 Mbps up.
+pub fn dial_ceiling(down: f64, up: f64) -> f64 {
+    match down.max(up) {
+        most if most < 10.0 => 10.0,
+        most if most < 100.0 => 100.0,
+        most if most < 1_000.0 => 1_000.0,
+        _ => 10_000.0,
+    }
+}
+
+/// The half dial shown while a speed test runs: what this Mac is receiving against the dial's
+/// top, and what it is sending under it. Actual traffic, never invented progress.
+fn speed_meter(palette: &Palette, download: Option<f64>, upload: Option<f64>) -> Div {
+    let (down, up) = (megabits(download), megabits(upload));
+    let ceiling = dial_ceiling(down, up);
+    let progress = (down / ceiling).min(1.0) as f32;
+    let (track, tint) = (palette.primary(0.08), palette.accent);
+    let dial = canvas(
+        |_, _, _| (),
+        move |bounds: Bounds<gpui::Pixels>, _, window: &mut Window, _| {
+            let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+            let stroke = 7.0_f32;
+            let radius = (width / 2.0).min(height) - stroke;
+            let (mid, base) = (f32::from(bounds.origin.x) + width / 2.0, f32::from(bounds.origin.y) + height - stroke / 2.0);
+            let arc = |to: f32, colour: Hsla, window: &mut Window| {
+                let steps = ((48.0 * to).ceil() as usize).max(1);
+                let mut path = PathBuilder::stroke(px(stroke));
+                for step in 0..=steps {
+                    let angle = std::f32::consts::PI * (1.0 - to * step as f32 / steps as f32);
+                    let at = point(px(mid + radius * angle.cos()), px(base - radius * angle.sin()));
+                    if step == 0 {
+                        path.move_to(at);
+                    } else {
+                        path.line_to(at);
+                    }
+                }
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, colour);
+                }
+            };
+            arc(1.0, track, window);
+            if progress > 0.002 {
+                arc(progress, tint, window);
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full();
+    let reading = if download.is_some() { format!("{down:.1}") } else { "—".to_string() };
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(pt(5.0))
+        .w_full()
+        .child(
+            div().relative().flex().flex_col().items_center().justify_end().w(pt(210.0)).h(pt(109.0)).child(dial).child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .pb(pt(3.0))
+                    .child(div().text_size(pt(30.0)).font_weight(FontWeight::SEMIBOLD).text_color(tint).child(reading))
+                    .child(div().text_size(pt(10.5)).text_color(palette.secondary()).child("Mbps receiving")),
+            ),
+        )
+        .child(
+            div()
+                .flex()
+                .w(pt(220.0))
+                .text_size(pt(10.5))
+                .text_color(palette.tertiary())
+                .child("0")
+                .child(div().flex_1())
+                .child(format!("{ceiling:.0} Mbps")),
+        )
+        .child(div().text_size(pt(12.0)).child(format!("↑ {up:.1} Mbps sending")))
+        .child(note(palette, "Live connection traffic: everything on this Mac, other apps included"))
 }
 
 fn vitals_card(shell: &Shell) -> Div {

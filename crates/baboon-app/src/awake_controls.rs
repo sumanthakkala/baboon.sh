@@ -108,6 +108,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_speed_dial_reads_megabits_against_the_next_power_of_ten() {
+        use crate::pulse::{dial_ceiling, megabits};
+        assert_eq!(megabits(None), 0.0);
+        assert!((megabits(Some(1_800_000.0)) - 14.4).abs() < 1e-9);
+        assert_eq!(dial_ceiling(0.0, 0.0), 10.0);
+        assert_eq!(dial_ceiling(14.4, 0.8), 100.0);
+        assert_eq!(dial_ceiling(80.0, 240.0), 1_000.0);
+        assert_eq!(dial_ceiling(2_500.0, 0.0), 10_000.0);
+    }
+
+    #[test]
     fn the_lengths_are_said_the_way_the_menu_says_them() {
         let titles: Vec<String> = DURATIONS.iter().map(|minutes| duration_title(*minutes)).collect();
         assert_eq!(titles, ["Until I turn it off", "15 minutes", "30 minutes", "1 hour", "2 hours", "4 hours", "8 hours"]);

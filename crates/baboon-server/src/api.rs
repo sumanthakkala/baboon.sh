@@ -842,7 +842,7 @@ impl Api {
         }
     }
 
-    fn enabled_providers(&self) -> Vec<Provider> {
+    pub fn enabled_providers(&self) -> Vec<Provider> {
         let off: Vec<&str> = self
             .engine
             .state

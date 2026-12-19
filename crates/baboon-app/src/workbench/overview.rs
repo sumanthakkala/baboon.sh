@@ -6,9 +6,9 @@ use crate::controls::{card, pill_button};
 use crate::icons::icon;
 use crate::shell::{Act, Shell};
 use crate::theme::pt;
+use crate::tip::Tipped;
 use baboon_core::models::Worktree;
 use baboon_core::panes::{Page, Target};
-use baboon_core::process::Provider;
 use gpui::{div, prelude::*, AnyElement, Context, Div, FontWeight, SharedString};
 
 const CARD_MINIMUM: f64 = 330.0;
@@ -92,11 +92,16 @@ pub fn page(shell: &Shell, target: &Target, worktrees: &[Worktree], width: f32, 
 
         let changes = Page::changes(&path);
         let mut foot = div().flex().flex_wrap().items_center().gap(pt(6.0));
-        for provider in [Provider::ClaudeCode, Provider::Codex] {
+        // Each agent the settings enable, as its own button: nothing asks which one first.
+        for provider in shell.snapshot.providers.iter().copied() {
             let at = path.clone();
             foot = foot.child(
                 pill_button(palette, SharedString::from(format!("card-{index}-start-{}", provider.raw())), None, provider.title(), false)
                     .child(provider_mark(provider, 13.0))
+                    .tip(
+                        palette,
+                        format!("Start a fresh {} session in {}\nIn a terminal inside Baboon.sh", provider.title(), worktree.repo_name),
+                    )
                     .on_click(cx.listener(move |this, _, window, cx| this.run(Act::StartAgent { path: at.clone(), provider }, window, cx))),
             );
         }

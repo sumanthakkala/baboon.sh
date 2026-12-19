@@ -124,6 +124,7 @@ fn fixture(theme: &str, scope: ProjectScope) -> Snapshot {
         scope,
         kind: PodKind::Work,
         sort: PodSort::Newest,
+        providers: vec![baboon_core::process::Provider::ClaudeCode, baboon_core::process::Provider::Codex],
         groups,
         statuses,
         live,
@@ -494,7 +495,18 @@ fn pod_target(snapshot: &Snapshot) -> Target {
 fn the_workbench_overview_with_things_running() {
     let snapshot = busy("cursor-dark");
     let target = pod_target(&snapshot);
-    render("workbench-overview", 1400.0, 880.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+    render("workbench-overview", 1400.0, 880.0, snapshot.clone(), {
+        let target = target.clone();
+        move |shell| shell.selection.activate_workbench(&target)
+    });
+    // Under the pointer a repository's head shows the ways in: each enabled agent, a shell,
+    // Cursor. A click on one starts there, and does not fold the section.
+    let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+    window.hover(120.0, 160.0);
+    window.picture("sidebar-quick-start");
+    let folds = window.read(|shell| shell.folds.len());
+    assert_eq!(window.read(|shell| shell.snapshot.providers.len()), 2);
+    assert_eq!(window.read(|shell| shell.folds.len()), folds);
 }
 
 #[test]
@@ -3567,6 +3579,20 @@ fn the_pulse_deck_reads_while_it_shows_and_pauses_when_it_does_not() {
         window.read(|shell| (shell.pulse.awake.requested, shell.pulse.awake.message.clone())),
         (false, Some("Keep Awake is not available here.".to_string()))
     );
+
+    // While a speed test runs, the dial shows what is really moving: 1.8 MB/s is 14.4 Mbps,
+    // on a dial that tops out at 100.
+    window.update(|shell, cx| {
+        shell.pulse.speed.running = true;
+        shell.pulse.speed.started_at = Some(0.0);
+        cx.notify();
+    });
+    window.picture("pulse-speed-dial");
+    window.update(|shell, cx| {
+        shell.pulse.speed.running = false;
+        shell.pulse.speed.started_at = None;
+        cx.notify();
+    });
 
     // Leaving the page stops the readings.
     window.run(baboon_app::Act::ShowMainView(MainView::Pods));
