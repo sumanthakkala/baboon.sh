@@ -9,6 +9,7 @@
 
 use crate::controls::{card, pill_button};
 use crate::icons::icon;
+use crate::page_type::PageType;
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
 use crate::tip::Tipped;
@@ -864,13 +865,7 @@ fn metric(
                 .flex()
                 .items_end()
                 .gap(pt(3.0))
-                .child(
-                    div()
-                        .text_size(pt(30.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(ink)
-                        .child(number.map_or("—".to_string(), |number| format!("{number:.0}"))),
-                )
+                .child(div().tile().text_color(ink).child(number.map_or("—".to_string(), |number| format!("{number:.0}"))))
                 .child(div().pb(pt(5.0)).text_size(pt(12.0)).font_weight(FontWeight::SEMIBOLD).text_color(palette.tertiary()).child(unit)),
         )
         .child(if points.iter().flatten().count() > 1 {
@@ -893,7 +888,7 @@ fn deck_card(palette: &Palette, title: &'static str, subtitle: &'static str, gly
             div()
                 .flex()
                 .flex_col()
-                .child(div().text_size(pt(14.0)).font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(div().card_title().child(title))
                 .child(div().text_size(pt(11.5)).text_color(palette.secondary()).child(subtitle)),
         ),
     )
@@ -939,11 +934,7 @@ pub const READINGS_GUIDE: [(&str, &str); 4] = [
 
 /// The deck's ⓘ: a quick read on the Mac.
 pub fn readings_guide(palette: &Palette) -> Div {
-    let mut body = div()
-        .flex()
-        .flex_col()
-        .gap(pt(16.0))
-        .child(div().text_size(pt(16.0)).font_weight(FontWeight::SEMIBOLD).child("A quick read on your Mac"));
+    let mut body = div().flex().flex_col().gap(pt(16.0)).child(div().card_title().child("A quick read on your Mac"));
     for (title, text) in READINGS_GUIDE {
         body = body.child(
             div()
@@ -1010,7 +1001,7 @@ fn thermals(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                     .flex()
                     .flex_col()
                     .gap(pt(3.0))
-                    .child(div().text_size(pt(14.0)).font_weight(FontWeight::SEMIBOLD).child("Temperatures"))
+                    .child(div().card_title().child("Temperatures"))
                     .child(note(palette, "CPU cores, graphics & battery")),
             )
             .child(div().flex_1())
@@ -1042,9 +1033,7 @@ fn thermals(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             .px(pt(14.0))
             .py(pt(12.0))
             .child(div().text_size(pt(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(palette.secondary()).child(label.to_uppercase()))
-            .child(
-                div().text_size(pt(22.0)).font_weight(FontWeight::SEMIBOLD).child(value.map(|v| format!("{v:.1}°C")).unwrap_or("—".into())),
-            )
+            .child(div().record().child(value.map(|v| format!("{v:.1}°C")).unwrap_or("—".into())))
             .child(note(palette, under))
     };
     body = body.child(
@@ -1301,7 +1290,7 @@ fn speed_meter(palette: &Palette, download: Option<f64>, upload: Option<f64>) ->
                     .flex_col()
                     .items_center()
                     .pb(pt(3.0))
-                    .child(div().text_size(pt(30.0)).font_weight(FontWeight::SEMIBOLD).text_color(tint).child(reading))
+                    .child(div().tile().text_color(tint).child(reading))
                     .child(div().text_size(pt(10.5)).text_color(palette.secondary()).child("Mbps receiving")),
             ),
         )
@@ -1411,7 +1400,7 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             .flex()
             .items_center()
             .gap(pt(10.0))
-            .child(div().text_size(pt(17.0)).font_weight(FontWeight::SEMIBOLD).child(snapshot.chip.clone()))
+            .child(div().card_title().child(snapshot.chip.clone()))
             .child(crate::controls::icon_button(palette, "pulse-guide", "info", 13.0).tip(palette, "What these readings mean").on_click(
                 cx.listener(|this, _, window, cx| {
                     let position = window.mouse_position();

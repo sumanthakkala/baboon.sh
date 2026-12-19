@@ -10,6 +10,7 @@
 use crate::controls::{card, pill_button};
 use crate::icons::icon;
 use crate::input::{InputEvent, TextInput};
+use crate::page_type::PageType;
 use crate::pulse::PulseAct;
 use crate::shell::{Act, Shell};
 use crate::theme::{hex, pt, Palette};
@@ -284,20 +285,13 @@ pub fn clock_card(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             .items_center()
             .gap_x(pt(30.0))
             .gap_y(pt(12.0))
-            .child(
-                div()
-                    .text_size(pt(52.0))
-                    .line_height(pt(56.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(palette.accent)
-                    .child(main.time(unix)),
-            )
+            .child(div().hero().line_height(pt(40.0)).text_color(palette.accent).child(main.time(unix)))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(pt(4.0))
-                    .child(div().text_size(pt(15.0)).font_weight(FontWeight::SEMIBOLD).child(day.weekday_name()))
+                    .child(div().card_title().child(day.weekday_name()))
                     .child(div().text_size(pt(13.0)).text_color(palette.secondary()).child(day.long_date()))
                     .child(div().text_size(pt(11.5)).text_color(palette.tertiary()).child(main.zone.abbreviation(unix))),
             ),
@@ -321,7 +315,7 @@ pub fn clock_card(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                         .text_color(palette.secondary())
                         .child(face.city.to_uppercase()),
                 )
-                .child(div().text_size(pt(24.0)).line_height(pt(28.0)).font_weight(FontWeight::SEMIBOLD).child(face.time(unix)))
+                .child(div().record().line_height(pt(26.0)).child(face.time(unix)))
                 .child(div().text_size(pt(11.5)).text_color(palette.secondary()).child(face.zone.civil(unix).short_date()));
             if weather {
                 cell = cell.child(sky_line(palette, face, view.weather.readings.get(face.id()), unix, false));
@@ -351,7 +345,7 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
             div()
                 .flex()
                 .items_center()
-                .child(div().flex_1().text_size(pt(17.0)).font_weight(FontWeight::SEMIBOLD).child("Your time, everywhere"))
+                .child(div().flex_1().card_title().child("Your time, everywhere"))
                 .child(pill_button(palette, "zones-done", None, "Done", true).on_click(press(PulseAct::Zones(false), cx))),
         )
         .child(

@@ -44,6 +44,7 @@ pub mod motion;
 pub mod notify;
 #[cfg(target_os = "macos")]
 pub mod notify_native;
+pub mod page_type;
 pub mod pane_drag;
 #[cfg(target_os = "macos")]
 pub mod pasteboard_native;

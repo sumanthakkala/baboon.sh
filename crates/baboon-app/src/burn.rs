@@ -6,6 +6,7 @@
 
 use crate::controls::{card, empty_state, pill_button, segment, segmented_well, Segment};
 use crate::icons::icon;
+use crate::page_type::{self, label, PageType};
 use crate::shell::{Act, Shell};
 use crate::theme::{hex, pt, Palette};
 use baboon_core::process::Provider;
@@ -422,16 +423,12 @@ struct Stat {
 }
 
 fn stat_card(palette: &Palette, stat: Stat) -> Div {
-    let mut head = div().flex().items_center().gap(pt(6.0)).child(icon(stat.glyph).size(pt(12.0)).text_color(stat.tint)).child(
-        div()
-            .flex_1()
-            .min_w_0()
-            .truncate()
-            .text_size(pt(11.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(palette.secondary())
-            .child(stat.label.to_uppercase()),
-    );
+    let mut head = div()
+        .flex()
+        .items_center()
+        .gap(pt(6.0))
+        .child(icon(stat.glyph).size(pt(12.0)).text_color(stat.tint))
+        .child(div().flex_1().min_w_0().truncate().tile_label(palette.secondary()).child(label(&stat.label)));
     if let Some(trend) = stat.trend {
         // Against the average of the seven days before.
         let up = trend >= 0.0;
@@ -456,8 +453,8 @@ fn stat_card(palette: &Palette, stat: Stat) -> Div {
         .gap(pt(6.0))
         .p(pt(14.0))
         .child(head)
-        .child(div().truncate().text_size(pt(24.0)).font_weight(FontWeight::SEMIBOLD).child(stat.value))
-        .child(div().truncate().text_size(pt(11.5)).text_color(palette.secondary()).child(stat.detail))
+        .child(div().truncate().tile().child(stat.value))
+        .child(div().truncate().note().text_color(palette.secondary()).child(stat.detail))
 }
 
 fn stat_row(palette: &Palette, stats: Vec<Stat>) -> Div {
@@ -480,8 +477,8 @@ fn titled_card(palette: &Palette, title: &str, subtitle: &str, content: impl Int
                 .flex()
                 .items_baseline()
                 .gap(pt(8.0))
-                .child(div().text_size(pt(14.0)).font_weight(FontWeight::SEMIBOLD).child(title.to_string()))
-                .child(div().text_size(pt(11.5)).text_color(palette.secondary()).child(subtitle.to_string())),
+                .child(div().card_title().child(title.to_string()))
+                .child(div().note().text_color(palette.tertiary()).child(subtitle.to_string())),
         )
         .child(content)
 }
@@ -524,15 +521,7 @@ fn chart(palette: &Palette, days: &[DayUsage], metric: Metric, tint: Hsla, view:
         .flex_col()
         .gap(pt(6.0))
         .w_full()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(pt(6.0))
-                .text_size(pt(10.5))
-                .text_color(palette.tertiary())
-                .child(format!("peak {}", said(peak))),
-        )
+        .child(div().flex().items_center().gap(pt(6.0)).tile_label(palette.tertiary()).child(label(&format!("peak {}", said(peak)))))
         .child(
             canvas(
                 |_, _, _| (),
@@ -566,7 +555,7 @@ fn chart(palette: &Palette, days: &[DayUsage], metric: Metric, tint: Hsla, view:
             .w_full()
             .h(pt(120.0)),
         )
-        .child(div().flex().text_size(pt(10.5)).text_color(palette.tertiary()).child(first).child(div().flex_1()).child("Today"))
+        .child(div().flex().tile_label(palette.tertiary()).child(label(&first)).child(div().flex_1()).child(label("Today")))
 }
 
 fn record(palette: &Palette, label: &str, value: String) -> Div {
@@ -576,15 +565,8 @@ fn record(palette: &Palette, label: &str, value: String) -> Div {
         .flex_1()
         .min_w_0()
         .gap(pt(2.0))
-        .child(div().truncate().text_size(pt(15.0)).font_weight(FontWeight::SEMIBOLD).child(value))
-        .child(
-            div()
-                .truncate()
-                .text_size(pt(10.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(palette.tertiary())
-                .child(label.to_uppercase()),
-        )
+        .child(div().truncate().record().child(value))
+        .child(div().truncate().tile_label(palette.tertiary()).child(page_type::label(label)))
 }
 
 /// The marquee counter: a billion tokens inside one local day is the bar.
@@ -595,18 +577,13 @@ fn billionaire(palette: &Palette, stats: &TokenBillionaire, tint: Hsla, view: &B
             .flex()
             .items_end()
             .gap(pt(10.0))
-            .child(
-                div()
-                    .text_size(pt(if compact { 22.0 } else { 34.0 }))
-                    .font_weight(FontWeight::BOLD)
-                    .child(format::tokens(stats.today_tokens)),
-            )
-            .child(div().pb(pt(4.0)).text_size(pt(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(palette.tertiary()).child("TODAY"))
+            .child(div().score(if compact { page_type::RECORD } else { page_type::HERO }).child(format::tokens(stats.today_tokens)))
+            .child(div().pb(pt(4.0)).tile_label(palette.tertiary()).child(label("today")))
             .child(div().flex_1())
-            .child(div().pb(pt(3.0)).text_size(pt(12.0)).font_weight(FontWeight::SEMIBOLD).text_color(tint).child(stats.rank.title())),
+            .child(div().pb(pt(3.0)).score(if compact { 18.0 } else { page_type::RECORD }).text_color(tint).child(stats.rank.title())),
     );
     body = body.child(bar(palette, stats.progress, tint, 8.0));
-    body = body.child(div().text_size(pt(12.5)).text_color(palette.secondary()).child(stats.headline()));
+    body = body.child(div().note().text_color(palette.secondary()).child(stats.headline()));
     if compact {
         return body;
     }
@@ -626,8 +603,14 @@ fn billionaire(palette: &Palette, stats: &TokenBillionaire, tint: Hsla, view: &B
     )
 }
 
+/// A number in a row of a table.
 fn cell(text: String, width: f32) -> Div {
-    div().flex_none().w(pt(width)).text_right().truncate().child(text)
+    div().flex_none().w(pt(width)).text_right().truncate().cell().child(text)
+}
+
+/// Money in a row of a table: its neighbours' size, a shade heavier.
+fn money_cell(text: String, width: f32) -> Div {
+    div().flex_none().w(pt(width)).text_right().truncate().money().child(text)
 }
 
 fn table_head(palette: &Palette, first: &str, rest: &[(&str, f32)]) -> Div {
@@ -637,12 +620,10 @@ fn table_head(palette: &Palette, first: &str, rest: &[(&str, f32)]) -> Div {
         .gap(pt(10.0))
         .w_full()
         .pb(pt(4.0))
-        .text_size(pt(10.5))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(palette.tertiary())
-        .child(div().flex_1().min_w_0().child(first.to_uppercase()));
+        .tile_label(palette.tertiary())
+        .child(div().flex_1().min_w_0().child(label(first)));
     for (title, width) in rest {
-        row = row.child(cell(title.to_uppercase(), *width));
+        row = row.child(div().flex_none().w(pt(*width)).text_right().truncate().child(label(title)));
     }
     row
 }
@@ -653,9 +634,9 @@ fn models(palette: &Palette, models: &[ModelUsage], total: i64, show_cost: bool,
         columns.push(("Requests", 70.0));
     }
     if show_cost {
-        columns.push(("Cost", 70.0));
+        columns.push(("Cost", 84.0));
     }
-    let mut table = div().flex().flex_col().gap(pt(7.0)).w_full().text_size(pt(12.5)).child(table_head(palette, "Model", &columns));
+    let mut table = div().flex().flex_col().gap(pt(7.0)).w_full().body_text().child(table_head(palette, "Model", &columns));
     for model in models.iter().take(8) {
         let amount = if by_requests { model.requests } else { model.tokens.total() };
         let share = if total > 0 { amount as f64 / total as f64 } else { 0.0 };
@@ -674,10 +655,7 @@ fn models(palette: &Palette, models: &[ModelUsage], total: i64, show_cost: bool,
             row = row.child(cell(model.requests.to_string(), 70.0).text_color(palette.secondary()));
         }
         if show_cost {
-            row = row.child(
-                cell(if model.unpriced { "unpriced".into() } else { format::money(model.cost_usd, "USD") }, 70.0)
-                    .text_color(palette.secondary()),
-            );
+            row = row.child(money_cell(if model.unpriced { "unpriced".into() } else { format::money(model.cost_usd, "USD") }, 84.0));
         }
         table = table.child(row);
     }
@@ -1258,10 +1236,9 @@ fn provider_page(shell: &Shell, provider: Provider, cx: &mut Context<Shell>) -> 
                 columns.push(("Tokens", 80.0));
             }
             if provider.tracks_cost() {
-                columns.push(("Cost", 70.0));
+                columns.push(("Cost", 84.0));
             }
-            let mut table =
-                div().flex().flex_col().gap(pt(7.0)).w_full().text_size(pt(12.5)).child(table_head(palette, "Session", &columns));
+            let mut table = div().flex().flex_col().gap(pt(7.0)).w_full().body_text().child(table_head(palette, "Session", &columns));
             for session in usage.sessions.iter().take(12) {
                 let mut row = div().flex().items_center().gap(pt(10.0)).w_full().child(
                     div()
@@ -1298,7 +1275,7 @@ fn provider_page(shell: &Shell, provider: Provider, cx: &mut Context<Shell>) -> 
                     row = row.child(cell(format::tokens(session.tokens.total()), 80.0));
                 }
                 if provider.tracks_cost() {
-                    row = row.child(cell(format::money(session.cost_usd, "USD"), 70.0).text_color(palette.secondary()));
+                    row = row.child(money_cell(format::money(session.cost_usd, "USD"), 84.0));
                 }
                 table = table.child(row);
             }
@@ -1310,10 +1287,9 @@ fn provider_page(shell: &Shell, provider: Provider, cx: &mut Context<Shell>) -> 
                 columns.push(("Tokens", 80.0));
             }
             if provider.tracks_cost() {
-                columns.push(("Cost", 70.0));
+                columns.push(("Cost", 84.0));
             }
-            let mut table =
-                div().flex().flex_col().gap(pt(7.0)).w_full().text_size(pt(12.5)).child(table_head(palette, "Project", &columns));
+            let mut table = div().flex().flex_col().gap(pt(7.0)).w_full().body_text().child(table_head(palette, "Project", &columns));
             for project in usage.projects.iter().take(10) {
                 let mut row = div()
                     .flex()
@@ -1327,7 +1303,7 @@ fn provider_page(shell: &Shell, provider: Provider, cx: &mut Context<Shell>) -> 
                     row = row.child(cell(format::tokens(project.tokens.total()), 80.0));
                 }
                 if provider.tracks_cost() {
-                    row = row.child(cell(format::money(project.cost_usd, "USD"), 70.0).text_color(palette.secondary()));
+                    row = row.child(money_cell(format::money(project.cost_usd, "USD"), 84.0));
                 }
                 table = table.child(row);
             }
