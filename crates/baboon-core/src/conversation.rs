@@ -881,5 +881,8 @@ pub fn fold(entries: &[Entry], in_progress: bool) -> Vec<Turn> {
     folding.turns
 }
 
+mod words;
+pub use words::{diff_text, SMALL_DIFF};
+
 #[cfg(test)]
 mod tests;

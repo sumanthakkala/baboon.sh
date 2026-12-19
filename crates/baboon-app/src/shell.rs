@@ -26,6 +26,7 @@ actions!(
         ZoomOut,
         ZoomReset,
         Find,
+        FindInTalk,
         Reload,
         Jump,
         NextTab,
@@ -59,6 +60,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd--", ZoomOut, Some(CONTEXT)),
         KeyBinding::new("cmd-0", ZoomReset, Some(CONTEXT)),
         KeyBinding::new("cmd-f", Find, Some(CONTEXT)),
+        KeyBinding::new("alt-cmd-f", FindInTalk, Some(CONTEXT)),
         KeyBinding::new("cmd-,", ShowSettings, Some(CONTEXT)),
         KeyBinding::new("cmd-r", Reload, Some(CONTEXT)),
         KeyBinding::new("cmd-p", Jump, Some(CONTEXT)),
@@ -333,6 +335,18 @@ pub enum Act {
         turn: String,
     },
     ToggleStep {
+        session: String,
+        step: String,
+    },
+    /// The agents' thinking shown in every conversation, or hidden again.
+    ToggleThinking,
+    /// The right-click of a block of a conversation.
+    TurnMenu {
+        session: String,
+        turn: String,
+    },
+    /// The right-click of a step of a conversation.
+    StepMenu {
         session: String,
         step: String,
     },
@@ -1171,6 +1185,9 @@ impl Shell {
             Act::ToggleTurn { session, turn } => self.toggle_turn(&session, &turn),
             Act::ToggleStep { session, step } => self.toggle_step(&session, &step),
             Act::ToggleSteps { session, turn } => self.toggle_steps(&session, &turn),
+            Act::ToggleThinking => self.toggle_thinking(),
+            Act::TurnMenu { session, turn } => self.turn_menu(&session, &turn, window, cx),
+            Act::StepMenu { session, step } => self.step_menu(&session, &step, window, cx),
             Act::Tick => {
                 self.sync_watching();
                 self.look(window.is_window_active());
@@ -1452,6 +1469,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &ZoomOut, window, cx| this.run(Act::ZoomBy(-1), window, cx)))
             .on_action(cx.listener(|this, _: &ZoomReset, window, cx| this.run(Act::SetZoom(1.0), window, cx)))
             .on_action(cx.listener(|this, _: &Find, window, cx| this.run(Act::FocusFilter, window, cx)))
+            .on_action(cx.listener(|this, _: &FindInTalk, window, cx| this.find_in_talk(window, cx)))
             .on_action(cx.listener(|this, _: &Reload, window, cx| this.run(Act::Refresh, window, cx)))
             .on_action(cx.listener(|this, _: &Jump, window, cx| this.run(Act::Jump(crate::jump::JumpAct::Toggle), window, cx)))
             .on_action(cx.listener(|this, _: &ShowSettings, window, cx| {

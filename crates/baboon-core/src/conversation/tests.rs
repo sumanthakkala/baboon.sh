@@ -467,3 +467,54 @@ fn the_parser_pairs_calls_and_results_for_every_harness() {
     assert_eq!(turn.steps().iter().map(|s| s.status).collect::<Vec<_>>(), [StepStatus::Done, StepStatus::Done, StepStatus::Running]);
     assert_eq!(turn.tally.changed_files, ["src/app.ts"]);
 }
+
+// MARK: Copying, finding, opening
+
+#[test]
+fn a_turn_copies_as_markdown_and_is_found_by_what_a_reader_sees() {
+    let entries = [
+        user("u1", "Fix the retry loop", 0),
+        entry("t1", Kind::Thinking, "private musing about backoff", 1),
+        call("c1", "Bash", "npm test", 2, Some("a"), Some(ToolDetail::command("npm test\n# second line"))),
+        result("r1", true, "1 failing: Timeout", 3, Some("a"), Some(ToolOutcome { exit_code: Some(1), ..Default::default() })),
+        call("c2", "Read", "src/retry.ts", 4, Some("b"), read("/p/src/retry.ts")),
+        result("r2", false, "export function retry() {}", 5, Some("b"), None),
+        entry("a1", Kind::Assistant, "The loop never stopped; it stops after three tries now.", 6),
+    ];
+    let turns = fold(&entries, false);
+    let turn = &turns[0];
+    assert_eq!(
+        turn.markdown(),
+        "**You:** Fix the retry loop\n- `npm test` — failed (exit 1)\n- Read `/p/src/retry.ts`\n\nThe loop never stopped; it stops after three tries now.\n"
+    );
+    // The prompt, a reply, a step's line, its path, its output; thinking too. Case is not minded.
+    for query in ["RETRY LOOP", "three tries", "npm", "retry.ts", "timeout", "backoff", ""] {
+        assert!(turn.matches(query), "{query}");
+    }
+    assert!(!turn.matches("kubernetes"));
+}
+
+#[test]
+fn a_failure_a_small_diff_a_plan_and_the_step_at_work_open_unasked() {
+    let step = |status: StepStatus, tool: Option<ToolDetail>| Step {
+        id: "s".into(),
+        call: call("c", "Tool", "", 0, None, tool),
+        result: None,
+        status,
+        duration: None,
+    };
+    let lines = |count: usize| edit_lines("", &"x\n".repeat(count), 0).0;
+    assert!(step(StepStatus::Failed, None).opens_unasked(false));
+    assert!(step(StepStatus::Running, None).opens_unasked(true), "the one running now");
+    assert!(!step(StepStatus::Running, None).opens_unasked(false), "a running step of a turn no longer at work");
+    assert!(!step(StepStatus::Interrupted, None).opens_unasked(true));
+    assert!(!step(StepStatus::Done, Some(ToolDetail::command("ls"))).opens_unasked(false));
+    assert!(step(StepStatus::Done, Some(ToolDetail::Plan(Vec::new()))).opens_unasked(false));
+    assert!(step(StepStatus::Done, Some(ToolDetail::Question(vec!["Which?".into()]))).opens_unasked(false));
+    let small = step(StepStatus::Done, Some(ToolDetail::Edit { path: "/p/a".into(), diff: lines(3), truncated: false }));
+    assert!(small.opens_unasked(false));
+    assert_eq!(small.diff_text().as_deref(), Some("+x\n+x\n+x"));
+    let large = step(StepStatus::Done, Some(ToolDetail::Write { path: "/p/a".into(), lines: lines(SMALL_DIFF + 1), truncated: false }));
+    assert!(!large.opens_unasked(false));
+    assert_eq!(step(StepStatus::Done, read("/p/a")).diff_text(), None);
+}

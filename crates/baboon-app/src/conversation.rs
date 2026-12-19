@@ -9,6 +9,7 @@
 use crate::controls::{empty_state, pill_button};
 use crate::icons::icon;
 use crate::markdown::{self, Block};
+use crate::menu::MenuItem;
 use crate::shell::{Act, Shell};
 use crate::textarea::TextArea;
 use crate::theme::{pt, Palette};
@@ -20,8 +21,8 @@ use baboon_core::process::Provider;
 use baboon_core::sessions::{Session, State};
 use baboon_core::transcript::{self, Entry};
 use gpui::{
-    div, list, prelude::*, px, AnyElement, App, Context, Div, Entity, FontWeight, ListAlignment, ListState, SharedString, WeakEntity,
-    Window,
+    div, list, prelude::*, px, AnyElement, App, Context, Div, Entity, Focusable, FontWeight, ListAlignment, ListState, SharedString,
+    WeakEntity, Window,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -50,8 +51,19 @@ pub struct Talk {
     pub list: ListState,
     /// Turns folded to their first line.
     pub folded: HashSet<String>,
-    /// Steps opened to their detail.
+    /// Steps opened to their detail by hand.
     pub opened: HashSet<String>,
+    /// Steps that would open unasked, closed by hand.
+    pub closed: HashSet<String>,
+    /// The agent's thinking is among the rows. Off unless asked for.
+    pub thinking: bool,
+    /// The find bar is up.
+    pub finding: bool,
+    pub find: Entity<crate::input::TextInput>,
+    /// What is being looked for, as last typed.
+    pub query: String,
+    /// The blocks that hold it; none while nothing is looked for. The rest fold.
+    pub matched: Option<Arc<HashSet<String>>>,
     /// What is being typed to the agent: several lines, Return sends, Shift-Return a new line.
     pub message: Entity<TextArea>,
     /// The log as read so far; taken while a read is under way.
@@ -66,16 +78,37 @@ fn row_key(read: &Read, row: Row) -> String {
     }
 }
 
-/// The rows of what was read, a folded turn giving only its first line.
-pub fn rows(read: &Read, folded: &HashSet<String>) -> Vec<Row> {
+/// The rows of what was read, a folded turn giving only its first line; the agent's thinking
+/// only when it is asked for.
+pub fn rows(read: &Read, folded: &HashSet<String>, thinking: bool, matched: Option<&HashSet<String>>) -> Vec<Row> {
     let mut out = Vec::new();
     for (index, turn) in read.turns.iter().enumerate() {
         out.push(Row::Head(index));
-        if !folded.contains(&turn.id) {
-            out.extend((0..turn.items.len()).map(|item| Row::Item(index, item)));
+        // While something is looked for, a block that does not hold it is its first line only.
+        if !folded.contains(&turn.id) && matched.is_none_or(|matched| matched.contains(&turn.id)) {
+            out.extend(
+                turn.items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, item)| thinking || !matches!(item, Item::Thinking(_)))
+                    .map(|(item, _)| Row::Item(index, item)),
+            );
         }
     }
     out
+}
+
+/// Whether a step shows its detail: a hand that opened or closed it is remembered over what
+/// opens unasked (a failure, a small diff, a plan, the step running now).
+pub fn step_open(opened: &HashSet<String>, closed: &HashSet<String>, turn: &Turn, step: &Step, live: bool) -> bool {
+    if closed.contains(&step.id) {
+        return false;
+    }
+    if opened.contains(&step.id) {
+        return true;
+    }
+    let last = turn.last_step.as_ref().is_some_and(|(id, _)| *id == step.id);
+    step.opens_unasked(last && turn.open && live)
 }
 
 /// Where two lists of row keys differ: the range of the old one to replace, and with how many.
@@ -91,7 +124,7 @@ pub fn splice(old: &[String], new: &[String]) -> Option<(std::ops::Range<usize>,
 impl Talk {
     /// Puts new rows in place of the old, leaving what did not change where it is.
     fn set_rows(&mut self) {
-        let rows = rows(&self.read, &self.folded);
+        let rows = rows(&self.read, &self.folded, self.thinking, self.matched.as_deref());
         let keys: Vec<String> = rows.iter().map(|row| row_key(&self.read, *row)).collect();
         match splice(&self.keys, &keys) {
             Some((range, count)) => self.list.splice(range, count),
@@ -164,6 +197,18 @@ impl Shell {
                 }
             })
             .detach();
+            let find = cx.new(|cx| {
+                let mut field = crate::input::TextInput::new("Find in this conversation", cx);
+                field.colors(palette.tertiary(), palette.accent, palette.accent.opacity(0.3));
+                field
+            });
+            let found = id.clone();
+            cx.subscribe(&find, move |shell: &mut Shell, _, event: &crate::input::InputEvent, cx| match event {
+                crate::input::InputEvent::Changed(query) => shell.look_in_talk(&found, query, cx),
+                crate::input::InputEvent::Cancelled => shell.stop_finding(&found, cx),
+                crate::input::InputEvent::Submitted(_) => {}
+            })
+            .detach();
             self.talks.insert(
                 id.clone(),
                 Talk {
@@ -173,6 +218,12 @@ impl Shell {
                     list: ListState::new(0, ListAlignment::Bottom, px(900.0)),
                     folded: HashSet::new(),
                     opened: HashSet::new(),
+                    closed: HashSet::new(),
+                    thinking: self.folds.contains(SHOW_THINKING),
+                    finding: false,
+                    find,
+                    query: String::new(),
+                    matched: None,
                     message,
                     snapshot: Some(transcript::Snapshot::default()),
                     loaded: false,
@@ -194,6 +245,11 @@ impl Shell {
                 }
                 talk.read = Arc::new(read);
                 talk.set_rows();
+                // What is being looked for is looked for in what was just read as well.
+                if !talk.query.is_empty() {
+                    let query = talk.query.clone();
+                    shell.look_in_talk(&id, &query, cx);
+                }
                 cx.notify();
             });
         })
@@ -236,9 +292,91 @@ impl Shell {
         talk.set_rows();
     }
 
+    /// ⌥⌘F: the find bar of the conversation in the focused pane, its field taking the keys.
+    pub fn find_in_talk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selection.workbench.is_none() {
+            return;
+        }
+        let baboon_core::panes::Page::Agent { id } = self.selection.layout_for(None).focused_page() else { return };
+        let Some(talk) = self.talks.get_mut(&id) else { return };
+        talk.finding = true;
+        let handle = talk.find.focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    /// Looks for `query` in a conversation: the blocks that hold it stay open, the rest fold.
+    /// The looking is off the window — a long session is megabytes of text — and an answer for
+    /// a query no longer typed is dropped.
+    pub fn look_in_talk(&mut self, id: &str, query: &str, cx: &mut Context<Self>) {
+        let Some(talk) = self.talks.get_mut(id) else { return };
+        talk.query = query.trim().to_string();
+        if talk.query.is_empty() {
+            if talk.matched.take().is_some() {
+                talk.set_rows();
+                cx.notify();
+            }
+            return;
+        }
+        let (read, asked, at) = (talk.read.clone(), talk.query.clone(), id.to_string());
+        cx.spawn(async move |this, cx| {
+            let looked = asked.clone();
+            let matched: HashSet<String> = cx
+                .background_executor()
+                .spawn(async move { read.turns.iter().filter(|turn| turn.matches(&looked)).map(|turn| turn.id.clone()).collect() })
+                .await;
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                let Some(talk) = shell.talks.get_mut(&at) else { return };
+                if talk.query != asked {
+                    return;
+                }
+                talk.matched = Some(Arc::new(matched));
+                talk.set_rows();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Puts the find bar away: every block is as it was folded or open before.
+    pub fn stop_finding(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(talk) = self.talks.get_mut(id) else { return };
+        talk.finding = false;
+        talk.query.clear();
+        talk.matched = None;
+        talk.find.update(cx, |field, cx| field.set_text("", cx));
+        talk.set_rows();
+        cx.notify();
+    }
+
+    /// Shows the agents' thinking in every conversation, or hides it again.
+    pub fn toggle_thinking(&mut self) {
+        if !self.folds.remove(SHOW_THINKING) {
+            self.folds.insert(SHOW_THINKING.to_string());
+        }
+        let shown = self.folds.contains(SHOW_THINKING);
+        for talk in self.talks.values_mut() {
+            talk.thinking = shown;
+            talk.set_rows();
+        }
+    }
+
+    /// Whether the session a conversation is about is at work, as the snapshot has it.
+    fn talk_live(&self, session: &str) -> bool {
+        self.session(session).is_some_and(|session| session.state == State::Working)
+    }
+
     pub fn toggle_step(&mut self, session: &str, step: &str) {
+        let live = self.talk_live(session);
         let Some(talk) = self.talks.get_mut(session) else { return };
-        if !talk.opened.remove(step) {
+        let read = talk.read.clone();
+        let found = read.turns.iter().find_map(|turn| turn.steps().into_iter().find(|one| one.id == step).map(|one| (turn, one)));
+        let open = found.is_some_and(|(turn, one)| step_open(&talk.opened, &talk.closed, turn, one, live));
+        if open {
+            talk.opened.remove(step);
+            talk.closed.insert(step.to_string());
+        } else {
+            talk.closed.remove(step);
             talk.opened.insert(step.to_string());
         }
         // The step's row changes height: measured again, in place.
@@ -249,15 +387,126 @@ impl Shell {
 
     /// Opens every step of a turn, or closes them all when all are open.
     pub fn toggle_steps(&mut self, session: &str, turn: &str) {
+        let live = self.talk_live(session);
         let Some(talk) = self.talks.get_mut(session) else { return };
-        let Some(found) = talk.read.turns.iter().find(|one| one.id == turn) else { return };
+        let read = talk.read.clone();
+        let Some(found) = read.turns.iter().find(|one| one.id == turn) else { return };
+        let all_open = found.steps().iter().all(|step| step_open(&talk.opened, &talk.closed, found, step, live));
         let steps: Vec<String> = found.steps().iter().map(|step| step.id.clone()).collect();
-        if steps.iter().all(|step| talk.opened.contains(step)) {
+        if all_open {
             talk.opened.retain(|step| !steps.contains(step));
+            talk.closed.extend(steps);
         } else {
+            talk.closed.retain(|step| !steps.contains(step));
             talk.opened.extend(steps);
         }
         talk.list.reset(talk.keys.len());
+    }
+}
+
+/// The fold key that says thinking is shown.
+pub const SHOW_THINKING: &str = "conversation:thinking";
+
+impl Shell {
+    /// A block's right-click: what was asked and answered, to copy; the files it changed.
+    pub fn turn_menu(&mut self, session: &str, turn: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let live = self.talk_live(session);
+        let Some(talk) = self.talks.get(session) else { return };
+        let Some(found) = talk.read.turns.iter().find(|one| one.id == turn) else { return };
+        let mut items = Vec::new();
+        if let Some(prompt) = &found.prompt {
+            items.push(MenuItem::action("Copy Prompt", Act::CopyText(prompt.text.clone())));
+        }
+        if let Some(reply) = found.last_reply() {
+            items.push(MenuItem::action("Copy Reply", Act::CopyText(reply.text.clone())));
+        }
+        items.push(MenuItem::action("Copy Block as Markdown", Act::CopyText(found.markdown())));
+        let changed = &found.tally.changed_files;
+        if !changed.is_empty() {
+            items.push(MenuItem::Separator);
+            match changed.as_slice() {
+                [only] => items.push(MenuItem::action("Reveal Changed File in Finder", Act::RevealInFinder(only.clone()))),
+                several => items.push(MenuItem::submenu(
+                    format!("Reveal {} Changed Files in Finder", several.len()),
+                    several.iter().map(|path| MenuItem::action(short_path(path), Act::RevealInFinder(path.clone()))).collect(),
+                )),
+            }
+            items.push(MenuItem::action("Copy Changed File Paths", Act::CopyText(changed.join("\n"))));
+        }
+        items.push(MenuItem::Separator);
+        let (at, id) = (session.to_string(), turn.to_string());
+        items.push(MenuItem::action(
+            if talk.folded.contains(turn) { "Open Block" } else { "Fold Block" },
+            Act::ToggleTurn { session: at.clone(), turn: id.clone() },
+        ));
+        if found.tally.steps > 0 {
+            let all_open = found.steps().iter().all(|step| step_open(&talk.opened, &talk.closed, found, step, live));
+            items.push(MenuItem::action(
+                if all_open { "Close All Steps" } else { "Open All Steps" },
+                Act::ToggleSteps { session: at, turn: id },
+            ));
+        }
+        self.open_menu(window.mouse_position(), items, cx);
+    }
+
+    /// A step's right-click: its command, its file, its output and its diff, each to copy or open.
+    pub fn step_menu(&mut self, session: &str, step: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let live = self.talk_live(session);
+        let Some(talk) = self.talks.get(session) else { return };
+        let Some((turn, found)) =
+            talk.read.turns.iter().find_map(|turn| turn.steps().into_iter().find(|one| one.id == step).map(|one| (turn, one)))
+        else {
+            return;
+        };
+        let open_file = |path: &str| Act::OpenFile { path: path.to_string(), beside: false, keep: false };
+        let mut items = Vec::new();
+        match found.detail() {
+            Some(ToolDetail::Command { command, .. }) => items.push(MenuItem::action("Copy Command", Act::CopyText(command.clone()))),
+            Some(ToolDetail::Script { code, .. }) => items.push(MenuItem::action("Copy Script", Act::CopyText(code.clone()))),
+            Some(ToolDetail::Search { pattern, .. }) => items.push(MenuItem::action("Copy Pattern", Act::CopyText(pattern.clone()))),
+            Some(ToolDetail::Web(what)) => {
+                items.push(MenuItem::action("Copy", Act::CopyText(what.clone())));
+                if what.starts_with("http://") || what.starts_with("https://") {
+                    items.push(MenuItem::action("Open in Browser", Act::OpenUrl(what.clone())));
+                }
+            }
+            _ => {}
+        }
+        match found.detail() {
+            // Several files: each by name, behind one entry.
+            Some(ToolDetail::Patch(files)) if files.len() > 1 => {
+                items.push(MenuItem::submenu(
+                    "Open File",
+                    files.iter().map(|file| MenuItem::action(short_path(&file.path), open_file(&file.path))).collect(),
+                ));
+                items.push(MenuItem::submenu(
+                    "Reveal in Finder",
+                    files.iter().map(|file| MenuItem::action(short_path(&file.path), Act::RevealInFinder(file.path.clone()))).collect(),
+                ));
+            }
+            _ => {
+                if let Some(path) = found.path() {
+                    items.push(MenuItem::action("Open File", open_file(path)));
+                    items.push(MenuItem::action("Reveal in Finder", Act::RevealInFinder(path.to_string())));
+                    items.push(MenuItem::action("Copy Path", Act::CopyText(path.to_string())));
+                }
+            }
+        }
+        if let Some(result) = found.result.as_ref().filter(|result| !result.text.is_empty()) {
+            items.push(MenuItem::action("Copy Output", Act::CopyText(result.text.clone())));
+        }
+        if let Some(diff) = found.diff_text() {
+            let title = if matches!(found.detail(), Some(ToolDetail::Patch(_))) { "Copy Patch" } else { "Copy Diff" };
+            items.push(MenuItem::action(title, Act::CopyText(diff)));
+        }
+        items.push(MenuItem::action("Copy Input as JSON", Act::CopyText(found.call.text.clone())));
+        items.push(MenuItem::Separator);
+        let open = step_open(&talk.opened, &talk.closed, turn, found, live);
+        items.push(MenuItem::action(
+            if open { "Close" } else { "Open" },
+            Act::ToggleStep { session: session.to_string(), step: step.to_string() },
+        ));
+        self.open_menu(window.mouse_position(), items, cx);
     }
 }
 
@@ -525,6 +774,10 @@ fn step_row(palette: &Palette, session: &str, step: &Step, live: bool, opened: b
         .child(div().flex_1())
         .children(trailing.map(|(text, tint)| div().flex_none().text_size(pt(11.0)).text_color(tint).child(text)))
         .child(icon(if opened { "chevron-down" } else { "chevron-right" }).size(pt(9.0)).text_color(palette.tertiary()))
+        .on_mouse_down(gpui::MouseButton::Right, {
+            let (run, at, id) = (run.clone(), at.clone(), id.clone());
+            move |_, window, cx| run(Act::StepMenu { session: at.clone(), step: id.clone() }, window, cx)
+        })
         .on_click(move |_, window, cx| run(Act::ToggleStep { session: at.clone(), step: id.clone() }, window, cx));
     div()
         .w_full()
@@ -631,6 +884,10 @@ fn turn_head(palette: &Palette, session: &str, turn: &Turn, live: bool, folded: 
                         .pt(pt(5.0))
                         .child(icon(if folded { "chevron-right" } else { "chevron-down" }).size(pt(9.0)).text_color(palette.tertiary())),
                 )
+                .on_mouse_down(gpui::MouseButton::Right, {
+                    let (run, at, id) = (run.clone(), at.clone(), id.clone());
+                    move |_, window, cx| run(Act::TurnMenu { session: at.clone(), turn: id.clone() }, window, cx)
+                })
                 .on_click(move |_, window, cx| run(Act::ToggleTurn { session: at.clone(), turn: id.clone() }, window, cx)),
         )
         .into_any_element()
@@ -686,7 +943,12 @@ fn head(shell: &Shell, session: &Session, cx: &mut Context<Shell>) -> Div {
     };
     let mut facts: Vec<String> = Vec::new();
     facts.extend(session.model.clone());
-    facts.extend(session.effort.clone());
+    facts.extend(session.effort.as_ref().map(|effort| format!("effort {effort}")));
+    let blocks = shell.talks.get(&session.id()).filter(|talk| talk.loaded).map_or(0, |talk| talk.read.turns.len());
+    if blocks > 0 {
+        facts.push(format!("{blocks} block{}", if blocks == 1 { "" } else { "s" }));
+    }
+    let thinking = shell.folds.contains(SHOW_THINKING);
     div()
         .flex()
         .flex_none()
@@ -705,9 +967,15 @@ fn head(shell: &Shell, session: &Session, cx: &mut Context<Shell>) -> Div {
         // How full the context is now, and what filling it has cost: each opens its account.
         .children(crate::indicators::context_button(shell, session, cx))
         .children(crate::indicators::spend_button(shell, session, cx))
+        // The agent's reasoning between its steps: off unless asked for, in every conversation.
+        .child(
+            crate::controls::icon_button(palette, "session-thinking", "bubble", 14.0)
+                .when(thinking, |this| this.bg(palette.accent.opacity(0.18)))
+                .tip(palette, if thinking { "Hide the agent's thinking" } else { "Show the agent's thinking" })
+                .on_click(cx.listener(|this, _, window, cx| this.run(Act::ToggleThinking, window, cx))),
+        )
         // What else can be done with the session: moved out, continued here, deleted.
         .child({
-            use crate::tip::Tipped;
             let about = session.clone();
             crate::controls::icon_button(palette, "session-more", "more", 14.0).tip(palette, "More").on_click(cx.listener(
                 move |this, _, window, cx| {
@@ -716,6 +984,37 @@ fn head(shell: &Shell, session: &Session, cx: &mut Context<Shell>) -> Div {
                 },
             ))
         })
+}
+
+/// The find bar: what is looked for, how many blocks hold it, and the way out.
+fn find_bar(shell: &Shell, id: &str, talk: &Talk, cx: &mut Context<Shell>) -> Div {
+    let palette = &shell.palette;
+    let blocks = talk.read.turns.len();
+    let count = match &talk.matched {
+        Some(matched) => format!("{} of {blocks} block{}", matched.len(), if blocks == 1 { "" } else { "s" }),
+        None => format!("{blocks} block{}", if blocks == 1 { "" } else { "s" }),
+    };
+    let none = talk.matched.as_ref().is_some_and(|matched| matched.is_empty());
+    let at = id.to_string();
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(pt(8.0))
+        .w_full()
+        .h(pt(34.0))
+        .px(pt(12.0))
+        .border_b_1()
+        .border_color(palette.primary(0.09))
+        .bg(palette.primary(0.03))
+        .child(icon("search").size(pt(12.0)).text_color(palette.secondary()))
+        .child(div().flex_1().min_w_0().text_size(pt(13.0)).child(talk.find.clone()))
+        .child(div().flex_none().text_size(pt(11.5)).text_color(if none { palette.red() } else { palette.secondary() }).child(count))
+        .child(
+            crate::controls::icon_button(palette, "talk-find-close", "x", 11.0)
+                .tip(palette, "Close (Esc)")
+                .on_click(cx.listener(move |this, _, _, cx| this.stop_finding(&at, cx))),
+        )
 }
 
 /// The conversation of the session a page is about.
@@ -751,7 +1050,7 @@ pub fn page(shell: &Shell, id: &str, worktrees: &[Worktree], cx: &mut Context<Sh
         empty_state(palette, "bubble", "No conversation yet", words, None).size_full().into_any_element()
     } else {
         let (read, rows, palette, at) = (talk.read.clone(), talk.rows.clone(), palette.clone(), id.to_string());
-        let (opened, folded) = (Arc::new(talk.opened.clone()), Arc::new(talk.folded.clone()));
+        let (opened, closed, folded) = (Arc::new(talk.opened.clone()), Arc::new(talk.closed.clone()), Arc::new(talk.folded.clone()));
         let run: Run = Arc::new(move |act, window, cx| {
             let _ = weak.update(cx, |shell, cx| shell.run(act, window, cx));
         });
@@ -763,13 +1062,16 @@ pub fn page(shell: &Shell, id: &str, worktrees: &[Worktree], cx: &mut Context<Sh
                 list(talk.list.clone(), move |index, _, _| match rows[index] {
                     Row::Head(turn) => {
                         let turn = &read.turns[turn];
-                        let all_open = turn.tally.steps > 0 && turn.steps().iter().all(|step| opened.contains(&step.id));
+                        let all_open =
+                            turn.tally.steps > 0 && turn.steps().iter().all(|step| step_open(&opened, &closed, turn, step, live));
                         turn_head(&palette, &at, turn, live, folded.contains(&turn.id), all_open, run.clone())
                     }
                     Row::Item(turn, item) => {
                         let turn = &read.turns[turn];
                         match &turn.items[item] {
-                            Item::Step(step) => step_row(&palette, &at, step, turn.open && live, opened.contains(&step.id), run.clone()),
+                            Item::Step(step) => {
+                                step_row(&palette, &at, step, turn.open && live, step_open(&opened, &closed, turn, step, live), run.clone())
+                            }
                             Item::Reply(entry) => reply(&palette, read.replies.get(&entry.id).map(Vec::as_slice).unwrap_or(&[])),
                             Item::Thinking(entry) => aside(&palette, "bubble", "Thinking", entry, true),
                             Item::Note(entry) => aside(&palette, "warning", "Note", entry, false),
@@ -866,6 +1168,7 @@ pub fn page(shell: &Shell, id: &str, worktrees: &[Worktree], cx: &mut Context<Sh
         .flex_col()
         .size_full()
         .child(head(shell, session, cx))
+        .children(talk.finding.then(|| find_bar(shell, id, talk, cx)))
         .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(body))
         .child(foot)
         .into_any_element()

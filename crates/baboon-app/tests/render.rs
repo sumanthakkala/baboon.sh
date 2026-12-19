@@ -1606,8 +1606,10 @@ fn a_conversation_reads_as_turns_with_steps_that_open_and_goes_on_as_the_log_gro
             (turns, talk.rows.len(), talk.list.item_count())
         })
     };
-    // One turn: thinking, three steps, a reply; a first line and five rows.
-    assert_eq!(shape(&mut window), (vec!["5 items, 1 command · 1 file edited · 1 search".to_string()], 6, 6));
+    // One turn: thinking, three steps, a reply. The thinking is not a row until it is asked for.
+    assert_eq!(shape(&mut window), (vec!["5 items, 1 command · 1 file edited · 1 search".to_string()], 5, 5));
+    window.run(baboon_app::Act::ToggleThinking);
+    assert_eq!(shape(&mut window).1, 6, "a first line and five rows");
     let at = id.clone();
     let steps = window.update(move |shell, _| {
         let turn = &shell.talks[&at].read.turns[0];
@@ -1638,8 +1640,66 @@ fn a_conversation_reads_as_turns_with_steps_that_open_and_goes_on_as_the_log_gro
         let at = id.clone();
         window.update(move |shell, _| shell.talks[&at].read.turns[0].steps()[1].id.clone())
     };
-    window.run(baboon_app::Act::ToggleStep { session: id.clone(), step: edit.clone() });
+    // The edit is a small diff: open without being asked, and closed by a hand that stays closed.
+    let open = |window: &mut Driven, step: &str| {
+        let (at, step) = (id.clone(), step.to_string());
+        window.update(move |shell, _| {
+            let talk = &shell.talks[&at];
+            let turn = &talk.read.turns[0];
+            let found = turn.steps().into_iter().find(|one| one.id == step).unwrap();
+            baboon_app::conversation::step_open(&talk.opened, &talk.closed, turn, found, true)
+        })
+    };
+    assert!(open(&mut window, &edit), "a small diff shows itself");
     window.picture("conversation-step-open");
+    window.run(baboon_app::Act::ToggleStep { session: id.clone(), step: edit.clone() });
+    assert!(!open(&mut window, &edit));
+    window.run(baboon_app::Act::ToggleStep { session: id.clone(), step: edit.clone() });
+    assert!(open(&mut window, &edit));
+    // A block's right-click copies what was asked and answered; a step's, what it ran and made.
+    let titles = |window: &mut Driven| -> Vec<String> {
+        window.read(|shell| {
+            shell.menu.as_ref().map(|menu| menu.items.iter().map(|item| item.title().to_string()).collect()).unwrap_or_default()
+        })
+    };
+    window.run(baboon_app::Act::TurnMenu { session: id.clone(), turn: turn.clone() });
+    assert_eq!(
+        titles(&mut window),
+        [
+            "Copy Prompt",
+            "Copy Reply",
+            "Copy Block as Markdown",
+            "",
+            "Reveal Changed File in Finder",
+            "Copy Changed File Paths",
+            "",
+            "Fold Block",
+            "Open All Steps"
+        ]
+    );
+    window.run(baboon_app::Act::StepMenu { session: id.clone(), step: edit.clone() });
+    assert_eq!(
+        titles(&mut window),
+        ["Open File", "Reveal in Finder", "Copy Path", "Copy Output", "Copy Diff", "Copy Input as JSON", "", "Close"]
+    );
+    window.update(|shell, _| shell.menu = None);
+    // ⌥⌘F: what is typed is looked for in every block, and how many hold it is said.
+    window.keys("alt-cmd-f");
+    let at = id.clone();
+    assert!(window.read(move |shell| shell.talks[&at].finding));
+    window.type_text("REFRESH");
+    let at = id.clone();
+    window.until("the one block that holds it", move |shell| shell.talks[&at].matched.as_ref().is_some_and(|matched| matched.len() == 1));
+    window.picture("conversation-find");
+    window.type_text("zzz");
+    let at = id.clone();
+    window.until("no block holds that", move |shell| shell.talks[&at].matched.as_ref().is_some_and(|matched| matched.is_empty()));
+    // The block is its first line alone while nothing in it matches; Escape puts all back.
+    assert_eq!(shape(&mut window).1, 1);
+    window.keys("escape");
+    let at = id.clone();
+    assert!(window.read(move |shell| !shell.talks[&at].finding && shell.talks[&at].matched.is_none()));
+    assert_eq!(shape(&mut window).1, 6);
     window.run(baboon_app::Act::ToggleSteps { session: id.clone(), turn: turn.clone() });
     let at = id.clone();
     assert_eq!(window.update(move |shell, _| shell.talks[&at].opened.len()), 3);
