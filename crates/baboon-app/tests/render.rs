@@ -168,6 +168,25 @@ impl Driven {
         result
     }
 
+    /// Does what a click in the window would ask for.
+    fn run(&mut self, act: baboon_app::Act) {
+        self.window.update(&mut self.cx, |shell, window, cx| shell.run(act, window, cx)).unwrap();
+        self.settle();
+    }
+
+    /// Waits for work off the interface's thread to land, looking again every few milliseconds.
+    fn until(&mut self, what: &str, done: impl Fn(&Shell) -> bool) {
+        let started = std::time::Instant::now();
+        loop {
+            self.settle();
+            if self.read(&done) {
+                return;
+            }
+            assert!(started.elapsed() < std::time::Duration::from_secs(15), "waited for {what}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
     /// Draws a frame, so that what was just changed is laid out and can be clicked.
     fn settle(&mut self) {
         self.cx.run_until_parked();
@@ -379,6 +398,11 @@ fn the_sidebar_opens_pages_and_the_strip_closes_and_splits_them() {
     // "Changes" under it.
     window.click(120.0, 214.0);
     assert_eq!(window.read(showing), Page::changes(&api));
+    // The same row folds its list again; the page stays.
+    assert!(window.read(|shell| shell.folds.iter().any(|key| key.starts_with("changes:"))));
+    window.click(120.0, 214.0);
+    assert!(!window.read(|shell| shell.folds.iter().any(|key| key.starts_with("changes:"))));
+    assert_eq!(window.read(showing), Page::changes(&api));
     assert_eq!(window.read(|shell| shell.selection.layout_for(None).panes()[0].tabs.len()), 3, "Overview, the graph, the changes");
     // Past Sessions unfolds; a session opens its conversation.
     window.click(120.0, 262.0);
@@ -502,6 +526,182 @@ fn a_real_shell_takes_the_keys_and_its_output_comes_back() {
     window.keys("cmd-shift-w");
     assert!(window.read(|shell| shell.selection.workbench.is_none()), "⌘⇧W still closes the pod's tab from inside a terminal");
     terminal.terminate();
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+fn git(folder: &std::path::Path, arguments: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .args(arguments)
+        .current_dir(folder)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_AUTHOR_DATE", "2026-01-02T03:04:05Z")
+        .env("GIT_COMMITTER_DATE", "2026-01-02T03:04:05Z")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {arguments:?}: {}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// A repository with one commit and work on top of it: one file staged, one edited in two
+/// places far apart, one new, one deleted.
+fn repository(label: &str) -> std::path::PathBuf {
+    let folder = std::env::temp_dir().join(format!("baboon-app-{label}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(folder.join("src/session")).unwrap();
+    let source = |changed: bool| {
+        (1..=120)
+            .map(|line| match (changed, line) {
+                (true, 12) => "    let retries = 3; // was unbounded".to_string(),
+                (true, 90) => "    log::warn!(\"gave up after {retries} tries\");".to_string(),
+                (true, 91) => "    return Err(Error::GaveUp);".to_string(),
+                _ => format!("    step_{line}();"),
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n"
+    };
+    std::fs::write(folder.join("src/session/refresh.rs"), source(false)).unwrap();
+    std::fs::write(folder.join("README.md"), "# api\n\nThe service.\n").unwrap();
+    std::fs::write(folder.join("old.txt"), "going away\n").unwrap();
+    git(&folder, &["init", "-q", "-b", "main"]);
+    for (key, value) in [("user.name", "Test"), ("user.email", "test@example.com"), ("commit.gpgsign", "false")] {
+        git(&folder, &["config", key, value]);
+    }
+    git(&folder, &["add", "-A"]);
+    git(&folder, &["commit", "-q", "-m", "first"]);
+    std::fs::write(folder.join("src/session/refresh.rs"), source(true)).unwrap();
+    std::fs::write(folder.join("README.md"), "# api\n\nThe service, with a retry limit.\n").unwrap();
+    git(&folder, &["add", "README.md"]);
+    std::fs::write(folder.join("src/notes.txt"), "remember the limit\n").unwrap();
+    std::fs::remove_file(folder.join("old.txt")).unwrap();
+    folder
+}
+
+/// The busy fixture with its first worktree on a real repository.
+fn on_repository(theme: &str, folder: &std::path::Path) -> (Snapshot, Target, String) {
+    let mut snapshot = busy(theme);
+    // Canonical, as git and the engine both write a path.
+    let path = std::fs::canonicalize(folder).unwrap().to_str().unwrap().to_string();
+    let old = snapshot.groups[0].pods[0].members[0].worktree.path.clone();
+    snapshot.groups[0].pods[0].members[0].worktree.path = path.clone();
+    if let Some(status) = snapshot.statuses.remove(&old) {
+        snapshot.statuses.insert(path.clone(), status);
+    }
+    if let Some(running) = snapshot.running.remove(&old) {
+        snapshot.running.insert(path.clone(), running);
+    }
+    snapshot.past.remove(&old);
+    let target = pod_target(&snapshot);
+    (snapshot, target, path)
+}
+
+#[test]
+fn changes_list_diff_fold_stage_and_commit_against_a_real_repository() {
+    let folder = repository("changes");
+    let (snapshot, target, path) = on_repository("cursor-dark", &folder);
+    let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+    // The Changes head unfolds the list and shows the page.
+    window.run(baboon_app::Act::ToggleChanges { path: path.clone() });
+    let at = path.clone();
+    window.until("the list and the first diff", move |shell| {
+        shell.changes.get(&at).is_some_and(|state| state.list.is_some() && state.shown.is_some())
+    });
+    let state = |window: &mut Driven, read: &dyn Fn(&baboon_app::changes::Changes) -> String| {
+        let at = path.clone();
+        window.update(|shell, _| read(&shell.changes[&at]))
+    };
+    let names = |files: Vec<&baboon_core::changes::ChangedFile>| {
+        files.iter().map(|file| format!("{} {}", file.status.letter(), file.path)).collect::<Vec<_>>().join(", ")
+    };
+    assert_eq!(state(&mut window, &|state| names(state.staged())), "M README.md");
+    assert_eq!(state(&mut window, &|state| names(state.unstaged())), "D old.txt, ? src/notes.txt, M src/session/refresh.rs");
+    assert_eq!(window.read(|shell| shell.selection.layout_for(None).focused_page()), Page::changes(&path));
+    // The first file is picked by itself, on the side it has.
+    assert_eq!(
+        state(&mut window, &|state| format!("{:?}", state.selected.as_ref().map(|(file, side)| (file.path.clone(), side.title())))),
+        "Some((\"README.md\", \"Staged\"))"
+    );
+    window.picture("changes-staged-file");
+
+    // The edited file: two changes 78 lines apart, the unchanged stretches folded.
+    let file = window
+        .update(|shell, _| shell.changes[&path].unstaged().into_iter().find(|file| file.path.ends_with("refresh.rs")).cloned().unwrap());
+    window.run(baboon_app::Act::SelectChange { path: path.clone(), file, side: baboon_core::changes::DiffSide::Unstaged, beside: false });
+    let at = path.clone();
+    window.until("the edited file's diff", move |shell| {
+        shell.changes[&at].shown.as_ref().is_some_and(|shown| shown.diff.path.ends_with("refresh.rs"))
+    });
+    let folded = |window: &mut Driven, side_by_side: bool| {
+        let at = path.clone();
+        window.update(move |shell, _| {
+            let state = &shell.changes[&at];
+            let shown = state.shown.as_ref().unwrap();
+            let items = shown.items(side_by_side, &state.expanded);
+            let gaps = items.iter().filter(|item| matches!(item, baboon_core::diff_fold::Item::Gap { .. })).count();
+            (shown.added, shown.removed, gaps, items.len())
+        })
+    };
+    let (added, removed, gaps, rows) = folded(&mut window, true);
+    assert_eq!((added, removed, gaps), (3, 3, 3), "three lines replaced; folded before, between and after");
+    assert!(rows < 40, "120 lines come to {rows} rows and bands");
+    window.picture("changes-side-by-side");
+    // Opening the band between the two changes puts its lines back.
+    let at = path.clone();
+    let first_gap = window.update(move |shell, _| {
+        let state = &shell.changes[&at];
+        state
+            .shown
+            .as_ref()
+            .unwrap()
+            .items(true, &state.expanded)
+            .into_iter()
+            .find_map(|item| if let baboon_core::diff_fold::Item::Gap { start, .. } = item { Some(start) } else { None })
+            .unwrap()
+    });
+    let at = path.clone();
+    window.update(move |shell, cx| {
+        shell.changes.get_mut(&at).unwrap().expanded.insert(first_gap);
+        cx.notify();
+    });
+    assert_eq!(folded(&mut window, true).2, 2);
+    window.run(baboon_app::Act::SetDiffSideBySide { path: path.clone(), side_by_side: false });
+    assert_eq!(folded(&mut window, false).2, 3, "the inline view folds its own rows");
+    window.picture("changes-inline");
+
+    // Staging one file moves it between the groups; git agrees.
+    window.run(baboon_app::Act::Stage { path: path.clone(), files: vec!["src/notes.txt".into()] });
+    let at = path.clone();
+    window.until("the staged file", move |shell| shell.changes[&at].staged().len() == 2 && !shell.changes[&at].busy);
+    assert_eq!(git(&folder, &["diff", "--cached", "--name-only"]).trim(), "README.md\nsrc/notes.txt");
+
+    // A commit with no message is refused in words; with one, it takes what is staged.
+    window.run(baboon_app::Act::Commit { path: path.clone() });
+    assert_eq!(state(&mut window, &|state| state.error.clone().unwrap_or_default()), "Write a commit message first.");
+    let at = path.clone();
+    window.update(move |shell, cx| shell.changes[&at].message.clone().update(cx, |field, cx| field.set_text("Limit the retries", cx)));
+    window.run(baboon_app::Act::Commit { path: path.clone() });
+    let at = path.clone();
+    window.until("the commit", move |shell| {
+        shell.changes[&at].staged().is_empty() && !shell.changes[&at].busy && !shell.changes[&at].loading
+    });
+    assert_eq!(git(&folder, &["log", "-1", "--format=%s"]).trim(), "Limit the retries");
+    assert_eq!(git(&folder, &["show", "--name-only", "--format=", "HEAD"]).trim(), "README.md\nsrc/notes.txt");
+    assert_eq!(
+        state(&mut window, &|state| names(state.unstaged())),
+        "D old.txt, M src/session/refresh.rs",
+        "what was not staged is still to do"
+    );
+    let at = path.clone();
+    assert_eq!(window.update(move |shell, cx| shell.changes[&at].message.read(cx).text().to_string()), "", "the message is used up");
+
+    // The branch's scope lists what the branch holds; here it is on its own base.
+    window.run(baboon_app::Act::SetChangeScope { path: path.clone(), scope: baboon_core::changes::ChangeScope::Branch });
+    let at = path.clone();
+    window.until("the branch's list", move |shell| {
+        shell.changes[&at].list.as_ref().is_some_and(|list| list.scope == baboon_core::changes::ChangeScope::Branch)
+    });
+    window.picture("changes-branch-scope");
     let _ = std::fs::remove_dir_all(&folder);
 }
 

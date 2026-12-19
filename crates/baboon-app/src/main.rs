@@ -86,6 +86,9 @@ fn main() {
                     let Ok(active) = this.update_in(cx, |_, window, _| window.is_window_active()) else { return };
                     if active {
                         store.perform(|api| api.refresh_activity(false));
+                        if this.update_in(cx, |shell, window, cx| shell.run(baboon_app::Act::Tick, window, cx)).is_err() {
+                            return;
+                        }
                     }
                 })
                 .detach();

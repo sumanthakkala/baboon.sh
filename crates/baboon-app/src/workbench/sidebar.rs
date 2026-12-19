@@ -10,6 +10,7 @@ use crate::icons::icon;
 use crate::menu::MenuItem;
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
+use baboon_core::changes::{ChangeScope, ChangedFile, DiffSide, TreeRow};
 use baboon_core::live::{LiveItem, Origin};
 use baboon_core::models::Worktree;
 use baboon_core::panes::{Page, Target};
@@ -47,12 +48,48 @@ pub fn fold_key(kind: &str, path: &str) -> String {
 pub enum Item {
     SectionHead(Worktree),
     Graph(Worktree),
-    ChangesHead { worktree: Worktree, files: u64 },
+    ChangesHead {
+        worktree: Worktree,
+        files: u64,
+        open: bool,
+    },
+    /// "Staged", "Changes", "On this branch": a group of the list, with how many it holds.
+    ChangeGroup {
+        title: &'static str,
+        count: usize,
+    },
+    ChangeFolder {
+        worktree: Worktree,
+        path: String,
+        name: String,
+        level: usize,
+        open: bool,
+    },
+    ChangeFile {
+        worktree: Worktree,
+        file: ChangedFile,
+        side: DiffSide,
+        level: usize,
+    },
+    ChangeNote(String),
     FilesHead(Worktree),
-    PastHead { worktree: Worktree, count: usize, open: bool },
+    PastHead {
+        worktree: Worktree,
+        count: usize,
+        open: bool,
+    },
     PastSession(Worktree, Session),
-    PastMore { worktree: Worktree, remaining: usize, showing_all: bool },
-    RunningHead { worktree: Worktree, hosted: bool, count: usize, open: bool },
+    PastMore {
+        worktree: Worktree,
+        remaining: usize,
+        showing_all: bool,
+    },
+    RunningHead {
+        worktree: Worktree,
+        hosted: bool,
+        count: usize,
+        open: bool,
+    },
     Live(Worktree, LiveItem),
 }
 
@@ -69,10 +106,15 @@ pub fn items(shell: &Shell, worktrees: &[Worktree]) -> Vec<Item> {
         // A folder git does not own has none of git's rows.
         if worktree.is_repository {
             out.push(Item::Graph(worktree.clone()));
+            let open = shell.folds.contains(&fold_key("changes", path));
             out.push(Item::ChangesHead {
                 worktree: worktree.clone(),
                 files: snapshot.statuses.get(path).map_or(0, |status| status.changed_files),
+                open,
             });
+            if open {
+                changes_rows(shell, worktree, &mut out);
+            }
         }
         out.push(Item::FilesHead(worktree.clone()));
         // Past sessions, folded by default; no sessions, no row.
@@ -108,6 +150,48 @@ pub fn items(shell: &Shell, worktrees: &[Worktree]) -> Vec<Item> {
         }
     }
     out
+}
+
+/// The rows under an open Changes head: what is staged, then what is not, each as a tree.
+fn changes_rows(shell: &Shell, worktree: &Worktree, out: &mut Vec<Item>) {
+    let Some(list) = shell.changes.get(&worktree.path).and_then(|state| state.list.as_ref()) else {
+        out.push(Item::ChangeNote("Reading…".into()));
+        return;
+    };
+    let collapsed = &shell.changes[&worktree.path].collapsed;
+    if let Some(error) = &list.error {
+        out.push(Item::ChangeNote(error.clone()));
+        return;
+    }
+    if list.files.is_empty() {
+        out.push(Item::ChangeNote(match list.scope {
+            ChangeScope::Working => "No changes".into(),
+            ChangeScope::Branch => "Nothing on this branch yet".into(),
+        }));
+        return;
+    }
+    let mut group = |title: &'static str, files: Vec<ChangedFile>, side: DiffSide| {
+        if files.is_empty() {
+            return;
+        }
+        out.push(Item::ChangeGroup { title, count: files.len() });
+        for row in baboon_core::changes::tree_rows(&files, collapsed) {
+            out.push(match row {
+                TreeRow::Folder { path, name, level } => {
+                    let open = !collapsed.contains(&path);
+                    Item::ChangeFolder { worktree: worktree.clone(), path, name, level, open }
+                }
+                TreeRow::File { file, level } => Item::ChangeFile { worktree: worktree.clone(), file, side: side.clone(), level },
+            });
+        }
+    };
+    match list.scope {
+        ChangeScope::Working => {
+            group("Staged", list.files.iter().filter(|file| file.staged).cloned().collect(), DiffSide::Staged);
+            group("Changes", list.files.iter().filter(|file| file.unstaged).cloned().collect(), DiffSide::Unstaged);
+        }
+        ChangeScope::Branch => group("On this branch", list.files.clone(), DiffSide::Branch { base: list.base.clone() }),
+    }
 }
 
 pub fn provider_tint(provider: Provider) -> Hsla {
@@ -385,7 +469,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
             .on_click(open(page, cx))
             .into_any_element()
         }
-        Item::ChangesHead { worktree, files } => {
+        Item::ChangesHead { worktree, files, open } => {
             let page = Page::changes(&worktree.path);
             let selected = *showing == page;
             let trailing = (files > 0).then(|| {
@@ -399,18 +483,141 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                     .child(files.to_string())
                     .into_any_element()
             });
+            let path = worktree.path.clone();
             row(
                 palette,
                 id,
                 m::ONE_LINE_ROW,
                 1,
-                None,
+                Some(open),
                 icon("brush").size(pt(13.0)).text_color(palette.orange()).into_any_element(),
                 one_line(palette, "Changes", selected),
                 trailing,
                 selected,
             )
-            .on_click(open(page, cx))
+            .on_click(cx.listener(move |this, _, window, cx| this.run(Act::ToggleChanges { path: path.clone() }, window, cx)))
+            .into_any_element()
+        }
+        Item::ChangeGroup { title, count: files } => row(
+            palette,
+            id,
+            m::ONE_LINE_ROW,
+            2,
+            None,
+            div().into_any_element(),
+            small_caps(palette, title),
+            Some(count(palette, files)),
+            false,
+        )
+        .cursor_default()
+        .into_any_element(),
+        Item::ChangeNote(text) => row(
+            palette,
+            id,
+            m::ONE_LINE_ROW,
+            2,
+            None,
+            div().into_any_element(),
+            div().truncate().text_size(pt(12.0)).text_color(palette.tertiary()).child(text).into_any_element(),
+            None,
+            false,
+        )
+        .cursor_default()
+        .into_any_element(),
+        Item::ChangeFolder { worktree, path, name, level, open } => {
+            let at = worktree.path.clone();
+            row(
+                palette,
+                id,
+                m::ONE_LINE_ROW,
+                2 + level,
+                Some(open),
+                icon("folder").size(pt(12.0)).text_color(palette.blue()).into_any_element(),
+                one_line(palette, name, false),
+                None,
+                false,
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.run(Act::ToggleChangeFolder { path: at.clone(), folder: path.clone() }, window, cx)
+            }))
+            .into_any_element()
+        }
+        Item::ChangeFile { worktree, file, side, level } => {
+            let at = worktree.path.clone();
+            let picked = *showing == Page::changes(&at)
+                && shell
+                    .changes
+                    .get(&at)
+                    .and_then(|state| state.selected.as_ref())
+                    .is_some_and(|(one, shown)| one.path == file.path && *shown == side);
+            let tint = crate::changes::status_tint(palette, file.status);
+            // The status letter sits where another row's button would: one trailing column.
+            let letter =
+                div().text_size(pt(11.0)).font_weight(FontWeight::BOLD).text_color(tint).child(file.status.letter()).into_any_element();
+            let deleted = file.status == baboon_core::changes::Status::Deleted;
+            let name = div()
+                .truncate()
+                .text_color(if deleted { palette.secondary() } else { palette.text() })
+                .when(deleted, |this| this.line_through())
+                .font_weight(if picked { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                .child(file.file_name().to_string())
+                .into_any_element();
+            let (click_at, click_file, click_side) = (at.clone(), file.clone(), side.clone());
+            let (menu_at, menu_file, menu_side) = (at.clone(), file.clone(), side.clone());
+            row(
+                palette,
+                id,
+                m::ONE_LINE_ROW,
+                2 + level,
+                None,
+                icon("file").size(pt(12.0)).text_color(palette.secondary()).into_any_element(),
+                name,
+                Some(letter),
+                picked,
+            )
+            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                let beside = event.modifiers().alt;
+                this.run(
+                    Act::SelectChange { path: click_at.clone(), file: click_file.clone(), side: click_side.clone(), beside },
+                    window,
+                    cx,
+                )
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| {
+                    let select = |beside: bool| Act::SelectChange {
+                        path: menu_at.clone(),
+                        file: menu_file.clone(),
+                        side: menu_side.clone(),
+                        beside,
+                    };
+                    let mut items = vec![
+                        MenuItem::action("Open Changes", select(false)),
+                        MenuItem::action("Open Changes to the Side", select(true)),
+                        MenuItem::action(
+                            "Open File",
+                            Act::Open { page: Page::file(&format!("{}/{}", menu_at, menu_file.path)), beside: false },
+                        ),
+                    ];
+                    match menu_side {
+                        DiffSide::Staged => {
+                            items.push(MenuItem::Separator);
+                            items.push(MenuItem::action(
+                                "Unstage",
+                                Act::Unstage { path: menu_at.clone(), files: vec![menu_file.path.clone()] },
+                            ));
+                        }
+                        DiffSide::Unstaged => {
+                            items.push(MenuItem::Separator);
+                            items
+                                .push(MenuItem::action("Stage", Act::Stage { path: menu_at.clone(), files: vec![menu_file.path.clone()] }));
+                        }
+                        _ => {}
+                    }
+                    this.open_menu(window.mouse_position(), items, cx);
+                }),
+            )
             .into_any_element()
         }
         Item::FilesHead(worktree) => {

@@ -7,6 +7,7 @@ use crate::menu::{Menu, MenuItem};
 use crate::store::{Snapshot, Store};
 use crate::theme::{pt, Palette};
 use crate::{backdrop, pods, tabstrip, topbar};
+use baboon_core::changes::{ChangeScope, ChangedFile, DiffSide};
 use baboon_core::models::Pod;
 use baboon_core::panes::{Axis, Page, PaneAction, Target};
 use baboon_core::pods_page::{PodKind, PodSort, ProjectScope};
@@ -146,6 +147,47 @@ pub enum Act {
         session: String,
     },
     CloseTerminal(String),
+    /// Unfolds or folds a worktree's list of changes; unfolding shows the Changes page too.
+    ToggleChanges {
+        path: String,
+    },
+    SelectChange {
+        path: String,
+        file: ChangedFile,
+        side: DiffSide,
+        beside: bool,
+    },
+    SetChangeScope {
+        path: String,
+        scope: ChangeScope,
+    },
+    SetDiffSideBySide {
+        path: String,
+        side_by_side: bool,
+    },
+    ToggleChangeFolder {
+        path: String,
+        folder: String,
+    },
+    Stage {
+        path: String,
+        files: Vec<String>,
+    },
+    Unstage {
+        path: String,
+        files: Vec<String>,
+    },
+    StageAll {
+        path: String,
+    },
+    UnstageAll {
+        path: String,
+    },
+    Commit {
+        path: String,
+    },
+    /// The few-second look at what changes on its own.
+    Tick,
 }
 
 pub struct Shell {
@@ -165,6 +207,8 @@ pub struct Shell {
     pub screens: std::collections::HashMap<String, gpui::Entity<crate::terminal::TerminalView>>,
     /// The terminal whose page should take the keys at the next draw.
     pub focus_terminal: Option<String>,
+    /// What the window holds about each worktree's changes, by the worktree's path.
+    pub changes: std::collections::HashMap<String, crate::changes::Changes>,
     pub menu: Option<Menu>,
     /// The filter's field in the top bar.
     pub filter: Entity<TextInput>,
@@ -211,6 +255,7 @@ impl Shell {
             folds: HashSet::new(),
             screens: Default::default(),
             focus_terminal: None,
+            changes: Default::default(),
             menu: None,
             filter,
             theme_changed: false,
@@ -254,6 +299,23 @@ impl Shell {
         if let Some(store) = &self.store {
             store.perform(job);
         }
+    }
+
+    pub(crate) fn refresh_engine(&self) {
+        self.ask(|api| api.engine.refresh());
+    }
+
+    /// The Changes pages on screen in the tab showing.
+    fn showing_changes(&self) -> Vec<String> {
+        if self.selection.workbench.is_none() {
+            return Vec::new();
+        }
+        self.selection
+            .layout_for(None)
+            .panes()
+            .iter()
+            .filter_map(|pane| if let Page::Changes { path } = &pane.page { Some(path.clone()) } else { None })
+            .collect()
     }
 
     fn keep_selection(&self) {
@@ -355,7 +417,108 @@ impl Shell {
                     self.folds.insert(key);
                 }
             }
-            Act::Open { page, beside } => self.panes(|layout| layout.display(&page, beside, false)),
+            Act::Open { page, beside } => {
+                if let Page::Changes { path } = &page {
+                    self.load_changes(path, cx);
+                }
+                self.panes(|layout| layout.display(&page, beside, false))
+            }
+            Act::ToggleChanges { path } => {
+                let key = crate::workbench::sidebar::fold_key("changes", &path);
+                if !self.folds.remove(&key) {
+                    self.folds.insert(key);
+                    self.load_changes(&path, cx);
+                    let page = Page::changes(&path);
+                    self.panes(|layout| layout.display(&page, false, false));
+                }
+            }
+            Act::SelectChange { path, file, side, beside } => {
+                self.select_change(&path, file, side, false, cx);
+                let page = Page::changes(&path);
+                self.panes(|layout| layout.display(&page, beside, false));
+            }
+            Act::SetChangeScope { path, scope } => {
+                let state = self.changes_of(&path, cx);
+                if state.scope != scope {
+                    state.scope = scope;
+                    state.list = None;
+                    state.selected = None;
+                    state.shown = None;
+                    self.load_changes(&path, cx);
+                }
+            }
+            Act::SetDiffSideBySide { path, side_by_side } => {
+                let state = self.changes_of(&path, cx);
+                state.side_by_side = Some(side_by_side);
+                // The rows of one view are not the rows of the other.
+                state.expanded.clear();
+            }
+            Act::ToggleChangeFolder { path, folder } => {
+                let state = self.changes_of(&path, cx);
+                if !state.collapsed.remove(&folder) {
+                    state.collapsed.insert(folder);
+                }
+            }
+            Act::Stage { path, files } => self.change_repository(
+                &path,
+                move |folder| baboon_core::changes::stage(&files.iter().map(String::as_str).collect::<Vec<_>>(), folder),
+                |_, _| {},
+                cx,
+            ),
+            Act::Unstage { path, files } => self.change_repository(
+                &path,
+                move |folder| baboon_core::changes::unstage(&files.iter().map(String::as_str).collect::<Vec<_>>(), folder),
+                |_, _| {},
+                cx,
+            ),
+            Act::StageAll { path } => {
+                let files: Vec<String> = self
+                    .changes
+                    .get(&path)
+                    .map(|state| state.unstaged().into_iter().map(|file| file.path.clone()).collect())
+                    .unwrap_or_default();
+                self.run(Act::Stage { path, files }, window, cx);
+                return;
+            }
+            Act::UnstageAll { path } => {
+                let files: Vec<String> = self
+                    .changes
+                    .get(&path)
+                    .map(|state| state.staged().into_iter().map(|file| file.path.clone()).collect())
+                    .unwrap_or_default();
+                self.run(Act::Unstage { path, files }, window, cx);
+                return;
+            }
+            Act::Commit { path } => {
+                let state = self.changes_of(&path, cx);
+                let message = state.message.read(cx).text().trim().to_string();
+                // With nothing staged, a commit takes everything, as `git commit -a` with the new files.
+                let everything = state.staged().is_empty();
+                if message.is_empty() {
+                    self.changes_of(&path, cx).error = Some("Write a commit message first.".into());
+                } else {
+                    let field = path.clone();
+                    self.change_repository(
+                        &path,
+                        move |folder| baboon_core::changes::commit(&message, folder, everything),
+                        move |shell, cx| {
+                            if let Some(state) = shell.changes.get(&field) {
+                                state.message.update(cx, |input, cx| input.set_text("", cx));
+                            }
+                        },
+                        cx,
+                    );
+                }
+            }
+            Act::Tick => {
+                // What the pages on screen show is read again; nothing hidden is.
+                for path in self.showing_changes() {
+                    if !self.changes.get(&path).is_some_and(|state| state.loading || state.busy) {
+                        self.load_changes(&path, cx);
+                    }
+                }
+                return;
+            }
             Act::FocusPane(pane) => self.panes(|layout| layout.focus(pane)),
             Act::ActivateTab { pane, page } => self.panes(|layout| layout.activate_tab(&page, pane)),
             Act::KeepTab { pane, page } => self.panes(|layout| {
@@ -483,7 +646,12 @@ impl Shell {
                 }
             }
             Act::SetTheme(id) => self.set_theme(id),
-            Act::Refresh => self.ask(|api| api.engine.refresh()),
+            Act::Refresh => {
+                self.refresh_engine();
+                for path in self.changes.keys().cloned().collect::<Vec<_>>() {
+                    self.load_changes(&path, cx);
+                }
+            }
             Act::ToggleFold(project) => {
                 if !self.unfolded.remove(&project) {
                     self.unfolded.insert(project);

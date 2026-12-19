@@ -1,0 +1,570 @@
+//! A worktree's changes: the list of what differs (in the sidebar), the diff of the file
+//! picked (in a pane), and staging and committing.
+//!
+//! Everything git is asked happens off the interface's thread. A list or a diff is asked for
+//! under a generation; an answer that arrives after a newer question is dropped, so an old
+//! result never appears under a newly picked file.
+
+use crate::controls::{empty_state, pill_button};
+use crate::icons::icon;
+use crate::input::TextInput;
+use crate::shell::{Act, Shell};
+use crate::theme::{pt, Palette};
+use baboon_core::changes::{self, ChangeScope, ChangedFile, DiffSide, FileDiff, Line, LineKind, SideBySideRow, Status, WorktreeChanges};
+use baboon_core::diff_fold::{self, Item};
+use gpui::{div, prelude::*, uniform_list, AnyElement, Context, Div, Entity, FontWeight, Hsla, SharedString, WeakEntity};
+use std::collections::HashSet;
+use std::sync::Arc;
+
+/// A diff ready to draw: its lines in order, and the same as side-by-side rows.
+#[derive(Debug, Default, PartialEq)]
+pub struct Shown {
+    pub diff: FileDiff,
+    pub lines: Vec<Line>,
+    pub rows: Vec<SideBySideRow>,
+    pub added: usize,
+    pub removed: usize,
+}
+
+impl Shown {
+    pub fn of(diff: FileDiff) -> Shown {
+        let lines: Vec<Line> = diff
+            .hunks
+            .iter()
+            .flat_map(|hunk| hunk.lines.iter())
+            .filter(|line| matches!(line.kind, LineKind::Context | LineKind::Added | LineKind::Removed))
+            .cloned()
+            .collect();
+        let rows = diff.side_by_side().into_iter().filter(|row| row.left.is_some() || row.right.is_some()).collect();
+        Shown { added: diff.added(), removed: diff.removed(), lines, rows, diff }
+    }
+
+    fn changed(line: Option<&Line>) -> bool {
+        line.is_some_and(|line| line.kind != LineKind::Context)
+    }
+
+    /// The rows and bands to draw, the unchanged stretches folded away.
+    pub fn items(&self, side_by_side: bool, expanded: &HashSet<usize>) -> Vec<Item> {
+        if side_by_side {
+            diff_fold::standard_items(
+                self.rows.len(),
+                |index| Shown::changed(self.rows[index].left.as_ref()) || Shown::changed(self.rows[index].right.as_ref()),
+                expanded,
+            )
+        } else {
+            diff_fold::standard_items(self.lines.len(), |index| self.lines[index].kind != LineKind::Context, expanded)
+        }
+    }
+}
+
+/// What the window holds about one worktree's changes.
+pub struct Changes {
+    pub scope: ChangeScope,
+    pub list: Option<WorktreeChanges>,
+    pub loading: bool,
+    generation: u64,
+    /// The file picked and which two versions of it are compared.
+    pub selected: Option<(ChangedFile, DiffSide)>,
+    pub shown: Option<Arc<Shown>>,
+    diff_generation: u64,
+    /// Folders of the list folded shut.
+    pub collapsed: HashSet<String>,
+    /// The unchanged stretches of the diff the reader opened, by their first row.
+    pub expanded: HashSet<usize>,
+    /// `None` follows the pane's width.
+    pub side_by_side: Option<bool>,
+    pub message: Entity<TextInput>,
+    /// What git said when staging or committing failed.
+    pub error: Option<String>,
+    pub busy: bool,
+}
+
+impl Changes {
+    pub fn staged(&self) -> Vec<&ChangedFile> {
+        self.list.iter().flat_map(|list| &list.files).filter(|file| file.staged).collect()
+    }
+
+    pub fn unstaged(&self) -> Vec<&ChangedFile> {
+        self.list.iter().flat_map(|list| &list.files).filter(|file| file.unstaged).collect()
+    }
+}
+
+pub fn status_tint(palette: &Palette, status: Status) -> Hsla {
+    match status {
+        Status::Added | Status::Untracked => palette.green(),
+        Status::Deleted => palette.red(),
+        Status::Conflicted => palette.red(),
+        Status::Renamed | Status::Copied => palette.blue(),
+        Status::Modified | Status::TypeChanged => palette.orange(),
+    }
+}
+
+impl Shell {
+    /// The state for a worktree's changes, made the first time it is asked for.
+    pub fn changes_of(&mut self, path: &str, cx: &mut Context<Self>) -> &mut Changes {
+        if !self.changes.contains_key(path) {
+            let (placeholder, caret, selection) = (self.palette.tertiary(), self.palette.accent, self.palette.accent.opacity(0.3));
+            let message = cx.new(|cx| {
+                let mut field = TextInput::new("Commit message", cx);
+                field.colors(placeholder, caret, selection);
+                field
+            });
+            self.changes.insert(
+                path.to_string(),
+                Changes {
+                    scope: ChangeScope::Working,
+                    list: None,
+                    loading: false,
+                    generation: 0,
+                    selected: None,
+                    shown: None,
+                    diff_generation: 0,
+                    collapsed: HashSet::new(),
+                    expanded: HashSet::new(),
+                    side_by_side: None,
+                    message,
+                    error: None,
+                    busy: false,
+                },
+            );
+        }
+        self.changes.get_mut(path).expect("just inserted")
+    }
+
+    /// Reads the worktree's list again. One read at a time per worktree: a read asked for
+    /// while one is under way replaces it, and only the last one is published.
+    pub fn load_changes(&mut self, path: &str, cx: &mut Context<Self>) {
+        let state = self.changes_of(path, cx);
+        state.generation += 1;
+        state.loading = true;
+        let (generation, scope, at) = (state.generation, state.scope, path.to_string());
+        cx.spawn(async move |this, cx| {
+            let folder = at.clone();
+            let list = cx
+                .background_executor()
+                .spawn(async move {
+                    match scope {
+                        ChangeScope::Working => changes::working(&folder),
+                        ChangeScope::Branch => changes::branch(&folder, None),
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                let Some(state) = shell.changes.get_mut(&at) else { return };
+                if state.generation != generation {
+                    return;
+                }
+                state.loading = false;
+                let changed = state.list.as_ref() != Some(&list);
+                state.list = Some(list);
+                shell.settle_selection(&at, changed, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// After a new list: keeps the file picked if it is still there (reading its diff again
+    /// when anything changed), else picks the first one.
+    fn settle_selection(&mut self, path: &str, changed: bool, cx: &mut Context<Self>) {
+        let Some(state) = self.changes.get(path) else { return };
+        let Some(list) = &state.list else { return };
+        let base = list.base.clone();
+        let side_for = |file: &ChangedFile, wanted: Option<&DiffSide>| match list.scope {
+            ChangeScope::Branch => DiffSide::Branch { base: base.clone() },
+            ChangeScope::Working => match wanted {
+                Some(DiffSide::Staged) if file.staged => DiffSide::Staged,
+                Some(DiffSide::Unstaged) if file.unstaged => DiffSide::Unstaged,
+                _ if file.unstaged => DiffSide::Unstaged,
+                _ => DiffSide::Staged,
+            },
+        };
+        let kept = state.selected.as_ref().and_then(|(file, side)| {
+            list.files.iter().find(|one| one.path == file.path).map(|one| (one.clone(), side_for(one, Some(side))))
+        });
+        // With nothing picked, the first row of the list as it is shown: what is staged comes first.
+        let first = match list.scope {
+            ChangeScope::Working => list.files.iter().find(|file| file.staged).map(|file| (file.clone(), DiffSide::Staged)),
+            ChangeScope::Branch => None,
+        };
+        let next = kept.or(first).or_else(|| list.files.first().map(|file| (file.clone(), side_for(file, None))));
+        let same = next == state.selected;
+        match next {
+            Some((file, side)) if !same || changed || state.shown.is_none() => self.select_change(path, file, side, same, cx),
+            Some(_) => {}
+            None => {
+                let state = self.changes.get_mut(path).expect("checked above");
+                state.selected = None;
+                state.shown = None;
+                state.diff_generation += 1;
+            }
+        }
+    }
+
+    /// Picks a file and reads its diff. `keep_folds` is for the same file read again.
+    pub fn select_change(&mut self, path: &str, file: ChangedFile, side: DiffSide, keep_folds: bool, cx: &mut Context<Self>) {
+        let state = self.changes_of(path, cx);
+        state.diff_generation += 1;
+        if !keep_folds {
+            state.expanded.clear();
+            state.shown = None;
+        }
+        state.selected = Some((file.clone(), side.clone()));
+        let (generation, at) = (state.diff_generation, path.to_string());
+        cx.spawn(async move |this, cx| {
+            let folder = at.clone();
+            let shown = cx.background_executor().spawn(async move { Shown::of(changes::diff(&folder, &file, &side)) }).await;
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                let Some(state) = shell.changes.get_mut(&at) else { return };
+                if state.diff_generation != generation {
+                    return;
+                }
+                if state.shown.as_deref() != Some(&shown) {
+                    state.shown = Some(Arc::new(shown));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Runs something that changes the repository, then reads the list again.
+    pub fn change_repository(
+        &mut self,
+        path: &str,
+        work: impl FnOnce(&str) -> Result<(), String> + Send + 'static,
+        then: impl FnOnce(&mut Shell, &mut Context<Shell>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let state = self.changes_of(path, cx);
+        if state.busy {
+            return;
+        }
+        state.busy = true;
+        state.error = None;
+        let at = path.to_string();
+        cx.spawn(async move |this, cx| {
+            let folder = at.clone();
+            let result = cx.background_executor().spawn(async move { work(&folder) }).await;
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                if let Some(state) = shell.changes.get_mut(&at) {
+                    state.busy = false;
+                    state.error = result.as_ref().err().cloned();
+                }
+                if result.is_ok() {
+                    then(shell, cx);
+                }
+                shell.load_changes(&at, cx);
+                // The cards and the sidebar's count read the engine's status.
+                shell.refresh_engine();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+const ROW: f32 = 20.0;
+const NUMBER: f32 = 46.0;
+
+fn mono() -> &'static str {
+    crate::terminal::FONT
+}
+
+fn tint(palette: &Palette, kind: LineKind) -> Option<Hsla> {
+    match kind {
+        LineKind::Added => Some(palette.green().opacity(if palette.dark { 0.16 } else { 0.14 })),
+        LineKind::Removed => Some(palette.red().opacity(if palette.dark { 0.18 } else { 0.13 })),
+        _ => None,
+    }
+}
+
+fn shown_text(text: &str) -> String {
+    if text.contains('\t') {
+        text.replace('\t', "    ")
+    } else {
+        text.to_string()
+    }
+}
+
+fn number(palette: &Palette, value: Option<usize>) -> Div {
+    div()
+        .flex_none()
+        .w(pt(NUMBER))
+        .pr(pt(8.0))
+        .text_right()
+        .text_color(palette.tertiary())
+        .child(value.map(|value| value.to_string()).unwrap_or_default())
+}
+
+fn half(palette: &Palette, line: Option<&Line>, number_of: impl Fn(&Line) -> Option<usize>) -> Div {
+    let base = div().flex().flex_1().min_w_0().h_full().overflow_hidden();
+    match line {
+        None => base.bg(palette.primary(0.035)),
+        Some(line) => base
+            .when_some(tint(palette, line.kind), |this, ground| this.bg(ground))
+            .child(number(palette, number_of(line)))
+            .child(div().flex_1().min_w_0().whitespace_nowrap().child(shown_text(&line.text))),
+    }
+}
+
+fn unified_row(palette: &Palette, line: &Line) -> Div {
+    let mark = match line.kind {
+        LineKind::Added => "+",
+        LineKind::Removed => "-",
+        _ => " ",
+    };
+    div()
+        .flex()
+        .w_full()
+        .h(pt(ROW))
+        .items_center()
+        .when_some(tint(palette, line.kind), |this, ground| this.bg(ground))
+        .child(number(palette, line.old_number))
+        .child(number(palette, line.new_number))
+        .child(div().flex_none().w(pt(14.0)).text_color(palette.secondary()).child(mark))
+        .child(div().flex_1().min_w_0().whitespace_nowrap().child(shown_text(&line.text)))
+}
+
+fn side_row(palette: &Palette, row: &SideBySideRow) -> Div {
+    div()
+        .flex()
+        .w_full()
+        .h(pt(ROW))
+        .items_center()
+        .child(half(palette, row.left.as_ref(), |line| line.old_number))
+        .child(div().flex_none().w(gpui::px(1.0)).h_full().bg(palette.primary(0.1)))
+        .child(half(palette, row.right.as_ref(), |line| line.new_number))
+}
+
+/// The diff's rows, drawn only where they are on screen.
+fn body(shell: &Shell, path: &str, state: &Changes, shown: Arc<Shown>, side_by_side: bool, cx: &mut Context<Shell>) -> AnyElement {
+    let palette = shell.palette.clone();
+    let items = Arc::new(shown.items(side_by_side, &state.expanded));
+    let weak: WeakEntity<Shell> = cx.entity().downgrade();
+    let at = path.to_string();
+    let count = items.len();
+    uniform_list("diff-rows", count, move |range, _, _| {
+        range
+            .map(|index| match items[index] {
+                Item::Row(row) if side_by_side => side_row(&palette, &shown.rows[row]).into_any_element(),
+                Item::Row(row) => unified_row(&palette, &shown.lines[row]).into_any_element(),
+                Item::Gap { start, end } => {
+                    let (weak, at) = (weak.clone(), at.clone());
+                    div()
+                        .id(SharedString::from(format!("diff-gap-{start}")))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(pt(6.0))
+                        .w_full()
+                        .h(pt(ROW))
+                        .bg(palette.primary(0.05))
+                        .text_color(palette.secondary())
+                        .cursor_pointer()
+                        .hover(|style| style.bg(palette.primary(0.1)))
+                        .child(icon("chevron-updown").size(pt(9.0)).text_color(palette.secondary()))
+                        .child(format!("{} unchanged lines", end - start + 1))
+                        .on_click(move |_, _, cx| {
+                            let _ = weak.update(cx, |shell, cx| {
+                                if let Some(state) = shell.changes.get_mut(&at) {
+                                    state.expanded.insert(start);
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .into_any_element()
+                }
+            })
+            .collect::<Vec<_>>()
+    })
+    .size_full()
+    .font_family(mono())
+    .text_size(pt(12.0))
+    .into_any_element()
+}
+
+fn head_button(palette: &Palette, id: &str, title: &str, selected: bool) -> gpui::Stateful<Div> {
+    div()
+        .id(SharedString::from(id.to_string()))
+        .flex()
+        .items_center()
+        .h(pt(22.0))
+        .px(pt(9.0))
+        .rounded(pt(6.0))
+        .text_size(pt(12.0))
+        .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+        .text_color(if selected { palette.text() } else { palette.secondary() })
+        .when(selected, |this| this.bg(palette.primary(0.12)))
+        .when(!selected, |this| this.cursor_pointer().hover(|style| style.bg(palette.primary(0.07))))
+        .child(title.to_string())
+}
+
+/// The Changes page for a worktree, in a pane `width` points wide.
+pub fn page(shell: &Shell, path: &str, width: f32, cx: &mut Context<Shell>) -> AnyElement {
+    let palette = &shell.palette;
+    let Some(state) = shell.changes.get(path) else {
+        return empty_state(palette, "brush", "Changes", "Reading what changed…", None).size_full().into_any_element();
+    };
+    let side_by_side = state.side_by_side.unwrap_or(width >= 760.0);
+    let at = path.to_string();
+
+    // The head: what is compared, and how it is shown.
+    let mut head = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(pt(8.0))
+        .w_full()
+        .h(pt(38.0))
+        .px(pt(12.0))
+        .border_b_1()
+        .border_color(palette.primary(0.1));
+    if let Some((file, side)) = &state.selected {
+        head = head
+            .child(
+                div().flex_none().font_weight(FontWeight::BOLD).text_color(status_tint(palette, file.status)).child(file.status.letter()),
+            )
+            .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(file.file_name().to_string()))
+            .child(div().min_w_0().truncate().text_size(pt(12.0)).text_color(palette.secondary()).child(file.directory().to_string()))
+            .child(
+                div()
+                    .flex_none()
+                    .px(pt(6.0))
+                    .rounded_full()
+                    .bg(palette.primary(0.08))
+                    .text_size(pt(11.0))
+                    .text_color(palette.secondary())
+                    .child(side.title()),
+            );
+        if let Some(shown) = &state.shown {
+            head = head
+                .child(div().flex_none().text_size(pt(12.0)).text_color(palette.green()).child(format!("+{}", shown.added)))
+                .child(div().flex_none().text_size(pt(12.0)).text_color(palette.red()).child(format!("−{}", shown.removed)));
+        }
+    } else {
+        head = head.child(div().font_weight(FontWeight::SEMIBOLD).child("Changes"));
+    }
+    head = head.child(div().flex_1());
+    for (scope, id) in [(ChangeScope::Working, "changes-scope-working"), (ChangeScope::Branch, "changes-scope-branch")] {
+        let to = at.clone();
+        head = head.child(
+            head_button(palette, id, scope.title(), state.scope == scope)
+                .on_click(cx.listener(move |this, _, window, cx| this.run(Act::SetChangeScope { path: to.clone(), scope }, window, cx))),
+        );
+    }
+    head = head.child(div().flex_none().w(gpui::px(1.0)).h(pt(16.0)).bg(palette.primary(0.14)));
+    for (wanted, id, title) in [(false, "changes-view-unified", "Inline"), (true, "changes-view-split", "Side by Side")] {
+        let to = at.clone();
+        head =
+            head.child(head_button(palette, id, title, side_by_side == wanted).on_click(cx.listener(move |this, _, window, cx| {
+                this.run(Act::SetDiffSideBySide { path: to.clone(), side_by_side: wanted }, window, cx)
+            })));
+    }
+
+    // The diff, or what stands in for it.
+    let content: AnyElement = match (&state.list, &state.selected, &state.shown) {
+        (None, _, _) => empty_state(palette, "brush", "Changes", "Reading what changed…", None).size_full().into_any_element(),
+        (Some(list), _, _) if list.error.is_some() => {
+            empty_state(palette, "warning", "Git could not read this folder", list.error.as_deref().unwrap_or(""), None)
+                .size_full()
+                .into_any_element()
+        }
+        (Some(_), None, _) => match state.scope {
+            ChangeScope::Working => {
+                empty_state(palette, "check", "Nothing to commit", "The working tree is clean.", None).size_full().into_any_element()
+            }
+            ChangeScope::Branch => {
+                empty_state(palette, "check", "Nothing on this branch yet", "This branch has no commits its base does not have.", None)
+                    .size_full()
+                    .into_any_element()
+            }
+        },
+        (Some(_), Some(_), None) => div().size_full().into_any_element(),
+        (Some(_), Some((file, _)), Some(shown)) if shown.diff.is_binary => {
+            empty_state(palette, "file", file.file_name(), "A binary file: there are no lines to compare.", None)
+                .size_full()
+                .into_any_element()
+        }
+        (Some(_), Some((file, _)), Some(shown)) if shown.lines.is_empty() => {
+            let message = shown
+                .diff
+                .hunks
+                .first()
+                .map(|hunk| hunk.header.clone())
+                .filter(|header| !header.is_empty())
+                .unwrap_or_else(|| "No lines differ: the change is to the file's mode or name.".to_string());
+            empty_state(palette, "file", file.file_name(), &message, None).size_full().into_any_element()
+        }
+        (Some(_), Some(_), Some(shown)) => body(shell, path, state, shown.clone(), side_by_side, cx),
+    };
+
+    let mut page =
+        div().flex().flex_col().size_full().bg(palette.editor).child(head).child(div().flex_1().min_h_0().w_full().child(content));
+
+    // The commit footer, for what is not committed yet.
+    if state.scope == ChangeScope::Working && state.list.as_ref().is_some_and(|list| !list.files.is_empty()) {
+        let (staged, unstaged) = (state.staged().len(), state.unstaged().len());
+        let hint = match (staged, unstaged) {
+            (0, count) => format!("Nothing staged: Commit takes all {count}"),
+            (count, 0) => format!("{count} staged"),
+            (staged, unstaged) => format!("{staged} staged · {unstaged} not staged"),
+        };
+        let (commit_at, stage_at, unstage_at) = (at.clone(), at.clone(), at.clone());
+        let mut foot = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(pt(8.0))
+            .w_full()
+            .h(pt(46.0))
+            .px(pt(12.0))
+            .border_t_1()
+            .border_color(palette.primary(0.1))
+            .bg(palette.surface.opacity(0.5))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(pt(28.0))
+                    .px(pt(9.0))
+                    .flex()
+                    .items_center()
+                    .rounded(pt(7.0))
+                    .bg(palette.primary(0.06))
+                    .border_1()
+                    .border_color(palette.primary(0.12))
+                    .child(state.message.clone()),
+            )
+            .child(div().flex_none().text_size(pt(11.5)).text_color(palette.secondary()).child(hint));
+        if unstaged > 0 {
+            foot = foot.child(
+                pill_button(palette, "changes-stage-all", Some("plus"), "Stage All", false)
+                    .on_click(cx.listener(move |this, _, window, cx| this.run(Act::StageAll { path: stage_at.clone() }, window, cx))),
+            );
+        }
+        if staged > 0 {
+            foot = foot.child(
+                pill_button(palette, "changes-unstage-all", Some("minus"), "Unstage All", false)
+                    .on_click(cx.listener(move |this, _, window, cx| this.run(Act::UnstageAll { path: unstage_at.clone() }, window, cx))),
+            );
+        }
+        foot = foot.child(
+            pill_button(palette, "changes-commit", Some("check"), if state.busy { "Working…" } else { "Commit" }, true)
+                .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Commit { path: commit_at.clone() }, window, cx))),
+        );
+        page = page.children(state.error.as_ref().map(|error| {
+            div()
+                .flex_none()
+                .w_full()
+                .px(pt(12.0))
+                .py(pt(6.0))
+                .bg(palette.red().opacity(0.12))
+                .text_size(pt(12.0))
+                .text_color(palette.red())
+                .child(error.clone())
+        }));
+        page = page.child(foot);
+    }
+    page.into_any_element()
+}

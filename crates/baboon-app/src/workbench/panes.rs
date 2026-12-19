@@ -325,7 +325,7 @@ fn content(
         Page::Terminal { id } => crate::terminal::page(shell, &id.to_string(), width, height, window, cx),
         Page::Output { .. } => on_its_way(palette, "terminal", &title, "What this process prints is on its way in the Rust app."),
         Page::Process { .. } => on_its_way(palette, "gear", &title, "The process page is on its way in the Rust app."),
-        Page::Changes { .. } => on_its_way(palette, "brush", "Changes", "The changes view is on its way in the Rust app."),
+        Page::Changes { path } => crate::changes::page(shell, path, width, cx),
         Page::File { .. } => on_its_way(palette, "file", &title, "The file viewer is on its way in the Rust app."),
         Page::Graph { .. } => on_its_way(palette, "graph", "Commit Graph", "The commit graph is on its way in the Rust app."),
     };

@@ -6,6 +6,7 @@
 //! a scan or the network.
 
 pub mod backdrop;
+pub mod changes;
 pub mod controls;
 pub mod icons;
 pub mod input;
