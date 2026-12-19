@@ -165,6 +165,19 @@ pub struct GrottoView {
     /// Files and pictures on their way into the draft: copied in off the window, as many as are
     /// still going. While any are, the draft shows a spinner and Send waits.
     pub importing: usize,
+    /// Whose stash this is: the account's full name, set by the app itself
+    /// (`system::account_name`); empty under test, where the rows say "You".
+    pub who: String,
+    /// The stash's own search field, made with the page's other fields; the top bar has no
+    /// filter on this page. What is typed in it filters as it changes.
+    pub query: Option<Entity<TextInput>>,
+    pub query_text: String,
+    /// Hands files to a drag out of the app: AppKit's dragging session in the app
+    /// (`drag_native::begin`, set in `main`), a stand-in under test, nothing otherwise.
+    #[allow(clippy::type_complexity)]
+    pub drag_out: Option<Rc<dyn Fn(&[PathBuf]) -> bool>>,
+    /// A stashed file or picture pressed and not yet let go: which, and where the press began.
+    pub pressed: Option<(Uuid, gpui::Point<gpui::Pixels>)>,
     /// Decoded thumbnails of the pictures in view; see `stash_thumbs`.
     pub thumbs: Rc<RefCell<Thumbnails>>,
     /// Whether files go on the system's clipboard as files; only the app itself turns this on.
@@ -174,6 +187,15 @@ pub struct GrottoView {
 }
 
 impl GrottoView {
+    /// The name on your messages: the account's, or "You" where it is not known.
+    pub fn name(&self) -> String {
+        if self.who.trim().is_empty() {
+            "You".to_string()
+        } else {
+            self.who.trim().to_string()
+        }
+    }
+
     pub fn now(&self) -> f64 {
         self.now.unwrap_or_else(baboon_core::time::now_seconds)
     }
@@ -276,6 +298,25 @@ impl Shell {
             self.grotto.subscriptions.push(subscription);
             self.grotto.composer = Some(composer);
             self.grotto.rename = Some(field("Name", true, self, cx));
+            let query = cx.new(|cx| {
+                let mut input = TextInput::new("Search the stash", cx);
+                input.colors(hint, caret, selection);
+                input
+            });
+            let subscription = cx.subscribe(&query, |this: &mut Shell, input, event: &InputEvent, cx| {
+                match event {
+                    InputEvent::Changed(text) => this.grotto.query_text = text.clone(),
+                    // Escape empties it, as a search field does.
+                    InputEvent::Cancelled => {
+                        this.grotto.query_text.clear();
+                        input.update(cx, |input, cx| input.set_text("", cx));
+                    }
+                    InputEvent::Submitted(_) => {}
+                }
+                cx.notify();
+            });
+            self.grotto.subscriptions.push(subscription);
+            self.grotto.query = Some(query);
         }
         if !self.grotto.asked && self.has_engine() {
             self.grotto.asked = true;
@@ -1223,6 +1264,7 @@ fn attachment(shell: &Shell, attachment: &Attachment, removable: bool, cx: &mut 
             })
             .on_click(open)
             .on_mouse_down(MouseButton::Right, menu)
+            .map(|this| drags_out(this, id, cx))
             .into_any_element();
     }
     let glyph = match attachment.kind {
@@ -1255,7 +1297,7 @@ fn attachment(shell: &Shell, attachment: &Attachment, removable: bool, cx: &mut 
                 .child(div().text_size(pt(10.5)).text_color(palette.tertiary()).child(size(attachment.byte_count))),
         )
         .on_click(open)
-        .when(!removable, |this| this.on_mouse_down(MouseButton::Right, menu));
+        .when(!removable, |this| this.on_mouse_down(MouseButton::Right, menu).map(|this| drags_out(this, id, cx)));
     if removable {
         chip = chip.child(
             div()
@@ -1269,6 +1311,54 @@ fn attachment(shell: &Shell, attachment: &Attachment, removable: bool, cx: &mut 
         );
     }
     chip.into_any_element()
+}
+
+/// How far a press moves before it is a drag rather than a click.
+const DRAG_START: f32 = 4.0;
+
+/// A stashed file or picture pressed and moved goes out as a drag of its kept copy, to anywhere
+/// that takes a file; a press that does not move stays a click.
+fn drags_out(element: gpui::Stateful<Div>, id: Uuid, cx: &mut Context<Shell>) -> gpui::Stateful<Div> {
+    element
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, event: &gpui::MouseDownEvent, _, _| this.grotto.pressed = Some((id, event.position))),
+        )
+        .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.grotto.pressed = None))
+        .on_mouse_move(cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
+            let Some((pressed, from)) = this.grotto.pressed else { return };
+            if pressed != id || event.pressed_button != Some(MouseButton::Left) {
+                return;
+            }
+            let moved = event.position - from;
+            if f32::from(moved.x).hypot(f32::from(moved.y)) < DRAG_START {
+                return;
+            }
+            this.grotto.pressed = None;
+            let (Some(drag), Some(path)) = (this.grotto.drag_out.clone(), this.grotto.board.files.get(&id).cloned()) else { return };
+            if drag(std::slice::from_ref(&path)) {
+                cx.stop_propagation();
+            }
+        }))
+}
+
+/// Your face in the stash: the name's initials, white on the accent fading to the corner, in a
+/// rounded square.
+fn avatar(shell: &Shell, size: f32) -> Div {
+    let accent = shell.palette.accent;
+    let letters = if shell.grotto.who.trim().is_empty() { None } else { Some(baboon_core::stash::initials(&shell.grotto.who)) };
+    let face = div()
+        .flex_none()
+        .size(pt(size))
+        .rounded(pt(size * 0.22))
+        .bg(gpui::linear_gradient(135.0, gpui::linear_color_stop(accent, 0.0), gpui::linear_color_stop(accent.opacity(0.7), 1.0)))
+        .flex()
+        .items_center()
+        .justify_center();
+    match letters {
+        Some(letters) => face.text_size(pt(size * 0.4)).font_weight(FontWeight::BOLD).text_color(gpui::white()).child(letters),
+        None => face.child(icon("person").size(pt(size * 0.5)).text_color(gpui::white())),
+    }
 }
 
 fn message_row(shell: &Shell, message: &Message, continued: bool, cx: &mut Context<Shell>) -> AnyElement {
@@ -1297,7 +1387,7 @@ fn message_row(shell: &Shell, message: &Message, continued: bool, cx: &mut Conte
                 .flex()
                 .items_baseline()
                 .gap(pt(7.0))
-                .child(div().text_size(pt(14.0)).font_weight(FontWeight::BOLD).child("You"))
+                .child(div().text_size(pt(14.0)).font_weight(FontWeight::BOLD).child(shell.grotto.name()))
                 .child(div().text_size(pt(11.0)).text_color(palette.secondary()).child(time.clone())),
         );
     }
@@ -1337,17 +1427,7 @@ fn message_row(shell: &Shell, message: &Message, continued: bool, cx: &mut Conte
             .group_hover(group.clone(), |style| style.opacity(1.0))
             .child(time)
     } else {
-        div().flex_none().w(pt(36.0)).flex().justify_end().child(
-            div()
-                .mt(pt(2.0))
-                .size(pt(32.0))
-                .rounded(pt(8.0))
-                .bg(palette.accent.opacity(0.22))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon("person").size(pt(16.0)).text_color(palette.accent)),
-        )
+        div().flex_none().w(pt(36.0)).flex().justify_end().child(div().mt(pt(2.0)).child(avatar(shell, 32.0)))
     };
     // The toolbar Slack floats over the message under the pointer.
     let tool = |name: &'static str, glyph: &'static str, help: &'static str, act: GrottoAct, cx: &mut Context<Shell>| {
@@ -1438,7 +1518,7 @@ fn stash_page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let view = &shell.grotto;
     let board = &view.board;
     let calendar = baboon_core::usage::Calendar::Local;
-    let query = shell.search.trim().to_string();
+    let query = view.query_text.trim().to_string();
     let pinned = board.messages.iter().filter(|message| message.pinned).count();
     let filtering = view.pinned_only || !query.is_empty();
     let shown: Vec<&Message> =
@@ -1455,7 +1535,12 @@ fn stash_page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         .px(pt(20.0))
         .border_b_1()
         .border_color(palette.primary(0.08))
-        .child(div().text_size(pt(15.0)).font_weight(FontWeight::SEMIBOLD).child("Stash"))
+        .child(avatar(shell, 24.0))
+        .child(div().text_size(pt(15.0)).font_weight(FontWeight::BOLD).child(if view.who.trim().is_empty() {
+            "Stash".to_string()
+        } else {
+            view.name()
+        }))
         .child(div().text_size(pt(13.0)).text_color(palette.secondary()).child("(you)"))
         .child(div().flex_1())
         .child(div().text_size(pt(11.0)).text_color(palette.tertiary()).child(if query.is_empty() {
@@ -1488,6 +1573,36 @@ fn stash_page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                 .child(if pinned == 0 { "Pinned".to_string() } else { format!("{pinned} pinned") })
                 .tip(palette, if on { "Show every message" } else { "Show the pinned messages only" })
         })
+        .children(view.query.as_ref().map(|input| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(pt(5.0))
+                .w(pt(200.0))
+                .h(pt(26.0))
+                .px(pt(8.0))
+                .rounded(pt(6.0))
+                .bg(palette.primary(0.05))
+                .border_1()
+                .border_color(palette.primary(0.1))
+                .child(icon("search").size(pt(11.0)).text_color(palette.secondary()))
+                .child(div().flex_1().min_w_0().text_size(pt(12.5)).child(input.clone()))
+                .when(!view.query_text.is_empty(), |this| {
+                    let input = input.clone();
+                    this.child(
+                        div()
+                            .id("stash-search-clear")
+                            .cursor_pointer()
+                            .child(icon("x").size(pt(11.0)).text_color(palette.tertiary()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.grotto.query_text.clear();
+                                input.update(cx, |input, cx| input.set_text("", cx));
+                                cx.notify();
+                            })),
+                    )
+                })
+        }))
         .child(
             crate::controls::icon_button(palette, "stash-more", "more", 14.0)
                 .tip(palette, "More")
@@ -1527,17 +1642,22 @@ fn stash_page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                         .px(pt(12.0))
                         .pt(pt(8.0))
                         .pb(pt(6.0))
+                        .when(!view.who.trim().is_empty(), |this| this.child(avatar(shell, 72.0)))
                         .child(
                             div()
                                 .flex()
                                 .items_baseline()
                                 .gap(pt(6.0))
                                 .text_size(pt(18.0))
-                                .child(div().font_weight(FontWeight::BOLD).child("Stash"))
+                                .child(div().font_weight(FontWeight::BOLD).child(if view.who.trim().is_empty() {
+                                    "Stash".to_string()
+                                } else {
+                                    view.name()
+                                }))
                                 .child(div().text_color(palette.secondary()).child("(you)")),
                         )
                         .child(div().text_size(pt(13.0)).text_color(palette.secondary()).child(
-                            "This is your space. Keep what you would otherwise paste somewhere to remember: notes, links, snippets, screenshots, files. Paste or drop anything into the box below. Hover over a message to copy it back out, pin it, or edit it.",
+                            "This is your space. Keep what you would otherwise paste somewhere to remember: notes, links, snippets, screenshots, files. Paste or drop anything into the box below. Hover over a message to copy it back out, pin it, or edit it; drag a picture or a file straight out of here into anywhere that takes one.",
                         )),
                 );
             }

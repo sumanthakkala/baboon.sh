@@ -93,6 +93,34 @@ pub fn raise_open_files() -> u64 {
     target
 }
 
+/// The account's full name, as `NSFullUserName` gives it: the password database's name field
+/// up to its first comma, else the login name, else `$USER`. The stash signs messages with it.
+pub fn account_name() -> String {
+    let mut record: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut buffer = vec![0 as c_char; 4096];
+    let mut found: *mut libc::passwd = std::ptr::null_mut();
+    let status = unsafe { libc::getpwuid_r(libc::getuid(), &mut record, buffer.as_mut_ptr(), buffer.len(), &mut found) };
+    let field = |pointer: *const c_char| {
+        if pointer.is_null() {
+            String::new()
+        } else {
+            unsafe { std::ffi::CStr::from_ptr(pointer) }.to_string_lossy().into_owned()
+        }
+    };
+    if status == 0 && !found.is_null() {
+        let full = field(record.pw_gecos);
+        let full = full.split(',').next().unwrap_or("").trim();
+        if !full.is_empty() {
+            return full.to_string();
+        }
+        let login = field(record.pw_name);
+        if !login.is_empty() {
+            return login;
+        }
+    }
+    std::env::var("USER").unwrap_or_default()
+}
+
 /// Whether the user asked macOS to reduce motion: pets stand still, flourishes are skipped.
 pub fn reduce_motion() -> bool {
     (unsafe { bbn_reduce_motion() }) != 0

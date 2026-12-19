@@ -117,6 +117,7 @@ fn main() {
                     shell.notifier = notifier;
                 }
                 shell.file_icons = file_icons();
+                shell.grotto.who = baboon_core::system::account_name();
                 shell.faces.base = Some("https://github.com".to_string());
                 shell.asks_accessibility = true;
                 shell.sets_menus = true;
@@ -135,6 +136,7 @@ fn main() {
                 shell.pets = baboon_app::pets::PetsView::new(&shell.snapshot.pets, seed);
                 shell.pets.runs = true;
                 shell.grotto.native_clipboard = true;
+                shell.grotto.drag_out = Some(std::rc::Rc::new(baboon_app::drag_native::begin));
                 shell.start_watching(cx);
                 shell.updates.auto = true;
                 shell.start_update_checks(cx);

@@ -3478,6 +3478,21 @@ fn the_grotto_keeps_a_stash_and_opens_folders_as_spaces() {
     say(&mut window, "Remember: `cargo fmt` before every commit");
     say(&mut window, "The staging URL is **https://staging.example.test**");
     window.until("two messages", |shell| shell.grotto.board.messages.len() == 2);
+    // Signed with the account's name and its initials (a stand-in name: never the real one here).
+    window.update(|shell, cx| {
+        shell.grotto.who = "Ada Lovelace".into();
+        cx.notify();
+    });
+    assert_eq!(window.read(|shell| shell.grotto.name()), "Ada Lovelace");
+    window.picture("grotto-stash-signed");
+    // The stash's own search: typing filters, Escape empties it.
+    let search = window.update(|shell, cx| shell.grotto.query.clone().unwrap().read(cx).focus_handle(cx));
+    window.focus(&search);
+    window.type_text("staging");
+    assert_eq!(window.read(|shell| shell.grotto.query_text.clone()), "staging");
+    window.picture("grotto-stash-search");
+    window.keys("escape");
+    assert_eq!(window.read(|shell| shell.grotto.query_text.clone()), "");
     // A file rides with the next message; its copy is the stash's own.
     let note = base.join("notes.txt");
     std::fs::write(&note, "a note to keep\n").unwrap();
@@ -3500,9 +3515,67 @@ fn the_grotto_keeps_a_stash_and_opens_folders_as_spaces() {
     window.until("three messages", |shell| shell.grotto.board.messages.len() == 3 && shell.grotto.board.draft.is_empty());
     let (first, third) = window.read(|shell| (shell.grotto.board.messages[0].id, shell.grotto.board.messages[2].clone()));
     assert_eq!((third.text.as_str(), third.attachments[0].name.as_str()), ("the notes", "notes.txt"));
-    let copy = window.read(move |shell| shell.grotto.board.files[&third.attachments[0].id].clone());
+    let chip = third.attachments[0].id;
+    let copy = window.read(move |shell| shell.grotto.board.files[&chip].clone());
     std::fs::remove_file(&note).unwrap();
     assert_eq!(std::fs::read_to_string(&copy).unwrap(), "a note to keep\n");
+    // Pressed and moved, a kept file goes out as a drag of the stash's copy (a stand-in here
+    // for AppKit's session; a press that does not move stays a click). Felt for with presses
+    // alone, never a release, so nothing on the way is clicked.
+    let dragged: std::rc::Rc<std::cell::RefCell<Vec<std::path::PathBuf>>> = Default::default();
+    let seen = dragged.clone();
+    window.update(move |shell, cx| {
+        shell.grotto.drag_out = Some(std::rc::Rc::new(move |files: &[std::path::PathBuf]| {
+            seen.borrow_mut().extend_from_slice(files);
+            true
+        }));
+        cx.notify();
+    });
+    window.settle();
+    let mut found = None;
+    'feel: for x in [480.0, 520.0, 440.0, 560.0] {
+        for step in 0..150 {
+            let y = 880.0 - step as f32 * 5.0;
+            let position = gpui::point(px(x), px(y));
+            window
+                .cx
+                .update_window(window.window.into(), |_, w, cx| {
+                    w.dispatch_event(
+                        gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                            button: gpui::MouseButton::Left,
+                            position,
+                            modifiers: Default::default(),
+                            click_count: 1,
+                            first_mouse: false,
+                        }),
+                        cx,
+                    );
+                })
+                .unwrap();
+            if window.read(move |shell| shell.grotto.pressed.map(|(id, _)| id)) == Some(chip) {
+                found = Some(position);
+                break 'feel;
+            }
+        }
+    }
+    let from = found.expect("the file's chip under a press");
+    // Felt for from below, the press is near the chip's bottom edge: the move goes up and in.
+    let to = gpui::point(from.x + px(5.0), from.y - px(4.0));
+    window
+        .cx
+        .update_window(window.window.into(), |_, w, cx| {
+            w.dispatch_event(
+                gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                    position: to,
+                    pressed_button: Some(gpui::MouseButton::Left),
+                    modifiers: Default::default(),
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+    assert_eq!(*dragged.borrow(), vec![copy.clone()], "the kept copy, not the original");
+    assert!(window.read(|shell| shell.grotto.pressed.is_none()));
     // Pinned, edited, and found by the filter.
     window.run(baboon_app::Act::Grotto(GrottoAct::Pin { id: first, pinned: true }));
     window.run(baboon_app::Act::Grotto(GrottoAct::Edit(first)));

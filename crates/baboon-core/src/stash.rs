@@ -1172,3 +1172,26 @@ mod tests {
         assert_eq!(std::fs::read_to_string(again.path_of(&again.messages[1].attachments[0])).unwrap(), "hello");
     }
 }
+
+/// The letters on the stash's avatar: the first of the name's first two words; a question mark for no name.
+pub fn initials(name: &str) -> String {
+    let letters: String = name.split_whitespace().take(2).filter_map(|word| word.chars().next()).collect();
+    if letters.is_empty() {
+        "?".to_string()
+    } else {
+        letters.to_uppercase()
+    }
+}
+
+#[cfg(test)]
+mod initials_tests {
+    use super::initials;
+
+    #[test]
+    fn the_first_letters_of_two_words() {
+        assert_eq!(initials("Ada Byron Lovelace"), "AB");
+        assert_eq!(initials("  grace  "), "G");
+        assert_eq!(initials("élan vital"), "ÉV");
+        assert_eq!(initials(""), "?");
+    }
+}
