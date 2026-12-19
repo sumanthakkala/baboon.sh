@@ -4255,6 +4255,63 @@ fn a_deploy_on_its_way_ticks_its_clock_every_second() {
     assert_eq!(window.read(|shell| shell.motion_fps()), None, "nothing deploying");
 }
 
+/// A file from the Finder held over a hosted terminal outlines it in the link colour; let go,
+/// its path is typed where the cursor is.
+#[test]
+fn a_file_held_over_a_terminal_outlines_it() {
+    let snapshot = busy("cursor-dark");
+    let target = pod_target(&snapshot);
+    let folder = std::env::temp_dir().join(format!("baboon-app-terminal-drop-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("notes for later.md");
+    std::fs::write(&file, "x").unwrap();
+    // A bare shell, never the user's own.
+    let terminal = std::sync::Arc::new(baboon_core::hosted::Terminal::new(folder.to_str().unwrap(), None, "sh", None, None));
+    let env = [("PATH", "/usr/bin:/bin"), ("TERM", "xterm-256color"), ("PS1", "ready> "), ("HOME", folder.to_str().unwrap())];
+    terminal.start_with("/bin/sh", &[], env.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect()).unwrap();
+    let page = Page::Terminal { id: Uuid::parse_str(&terminal.id).unwrap() };
+    let mut window = Driven::open(1100.0, 700.0, snapshot, move |shell| {
+        shell.selection.activate_workbench(&target);
+        shell.selection.change_layout(None, |layout| layout.display(&page, false, false));
+    });
+    let hosted = vec![terminal.clone()];
+    window.update(|shell, cx| {
+        baboon_app::terminal::reconcile(&mut shell.screens, &hosted, 10_000, cx);
+        cx.notify();
+    });
+    // The screen's text with its soft wraps joined: a long path runs past the edge.
+    let text =
+        |window: &mut Driven| window.update(|shell, cx| shell.screens.values().next().unwrap().read(cx).frame().text()).replace('\n', "");
+    let wait = |window: &mut Driven, wanted: &str| {
+        let started = std::time::Instant::now();
+        while !text(window).contains(wanted) {
+            assert!(started.elapsed() < std::time::Duration::from_secs(10), "waited for {wanted:?}:\n{}", text(window));
+            window.pass(std::time::Duration::from_millis(50));
+        }
+    };
+    wait(&mut window, "ready>");
+    let position = gpui::point(px(800.0), px(450.0));
+    let send = |window: &mut Driven, event: gpui::FileDropEvent| {
+        window
+            .cx
+            .update_window(window.window.into(), |_, w, cx| {
+                w.dispatch_event(gpui::PlatformInput::FileDrop(event), cx);
+            })
+            .unwrap();
+        window.settle();
+    };
+    send(&mut window, gpui::FileDropEvent::Entered { position, paths: gpui::ExternalPaths(vec![file.clone()].into()) });
+    send(&mut window, gpui::FileDropEvent::Pending { position });
+    window.picture("terminal-drop-over");
+    // Let go: the path is typed where the cursor is, quoted for the shell, and nothing is run.
+    send(&mut window, gpui::FileDropEvent::Submit { position });
+    wait(&mut window, "notes for later.md'");
+    assert!(text(&mut window).contains(&format!("'{}'", file.display())), "the path is quoted: {}", text(&mut window));
+    window.picture("terminal-drop-taken");
+    terminal.terminate();
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 #[test]
 fn launch_at_login_is_kept_only_once_the_system_has_the_login_item() {
     use baboon_app::settings::SettingsAct;

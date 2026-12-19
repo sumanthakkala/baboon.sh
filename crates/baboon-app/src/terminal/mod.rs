@@ -620,6 +620,7 @@ impl Render for TerminalView {
             .id(gpui::SharedString::from(format!("terminal-{}", self.id)))
             .key_context("Terminal")
             .track_focus(&self.focus)
+            .relative()
             .flex()
             .flex_col()
             .size_full()
@@ -655,6 +656,18 @@ impl Render for TerminalView {
                     .text_color(hue(look.colours.foreground).opacity(0.6))
                     .child(text)
             }))
+            // A file from outside over the terminal: an outline in the link colour says it will
+            // land here. Drawn over the screen, so nothing under it moves; it takes no click.
+            .child({
+                let link = look.link;
+                div()
+                    .id(gpui::SharedString::from(format!("terminal-drop-{}", self.id)))
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .drag_over::<gpui::ExternalPaths>(move |style, _, _, _| style.border_2().border_color(link))
+            })
             .into_any_element()
     }
 }
