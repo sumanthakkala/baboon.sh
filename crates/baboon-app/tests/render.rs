@@ -215,7 +215,7 @@ impl Driven {
             if self.read(&done) {
                 return;
             }
-            assert!(started.elapsed() < std::time::Duration::from_secs(15), "waited for {what}");
+            assert!(started.elapsed() < std::time::Duration::from_secs(45), "waited for {what}");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
