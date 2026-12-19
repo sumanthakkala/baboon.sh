@@ -906,7 +906,12 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 None,
                 provider_mark(session.provider, 16.0).into_any_element(),
                 two_lines(palette, title.clone(), detail, selected),
-                None,
+                shell
+                    .snapshot
+                    .attention
+                    .iter()
+                    .any(|event| event.session_id == key)
+                    .then(|| crate::alerts::mark(palette).into_any_element()),
                 selected,
             )
             .pane_draggable(palette, Dragged::page(page.clone(), title))
@@ -966,6 +971,10 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
             let selected = item.face_for(showing).is_some();
             // How full the session's context is, once its log says; until then, its state.
             let ring = item.session.as_ref().map(|session| match session.context.as_ref().and_then(|context| context.fraction()) {
+                // It finished, or stopped, and has not been looked at: that comes first.
+                _ if shell.snapshot.attention.iter().any(|event| event.session_id == session.id()) => {
+                    crate::alerts::mark(palette).into_any_element()
+                }
                 Some(fraction) => crate::indicators::ring(palette, fraction, 12.0).into_any_element(),
                 None => div().size(pt(8.0)).rounded_full().border_2().border_color(state_tint(palette, session.state)).into_any_element(),
             });

@@ -475,6 +475,7 @@ fn pod_row(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
                     snapshot.windows_readable,
                 )))
                 .when(pod.is_pinned(), |this| this.child(icon("pin").size(pt(10.0)).text_color(palette.accent)))
+                .when(shell.wants_attention(&pod.member_paths()), |this| this.child(crate::alerts::mark(palette)))
                 .child(div().flex_1().min_w_0().truncate().text_size(pt(13.0)).font_weight(FontWeight::MEDIUM).child(pod.name()))
                 .child(row_controls(
                     shell,
@@ -874,6 +875,8 @@ fn content(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
                 let running = shell.docked.running.contains(&id);
                 body = body.child(
                     row(palette, SharedString::from(format!("bar-docked-{id}")))
+                        .flex_row()
+                        .items_center()
                         .gap(pt(8.0))
                         .h(pt(28.0))
                         .px(pt(8.0))
@@ -930,8 +933,11 @@ fn footer(shell: &Shell, cx: &mut Context<Shell>) -> Div {
 pub fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
     let section = shell.menu_bar.section;
-    let mut column =
-        div().relative().flex().flex_col().w(pt(WIDTH)).text_color(palette.text()).child(header(shell, cx)).child(divider(palette));
+    let mut column = div().relative().flex().flex_col().w(pt(WIDTH)).text_color(palette.text());
+    if let Some(band) = attention_band(shell, cx) {
+        column = column.child(band).child(divider(palette));
+    }
+    column = column.child(header(shell, cx)).child(divider(palette));
     if let Some(activity) = activity(shell, cx) {
         column = column.child(activity).child(divider(palette));
     }
@@ -982,6 +988,59 @@ impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.shell.update(cx, |shell, cx| alone(shell, true, window, cx))
     }
+}
+
+/// The agents that finished while the user was elsewhere, at the top of the panel where the eye
+/// lands: a click opens the one clicked, in the window, which clears its mark.
+fn attention_band(shell: &Shell, cx: &mut Context<Shell>) -> Option<Div> {
+    let palette = &shell.palette;
+    let events = &shell.snapshot.attention;
+    if events.is_empty() {
+        return None;
+    }
+    let now = baboon_core::time::now_seconds();
+    let mut band = div().flex().flex_col().gap(pt(4.0)).px(pt(12.0)).py(pt(8.0)).bg(palette.accent.opacity(0.10)).child(
+        div()
+            .flex()
+            .items_center()
+            .gap(pt(6.0))
+            .child(
+                div()
+                    .flex_none()
+                    .px(pt(6.0))
+                    .rounded_full()
+                    .bg(palette.accent)
+                    .text_color(palette.editor)
+                    .text_size(pt(11.0))
+                    .font_weight(FontWeight::BOLD)
+                    .child(events.len().to_string()),
+            )
+            .child(div().text_size(pt(13.0)).font_weight(FontWeight::SEMIBOLD).child(if events.len() == 1 {
+                "agent is waiting for you"
+            } else {
+                "agents are waiting for you"
+            })),
+    );
+    for event in events.iter().take(4) {
+        let title = if event.title.is_empty() { "Untitled session".to_string() } else { event.title.clone() };
+        band = band.child(
+            row(palette, SharedString::from(format!("bar-attention-{}", event.session_id)))
+                .flex_row()
+                .items_center()
+                .gap(pt(7.0))
+                .px(pt(4.0))
+                .py(pt(3.0))
+                .child(crate::workbench::sidebar::provider_mark(event.provider, 13.0))
+                .child(div().flex().flex_col().min_w_0().child(div().truncate().text_size(pt(13.0)).child(title)).child(
+                    div().truncate().text_size(pt(11.0)).text_color(palette.secondary()).child(crate::alerts::line(shell, event, now)),
+                ))
+                .on_click(click(crate::alerts::open(event), cx)),
+        );
+    }
+    if events.len() > 4 {
+        band = band.child(div().text_size(pt(11.0)).text_color(palette.secondary()).child(format!("+{} more", events.len() - 4)));
+    }
+    Some(band)
 }
 
 /// The panel filling a window, with the menu that was opened in it.

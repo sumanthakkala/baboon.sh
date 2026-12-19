@@ -93,50 +93,56 @@ pub fn strip(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         };
         let (select, close, middle, side) = (target.clone(), target.clone(), target.clone(), target.clone());
         let title = shell.tab_title(target);
+        // A tab not in front says so when an agent in it wants the user.
+        let marked = !selected
+            && !shell.snapshot.attention.is_empty()
+            && shell.wants_attention(crate::workbench::worktrees(&shell.snapshot, target).iter().map(|worktree| &worktree.path));
         let dragged = DraggedTab { target: target.clone(), title: title.clone(), glyph };
         let make = label.clone();
         row = row.child(
-            hears(tab(SharedString::from(format!("tab-{index}")), glyph, title, selected, dashed), Some(index), cx)
-                .on_drag(dragged, move |dragged: &DraggedTab, _, _, cx| make(&dragged.title, dragged.glyph, cx))
-                .when(dropping == Some(index), |this| this.child(crate::pane_drag::insertion_bar(palette)))
-                .on_click(cx.listener(move |this, _, window, cx| this.run(Act::SelectTab(select.clone()), window, cx)))
-                // A middle click closes a tab, as in a browser.
-                .on_mouse_down(
-                    MouseButton::Middle,
-                    cx.listener(move |this, _, window, cx| this.run(Act::CloseTab(middle.clone()), window, cx)),
-                )
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, _, window, cx| {
-                        let content = baboon_core::window::ColumnContent::Workbench(side.clone());
-                        let mut items = Vec::new();
-                        if this.selection.can_open_to_side(&content) || !this.selection.open.contains(&side) {
-                            items.push(crate::menu::MenuItem::action(
-                                "Open to the Side",
-                                Act::Column(crate::columns::ColumnAct::OpenToSide(content)),
-                            ));
-                            items.push(crate::menu::MenuItem::Separator);
-                        }
-                        items.push(crate::menu::MenuItem::action("Close Tab", Act::CloseTab(side.clone())));
-                        this.open_menu(window.mouse_position(), items, cx);
-                    }),
-                )
-                .child(
-                    div()
-                        .id(SharedString::from(format!("tab-close-{index}")))
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .size(pt(16.0))
-                        .rounded(pt(4.0))
-                        .hover(|style| style.bg(palette.primary(0.14)))
-                        .child(icon("x").size(pt(9.0)).text_color(palette.secondary()))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.run(Act::CloseTab(close.clone()), window, cx)
-                        })),
-                ),
+            hears(
+                tab(SharedString::from(format!("tab-{index}")), glyph, title, selected, dashed)
+                    .when(marked, |this| this.child(crate::alerts::mark(palette))),
+                Some(index),
+                cx,
+            )
+            .on_drag(dragged, move |dragged: &DraggedTab, _, _, cx| make(&dragged.title, dragged.glyph, cx))
+            .when(dropping == Some(index), |this| this.child(crate::pane_drag::insertion_bar(palette)))
+            .on_click(cx.listener(move |this, _, window, cx| this.run(Act::SelectTab(select.clone()), window, cx)))
+            // A middle click closes a tab, as in a browser.
+            .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.run(Act::CloseTab(middle.clone()), window, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| {
+                    let content = baboon_core::window::ColumnContent::Workbench(side.clone());
+                    let mut items = Vec::new();
+                    if this.selection.can_open_to_side(&content) || !this.selection.open.contains(&side) {
+                        items.push(crate::menu::MenuItem::action(
+                            "Open to the Side",
+                            Act::Column(crate::columns::ColumnAct::OpenToSide(content)),
+                        ));
+                        items.push(crate::menu::MenuItem::Separator);
+                    }
+                    items.push(crate::menu::MenuItem::action("Close Tab", Act::CloseTab(side.clone())));
+                    this.open_menu(window.mouse_position(), items, cx);
+                }),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("tab-close-{index}")))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(pt(16.0))
+                    .rounded(pt(4.0))
+                    .hover(|style| style.bg(palette.primary(0.14)))
+                    .child(icon("x").size(pt(9.0)).text_color(palette.secondary()))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.run(Act::CloseTab(close.clone()), window, cx)
+                    })),
+            ),
         );
     }
     // The well runs on to the window's edge, so the rule along its foot is never cut short.

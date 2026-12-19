@@ -54,6 +54,8 @@ pub struct Snapshot {
     pub pulls: HashMap<String, Vec<baboon_core::github::PullRequest>>,
     /// Whether the desktop's windows can be read at all.
     pub windows_readable: bool,
+    /// What agents did that has not been seen yet, newest first.
+    pub attention: Vec<baboon_core::attention::Event>,
     /// When the picture was taken, to the minute: "5m ago" is worked out against it, and a
     /// finer clock would make every snapshot differ from the last.
     pub minute: i64,
@@ -128,6 +130,7 @@ impl Snapshot {
             locks,
             pulls: engine.reviews.pull_request_lists.clone(),
             windows_readable: engine.accessibility_trusted,
+            attention: api.attention.events(),
             minute: (baboon_core::time::now_seconds() / 60.0) as i64,
         }
     }
@@ -163,6 +166,8 @@ pub struct Update {
     pub show: Vec<Page>,
     /// The terminals the app hosts now: the window keeps a screen for each.
     pub terminals: Vec<Arc<Terminal>>,
+    /// What was recorded about the agents since the last update: bells to sound, rows to unfold.
+    pub alerts: Vec<baboon_core::attention::Alert>,
 }
 
 type Job = Box<dyn FnOnce(&mut Api) -> Option<Page> + Send>;
@@ -179,8 +184,9 @@ impl Store {
         let (publish, updates): (UnboundedSender<Update>, _) = unbounded();
         let _ = std::thread::Builder::new().name("sh.baboon.app.engine".into()).spawn(move || {
             let take = |api: &Mutex<Api>, show: Vec<Page>| {
-                let api = api.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                Update { snapshot: Snapshot::of(&api), show, terminals: api.hosting.store.terminals().to_vec() }
+                let mut api = api.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                let alerts = std::mem::take(&mut api.alerts);
+                Update { snapshot: Snapshot::of(&api), show, terminals: api.hosting.store.terminals().to_vec(), alerts }
             };
             let _ = publish.unbounded_send(take(&api, Vec::new()));
             while let Ok(job) = queue.recv() {

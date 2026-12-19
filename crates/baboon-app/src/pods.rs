@@ -469,6 +469,8 @@ fn tile(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
             .items_start()
             .gap(pt(6.0))
             .when(pod.is_pinned(), |this| this.child(icon("pin").size(pt(11.0)).mt(pt(3.0)).text_color(palette.accent)))
+            // An agent in the pod finished or stopped, and has not been looked at since.
+            .when(shell.wants_attention(&pod.member_paths()), |this| this.child(crate::alerts::mark(palette).mt(pt(5.0))))
             .child(div().min_w_0().line_clamp(2).text_size(pt(13.0)).font_weight(FontWeight::BOLD).child(pod.name())),
     );
 

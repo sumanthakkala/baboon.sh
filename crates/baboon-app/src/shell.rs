@@ -87,6 +87,8 @@ pub enum Act {
     OpenWorktree {
         path: String,
     },
+    /// Goes to what an agent did: its tab, its conversation. Seeing it clears the mark.
+    OpenAttention(String),
     SelectTab(Target),
     CloseTab(Target),
     SelectProject(Uuid),
@@ -375,6 +377,11 @@ pub struct Shell {
     pub quit_allowed: bool,
     /// Whether quitting ends the process: the app's window, not one drawn under test.
     pub quits: bool,
+    /// Whether an alert is heard; only the app itself turns this on.
+    pub sounds: bool,
+    /// The alerts taken, the latest last: what a test reads back.
+    pub heard: Vec<baboon_core::attention::Alert>,
+    pub(crate) looking: crate::alerts::Looking,
     pub settings: crate::settings::SettingsView,
     pub docked: crate::docked::DockedView,
     pub review: Option<crate::reviews::ReviewSheet>,
@@ -479,6 +486,9 @@ impl Shell {
             quit_prompt: None,
             quit_allowed: false,
             quits: false,
+            sounds: false,
+            heard: Vec::new(),
+            looking: Default::default(),
             settings: crate::settings::SettingsView::default(),
             docked: crate::docked::DockedView::default(),
             review: None,
@@ -533,7 +543,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn edit(&mut self, change: impl FnOnce(&mut Snapshot)) {
+    pub(crate) fn edit(&mut self, change: impl FnOnce(&mut Snapshot)) {
         change(Arc::make_mut(&mut self.snapshot));
     }
 
@@ -743,6 +753,7 @@ impl Shell {
                     | Act::SelectTab(_)
                     | Act::OpenPod { .. }
                     | Act::OpenWorktree { .. }
+                    | Act::OpenAttention(_)
                     | Act::ShowPage(_)
                     | Act::StepTab(_)
             )
@@ -1074,6 +1085,7 @@ impl Shell {
             Act::ToggleStep { session, step } => self.toggle_step(&session, &step),
             Act::ToggleSteps { session, turn } => self.toggle_steps(&session, &turn),
             Act::Tick => {
+                self.look(window.is_window_active());
                 self.read_talks(cx);
                 self.read_graphs(cx);
                 let on_routines = self.selection.workbench.is_none()
@@ -1203,6 +1215,7 @@ impl Shell {
                 self.selection.activate_workbench(&Target::Worktree { path });
                 self.keep_selection();
             }
+            Act::OpenAttention(session) => self.open_attention(session, cx),
             Act::SelectTab(target) => {
                 self.selection.activate_workbench(&target);
                 self.keep_selection();

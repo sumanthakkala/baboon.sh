@@ -176,7 +176,11 @@ impl Driven {
                     let shell = Shell::new(first.snapshot, selection, Some(store), window, cx);
                     cx.spawn(async move |this, cx| {
                         while let Some(update) = updates.next().await {
-                            if this.update(cx, |shell: &mut Shell, cx| shell.apply(update.snapshot, cx)).is_err() {
+                            let applied = this.update(cx, |shell: &mut Shell, cx| {
+                                shell.apply(update.snapshot, cx);
+                                shell.take_alerts(update.alerts, cx);
+                            });
+                            if applied.is_err() {
                                 return;
                             }
                         }
@@ -735,6 +739,75 @@ fn the_menu_bar_panel_lists_pods_and_repositories_and_acts_on_them() {
     // The row itself opens the pod, in the window.
     window.click(160.0, 163.0);
     assert_eq!(window.read(|shell| shell.selection.workbench.clone()), Some(target));
+}
+
+#[test]
+fn an_agent_that_finished_is_marked_until_its_page_is_looked_at() {
+    use baboon_core::attention::{Alert, Event, Kind, Place};
+    let mut snapshot = busy("cursor-dark");
+    let now = baboon_core::time::now_seconds();
+    let pod = snapshot.groups[0].pods[0].clone();
+    let api = pod.members[0].worktree.path.clone();
+    let outside = snapshot.running[&api].iter().filter_map(|item| item.session.clone()).find(|session| session.session_id == "s2").unwrap();
+    let event = Event {
+        session_id: outside.id(),
+        kind: Kind::Finished,
+        provider: outside.provider,
+        title: outside.title.clone(),
+        worktree_path: api.clone(),
+        at: now - 125.0,
+    };
+    snapshot.attention = vec![event.clone()];
+    let target = pod_target(&snapshot);
+    let mut window = Driven::open(1400.0, 900.0, snapshot, |_| {});
+    // The pod's card wears the mark, and so does its row in the menu bar's panel, under a
+    // band that says what happened.
+    assert!(window.read(|shell| shell.wants_attention(std::slice::from_ref(&api))));
+    window.picture("attention-pods");
+    window.update(|shell, cx| {
+        shell.menu_bar.alone = true;
+        cx.notify();
+    });
+    assert_eq!(
+        window.read(|shell| baboon_app::alerts::line(shell, &shell.snapshot.attention[0], now)),
+        "finished and is waiting for you · api · 2m"
+    );
+    window.picture("attention-panel");
+    window.update(|shell, cx| {
+        shell.menu_bar.alone = false;
+        cx.notify();
+    });
+    // The alert the engine sends with it unfolds the sidebar down to the session's row; a
+    // test hears no bell.
+    let folded = baboon_app::workbench::sidebar::fold_key("elsewhere", &api);
+    assert!(window.read(|shell| !shell.folds.contains(&folded) && !shell.sounds));
+    let alert = Alert {
+        event: event.clone(),
+        sound: Some(("Glass".into(), baboon_core::attention::Tone::Finished)),
+        notification: None,
+        place: Place::Elsewhere,
+    };
+    window.update(move |shell, cx| shell.take_alerts(vec![alert], cx));
+    assert!(window.read(|shell| shell.folds.contains(&folded) && shell.heard.len() == 1));
+    // Another tab in front: the pod's tab says an agent in it wants the user.
+    window.run(baboon_app::Act::SelectTab(target.clone()));
+    window.picture("attention-sidebar");
+    assert_eq!(window.read(|shell| shell.snapshot.attention.len()), 1, "the Overview is not the session");
+    window.run(baboon_app::Act::Tick);
+    assert_eq!(window.read(|shell| shell.snapshot.attention.len()), 1);
+    // Going there shows the conversation, and seeing it clears the mark.
+    window.run(baboon_app::Act::ShowAll);
+    window.run(baboon_app::Act::OpenAttention(event.session_id.clone()));
+    let showing = window.read(|shell| (shell.selection.workbench.clone(), shell.selection.layout_for(None).focused_page()));
+    assert_eq!(showing.1, baboon_core::panes::Page::Agent { id: event.session_id.clone() });
+    assert!(showing.0.is_some());
+    assert!(window.read(|shell| shell.snapshot.attention.is_empty()));
+    // A sound's name is one of the list, never a path.
+    assert_eq!(baboon_app::alerts::sound_file("../../etc/passwd", baboon_core::attention::Tone::Finished), None);
+    assert_eq!(
+        baboon_app::alerts::sound_file("Glass", baboon_core::attention::Tone::Stopped),
+        Some(std::path::PathBuf::from("/System/Library/Sounds/Glass.aiff"))
+    );
 }
 
 #[test]

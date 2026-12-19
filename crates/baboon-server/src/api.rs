@@ -39,6 +39,13 @@ pub struct Api {
     /// The processes and ports the same scan found, by worktree path.
     activity: HashMap<String, baboon_core::process::WorktreeActivity>,
     scanned: Option<(Instant, Vec<String>)>,
+    /// What agents did that the user has not seen yet: the marks, and what decides the next.
+    pub attention: baboon_core::attention::Attention,
+    /// The sessions on screen with the app in front, as the window last said: nothing is
+    /// recorded about one being watched as it happens.
+    pub watching: std::collections::HashSet<String>,
+    /// What was recorded since the window last took them: a bell to sound, a row to unfold.
+    pub alerts: Vec<baboon_core::attention::Alert>,
     /// What the window shows: the tab strip, each tab's panes, the columns. Read from the state
     /// file the first time it is asked for and kept here after, since what runs (a conversation,
     /// a process) is not something the file brings back.
@@ -225,6 +232,9 @@ impl Api {
             sessions: HashMap::new(),
             activity: HashMap::new(),
             scanned: None,
+            attention: Default::default(),
+            watching: Default::default(),
+            alerts: Vec::new(),
             window: None,
             spinoffs: SpinoffScanner::new(),
             secrets: Box::new(MemorySecrets::default()),
@@ -839,10 +849,30 @@ impl Api {
         let providers = self.enabled_providers();
         // A session under a hosted terminal's shell is one the app can type into.
         let hosted = self.hosting.store.hosted_processes();
-        self.sessions = self.scanner.scan(&roots, &activity, &hosted, &providers);
+        let before = std::mem::replace(&mut self.sessions, self.scanner.scan(&roots, &activity, &hosted, &providers));
+        // What changed between the two scans is what an agent did: finished, or stopped.
+        let (engine, watching) = (&self.engine, &self.watching);
+        let noticed = self.attention.notice(
+            &before,
+            &self.sessions,
+            baboon_core::time::now_seconds(),
+            &engine.alert_settings(),
+            |id| watching.contains(id),
+            |path| engine.scan_worktree(path),
+        );
+        self.alerts.extend(noticed.alerts);
         self.activity = activity;
         self.hosting.adopt_sessions(self.sessions.clone());
         self.scanned = Some((Instant::now(), roots));
+    }
+
+    /// What the window is showing: the sessions on screen are being watched (while the app is
+    /// in front), and a mark on one of them has been seen.
+    pub fn look_at(&mut self, sessions: std::collections::HashSet<String>, in_front: bool) {
+        for id in &sessions {
+            self.attention.clear(id);
+        }
+        self.watching = if in_front { sessions } else { Default::default() };
     }
 
     /// What the window shows now.

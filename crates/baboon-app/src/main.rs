@@ -95,6 +95,7 @@ fn main() {
                     places: baboon_core::backup::Places { home: backup_home.clone(), data: backup_data.clone() },
                     real_machine: true,
                 });
+                shell.sounds = true;
                 shell.docked.desktop = Some(std::sync::Arc::new(std::sync::Mutex::new(Box::new(baboon_app::docked::Mac))));
                 shell.pulse.reader = Some(Box::new(|| Box::new(baboon_core::system::Reader::default())));
                 shell.pulse.battery_reader = Some(std::sync::Arc::new(baboon_core::bluetooth::system_profile));
@@ -105,6 +106,7 @@ fn main() {
                             baboon_app::terminal::reconcile(&mut shell.screens, &update.terminals, cx);
                             shell.apply(update.snapshot, cx);
                             shell.show_pages(update.show, cx);
+                            shell.take_alerts(update.alerts, cx);
                         });
                         if applied.is_err() {
                             return;
@@ -117,11 +119,11 @@ fn main() {
                 cx.spawn(async move |this, cx| loop {
                     cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
                     let Ok(active) = this.update_in(cx, |_, window, _| window.is_window_active()) else { return };
-                    if active {
-                        store.perform(|api| api.refresh_activity(false));
-                        if this.update_in(cx, |shell, window, cx| shell.run(baboon_app::Act::Tick, window, cx)).is_err() {
-                            return;
-                        }
+                    // What the agents are doing is looked at whether or not the window is in
+                    // use: one that finishes while the user is elsewhere is the news.
+                    store.perform(|api| api.refresh_activity(false));
+                    if active && this.update_in(cx, |shell, window, cx| shell.run(baboon_app::Act::Tick, window, cx)).is_err() {
+                        return;
                     }
                 })
                 .detach();
