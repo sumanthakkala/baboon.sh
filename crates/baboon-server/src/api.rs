@@ -179,6 +179,10 @@ pub struct PullBoard {
     pub unseen: usize,
     pub authors: Vec<String>,
     pub reviewers: Vec<String>,
+    /// The skills of the Review menu, the last one used first.
+    pub skills: Vec<baboon_core::skills::Skill>,
+    /// What starting a review does to the reviewers on GitHub.
+    pub reviewer: baboon_core::reviews::ReviewerAction,
 }
 
 /// Everything one read of the pull requests needs, taken from the engine in one go.
@@ -820,6 +824,8 @@ impl Api {
             unseen,
             authors: names(&|people| vec![people.author.clone()]),
             reviewers: names(&|people| people.reviewer_names()),
+            skills: engine.review_settings().ordered_skills(),
+            reviewer: engine.review_settings().reviewer_action,
         }
     }
 

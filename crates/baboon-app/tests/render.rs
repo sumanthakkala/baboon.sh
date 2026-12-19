@@ -3041,7 +3041,7 @@ fn git_ops_lists_pull_requests_in_bands_and_what_asks_for_a_review() {
     assert_eq!(window.read(numbers), [(Group::Open, vec![7]), (Group::Merged, vec![3])]);
     // Review… and its rule, the three links, a rule and the author.
     window.run(baboon_app::Act::Pulls(PullsAct::Menu("acme/api#7".into())));
-    assert_eq!(window.read(|shell| shell.menu.as_ref().map(|menu| menu.items.len())), Some(7));
+    assert_eq!(window.read(|shell| shell.menu.as_ref().map(|menu| menu.items.len())), Some(8));
     window.run(baboon_app::Act::DismissMenu);
     window.run(baboon_app::Act::Pulls(PullsAct::Author(None)));
     // Reviews: what asks for yours, kept in the settings.
@@ -3765,6 +3765,56 @@ fn a_review_starts_an_agent_in_the_pull_requests_worktree_and_keeps_reviewing_un
     window.until("no loop", |shell| shell.review.as_ref().is_some_and(|sheet| sheet.offer.looping.is_none()));
     window.run(baboon_app::Act::Review(ReviewAct::Cancel));
     window.run(baboon_app::Act::CloseTerminal(terminal));
+
+    // From the row's menu a chosen skill starts straight away — once the reviewers are settled,
+    // which is asked while the setting says to ask and somebody else is asked too.
+    use baboon_app::review_skills::SkillsAct;
+    use baboon_core::reviews::ReviewerAction;
+    window.run(baboon_app::Act::ShowAll);
+    window.run(baboon_app::Act::Skills(SkillsAct::Open));
+    window.run(baboon_app::Act::Skills(SkillsAct::AddCustom(Provider::Codex)));
+    window.until("a prompt of my own", |shell| shell.skills_sheet.as_ref().is_some_and(|sheet| sheet.chosen.len() == 1));
+    window.run(baboon_app::Act::Skills(SkillsAct::Done));
+    window.update(|shell, cx| shell.refresh_pulls(true, cx));
+    window.until("the menu's skills", |shell| shell.pulls.board.skills.len() == 1 && !shell.pulls.loading);
+    let skill = window.read(|shell| shell.pulls.board.skills[0].id.clone());
+    window.run(baboon_app::Act::Pulls(PullsAct::Menu("acme/api#7".into())));
+    let with = window.read(|shell| {
+        shell.menu.as_ref().unwrap().items.iter().find_map(|item| match item {
+            baboon_app::menu::MenuItem::Submenu { title, items } if title == "Review With" => Some(items.len()),
+            _ => None,
+        })
+    });
+    assert_eq!(with, Some(3), "the skill, a rule, Review Skills…");
+    window.run(baboon_app::Act::DismissMenu);
+    window.run(baboon_app::Act::Review(ReviewAct::Quick { pull: "acme/api#7".into(), skill }));
+    let asked = window.read(|shell| shell.reviewer_question.as_ref().map(|question| question.requested.clone()));
+    assert_eq!(asked, Some(vec!["me (you)".to_string(), "kim".to_string()]));
+    window.picture("reviewer-question");
+    window.run(baboon_app::Act::Review(ReviewAct::Remember));
+    window.run(baboon_app::Act::Review(ReviewAct::Answer(ReviewerAction::Leave)));
+    window.until("the quick review", |shell| shell.reviewer_question.is_none() && shell.selection.workbench.is_some());
+    // Remembered: the next one from the menu asks nothing.
+    assert_eq!(window.read(|shell| shell.pulls.board.reviewer), ReviewerAction::Leave);
+    let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(base.join("home/state.json")).unwrap()).unwrap();
+    assert_eq!(kept["settings"]["review"]["reviewerAction"], json!("leave"));
+    // The tab shows the terminal the skill was started in; closed, nothing of the test is left running.
+    let shown: Vec<String> = window.read(|shell| {
+        let layout = shell.selection.layout_for(None);
+        layout
+            .panes()
+            .iter()
+            .flat_map(|pane| pane.tabs.iter())
+            .filter_map(|page| match page {
+                baboon_core::panes::Page::Terminal { id } => Some(id.to_string()),
+                _ => None,
+            })
+            .collect()
+    });
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    for id in shown {
+        window.run(baboon_app::Act::CloseTerminal(id));
+    }
     let _ = std::fs::remove_dir_all(&base);
 }
 

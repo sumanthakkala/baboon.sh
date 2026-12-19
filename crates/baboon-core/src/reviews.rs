@@ -115,9 +115,10 @@ impl People {
 }
 
 /// What starting a review does to the reviewers on GitHub.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ReviewerAction {
     /// Ask, each time, which of the others.
+    #[default]
     Ask,
     /// Put the user on the reviewers, leaving everyone else asked.
     Add,

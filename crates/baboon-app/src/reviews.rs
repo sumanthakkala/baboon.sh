@@ -36,11 +36,32 @@ pub enum ReviewAct {
     Announce,
     KeepGoing,
     DeletePod,
+    /// From a row's menu: the skill started on the pull request with no sheet.
+    Quick {
+        pull: String,
+        skill: String,
+    },
+    /// The reviewer question answered: the review starts.
+    Answer(ReviewerAction),
+    Remember,
+    CancelQuestion,
     /// Ticks a standing instruction, or takes it off this review.
     AddOn(String),
     Start,
     /// Ends the loop reviewing a pull request; its pod and what was written stay.
     StopLoop(String),
+}
+
+/// Asked before a review started from a row's menu, when the setting says to ask and there is
+/// something to do: the user on the reviewers beside the others, in their place, or nothing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReviewerQuestion {
+    pub pull: String,
+    pub skill: baboon_core::skills::Skill,
+    pub title: String,
+    /// Who is asked now, the user marked.
+    pub requested: Vec<String>,
+    pub remember: bool,
 }
 
 pub struct ReviewSheet {
@@ -205,6 +226,45 @@ impl Shell {
                 return;
             }
             ReviewAct::Cancel => self.review = None,
+            ReviewAct::Quick { pull, skill } => {
+                let Some(skill) = self.pulls.board.skills.iter().find(|each| each.id == skill).cloned() else { return };
+                let Some(entry) = self.pulls.rows().find(|row| row.entry.id() == pull).map(|row| row.entry.clone()) else { return };
+                let (action, viewer) = (self.pulls.board.reviewer, self.pulls.board.viewer.clone());
+                let people = entry.people.clone().unwrap_or_default();
+                if action == ReviewerAction::Ask && ReviewerAction::Replace.plan(&people, &viewer).is_some() {
+                    let requested = people
+                        .requested
+                        .iter()
+                        .map(|name| if name.eq_ignore_ascii_case(&viewer) { format!("{name} (you)") } else { name.clone() })
+                        .collect();
+                    self.reviewer_question = Some(ReviewerQuestion {
+                        pull,
+                        skill,
+                        title: format!("#{} {}", entry.pr.number, entry.pr.title),
+                        requested,
+                        remember: false,
+                    });
+                } else {
+                    let reviewer = if action == ReviewerAction::Ask { ReviewerAction::Leave } else { action };
+                    let run = Run { agent: Some(skill.provider), skill: Some(skill), reviewer, ..Run::default() };
+                    self.launch_review(pull, run, cx);
+                }
+            }
+            ReviewAct::Answer(action) => {
+                let Some(question) = self.reviewer_question.take() else { return };
+                if question.remember {
+                    self.ask(move |api| api.engine.update_review_settings(|settings| settings.reviewer_action = action));
+                    self.pulls.board.reviewer = action;
+                }
+                let run = Run { agent: Some(question.skill.provider), skill: Some(question.skill), reviewer: action, ..Run::default() };
+                self.launch_review(question.pull, run, cx);
+            }
+            ReviewAct::Remember => {
+                if let Some(question) = &mut self.reviewer_question {
+                    question.remember = !question.remember;
+                }
+            }
+            ReviewAct::CancelQuestion => self.reviewer_question = None,
             ReviewAct::StopLoop(id) => {
                 self.review = None;
                 self.ask_then(cx, move |api| api.engine.stop_review_loop(&id), |shell, _, cx| shell.refresh_pulls(true, cx));
@@ -279,6 +339,11 @@ impl Shell {
         sheet.starting = true;
         sheet.problem = None;
         let (id, run) = (sheet.offer.entry.id(), sheet.run(cx));
+        self.launch_review(id, run, cx);
+    }
+
+    /// Starts the run and takes the window to it; why not is said in the sheet, or in one of its own.
+    fn launch_review(&mut self, id: String, run: Run, cx: &mut Context<Self>) {
         let places = self.routines.places.clone();
         self.ask_then(
             cx,
@@ -294,12 +359,21 @@ impl Shell {
             },
             |shell, (outcome, shown), cx| {
                 match outcome.failure {
-                    Some(why) => {
-                        if let Some(sheet) = &mut shell.review {
+                    Some(why) => match &mut shell.review {
+                        Some(sheet) => {
                             sheet.starting = false;
                             sheet.problem = Some(why);
                         }
-                    }
+                        None => {
+                            shell.sheet = Some(crate::sheets::Sheet::Question(crate::sheets::Question {
+                                title: "The review did not start".into(),
+                                detail: why,
+                                confirm: "OK".into(),
+                                destructive: false,
+                                act: None,
+                            }))
+                        }
+                    },
                     None => {
                         shell.review = None;
                         if let Some((target, page)) = shown {
@@ -324,6 +398,78 @@ type Clicked = Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App)>;
 
 fn act(cx: &mut Context<Shell>, act: ReviewAct) -> Clicked {
     Box::new(cx.listener(move |this: &mut Shell, _: &gpui::ClickEvent, window, cx| this.run(Act::Review(act.clone()), window, cx)))
+}
+
+/// The reviewer question, over the dimmed window.
+pub fn question_overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
+    use crate::tip::Tipped;
+    let question = shell.reviewer_question.as_ref()?;
+    let palette = &shell.palette;
+    let asked = if question.requested.is_empty() { "Nobody".to_string() } else { question.requested.join(", ") };
+    let content = card(palette, "reviewer-question", 520.0)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(pt(14.0))
+                .p(pt(20.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(pt(3.0))
+                        .child(div().text_size(pt(15.0)).font_weight(FontWeight::SEMIBOLD).child("Take this review on GitHub?"))
+                        .child(div().text_color(palette.secondary()).line_clamp(2).child(question.title.clone())),
+                )
+                .child(div().flex().flex_col().gap(pt(4.0)).child(label(palette, "Asked for a review now")).child(div().child(asked)))
+                .child(
+                    div()
+                        .id("reviewer-remember")
+                        .flex()
+                        .items_center()
+                        .gap(pt(8.0))
+                        .cursor_pointer()
+                        .child(crate::sheets::tick(palette, question.remember))
+                        .child("Remember my choice")
+                        .tip(palette, "Changeable later in Review Skills → When a review starts")
+                        .on_click(act(cx, ReviewAct::Remember)),
+                ),
+        )
+        .child(
+            foot(palette)
+                .child(pill_button(palette, "reviewer-cancel", None, "Cancel", false).on_click(act(cx, ReviewAct::CancelQuestion)))
+                .child(div().flex_1())
+                .child(
+                    pill_button(palette, "reviewer-leave", None, "Leave as Is", false)
+                        .tip(palette, "Start the review and change nothing on GitHub")
+                        .on_click(act(cx, ReviewAct::Answer(ReviewerAction::Leave))),
+                )
+                .child(
+                    pill_button(palette, "reviewer-add", None, "Add Me", false)
+                        .tip(palette, "Ask you for a review too; everyone else stays asked")
+                        .on_click(act(cx, ReviewAct::Answer(ReviewerAction::Add))),
+                )
+                .child(
+                    pill_button(palette, "reviewer-replace", None, "Replace with Me", true)
+                        .tip(palette, "Ask you for the review and take the request back from everyone else, teams included")
+                        .on_click(act(cx, ReviewAct::Answer(ReviewerAction::Replace))),
+                ),
+        );
+    Some(
+        div()
+            .id("reviewer-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(gpui::black().opacity(if palette.dark { 0.45 } else { 0.25 }))
+            .child(content)
+            .into_any_element(),
+    )
 }
 
 /// The sheet over the dimmed window, while one is open.

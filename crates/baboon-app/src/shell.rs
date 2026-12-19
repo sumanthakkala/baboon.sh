@@ -503,6 +503,7 @@ pub struct Shell {
     pub settings: crate::settings::SettingsView,
     pub docked: crate::docked::DockedView,
     pub review: Option<crate::reviews::ReviewSheet>,
+    pub reviewer_question: Option<crate::reviews::ReviewerQuestion>,
     /// The Review Skills sheet, over everything while it is up.
     pub skills_sheet: Option<crate::review_skills::SkillsSheet>,
     pub repo_sheet: Option<crate::repo_sheets::RepoSheet>,
@@ -629,6 +630,7 @@ impl Shell {
             settings: crate::settings::SettingsView::default(),
             docked: crate::docked::DockedView::default(),
             review: None,
+            reviewer_question: None,
             skills_sheet: None,
             repo_sheet: None,
             backup_sheet: None,
@@ -1818,6 +1820,7 @@ impl Render for Shell {
             .children(crate::splits::overlay(self, cx))
             .children(crate::sheets::overlay(self, cx))
             .children(crate::reviews::overlay(self, cx))
+            .children(crate::reviews::question_overlay(self, cx))
             .children(crate::review_skills::overlay(self, cx))
             .children(crate::repo_sheets::overlay(self, cx))
             .children(crate::grotto::overlay(self, cx))

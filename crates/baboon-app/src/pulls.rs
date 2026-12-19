@@ -177,6 +177,24 @@ impl Shell {
                 let entry = &row.entry;
                 let mut items = vec![
                     MenuItem::action("Review…", Act::Review(crate::reviews::ReviewAct::Open(entry.id()))),
+                    // The skills straight away: no sheet, every choice as the settings have it.
+                    MenuItem::Submenu {
+                        title: "Review With".into(),
+                        items: self
+                            .pulls
+                            .board
+                            .skills
+                            .iter()
+                            .map(|skill| {
+                                let quick = crate::reviews::ReviewAct::Quick { pull: entry.id(), skill: skill.id.clone() };
+                                MenuItem::action(skill.menu_title(), Act::Review(quick))
+                            })
+                            .chain([
+                                MenuItem::Separator,
+                                MenuItem::action("Review Skills…", Act::Skills(crate::review_skills::SkillsAct::Open)),
+                            ])
+                            .collect(),
+                    },
                     MenuItem::Separator,
                     MenuItem::action("Open on GitHub", Act::OpenUrl(entry.pr.url.clone())),
                     MenuItem::action("Copy Link", Act::CopyText(entry.pr.url.clone())),
