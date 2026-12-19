@@ -42,7 +42,14 @@ pub enum Row {
     Head(usize),
     /// One thing in a turn.
     Item(usize, usize),
+    /// An older turn's steps, as one line until asked for.
+    Steps(usize),
 }
+
+/// The newest blocks show every step; a block older than these shows its steps as one line.
+/// What one reads back through is what was asked and what was said, and a list of a few rows
+/// a block opens in a moment however long the session.
+pub const OPEN_BLOCKS: usize = 3;
 
 pub struct Talk {
     pub read: Arc<Read>,
@@ -66,6 +73,12 @@ pub struct Talk {
     pub matched: Option<Arc<HashSet<String>>>,
     /// What is being typed to the agent: several lines, Return sends, Shift-Return a new line.
     pub message: Entity<TextArea>,
+    /// Older blocks whose steps were asked for.
+    pub expanded: HashSet<String>,
+    /// A message typed to a session that had ended: held while the session is resumed.
+    pub pending: Option<String>,
+    /// What is said above the field about that message.
+    pub note: Option<String>,
     /// The block ⌘↑ and ⌘↓ have walked to; none until they are pressed, none again past the last.
     pub selected: Option<String>,
     /// Steps whose long output or change is shown whole.
@@ -79,27 +92,64 @@ fn row_key(read: &Read, row: Row) -> String {
     match row {
         Row::Head(turn) => format!("head:{}", read.turns[turn].id),
         Row::Item(turn, item) => format!("item:{}", read.turns[turn].items[item].id()),
+        Row::Steps(turn) => format!("steps:{}", read.turns[turn].id),
     }
 }
 
 /// The rows of what was read, a folded turn giving only its first line; the agent's thinking
 /// only when it is asked for.
-pub fn rows(read: &Read, folded: &HashSet<String>, thinking: bool, matched: Option<&HashSet<String>>) -> Vec<Row> {
+pub fn rows(
+    read: &Read,
+    folded: &HashSet<String>,
+    expanded: &HashSet<String>,
+    thinking: bool,
+    matched: Option<&HashSet<String>>,
+) -> Vec<Row> {
     let mut out = Vec::new();
+    let open_from = read.turns.len().saturating_sub(OPEN_BLOCKS);
     for (index, turn) in read.turns.iter().enumerate() {
         out.push(Row::Head(index));
         // While something is looked for, a block that does not hold it is its first line only.
         if !folded.contains(&turn.id) && matched.is_none_or(|matched| matched.contains(&turn.id)) {
+            // An older block's steps are one line, unless they were asked for or are being found in.
+            let condensed = index < open_from && !expanded.contains(&turn.id) && matched.is_none() && turn.tally.steps > 0;
+            if condensed {
+                out.push(Row::Steps(index));
+            }
             out.extend(
                 turn.items
                     .iter()
                     .enumerate()
                     .filter(|(_, item)| thinking || !matches!(item, Item::Thinking(_)))
+                    .filter(|(_, item)| !condensed || !matches!(item, Item::Step(_)))
                     .map(|(item, _)| Row::Item(index, item)),
             );
         }
     }
     out
+}
+
+/// What is done about a message held for a session being resumed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Carry {
+    /// The CLI is up in a terminal here and waiting for input: the message goes in.
+    Send,
+    Wait,
+    /// It did not come up in time: the message is let go and the page says so.
+    GiveUp,
+}
+
+/// How long a held message waits for its session, in seconds.
+pub const CARRY_PATIENCE: f64 = 25.0;
+
+pub fn carry(state: Option<State>, hosted: bool, waited: f64) -> Carry {
+    if hosted && state == Some(State::Waiting) {
+        Carry::Send
+    } else if waited >= CARRY_PATIENCE {
+        Carry::GiveUp
+    } else {
+        Carry::Wait
+    }
 }
 
 /// Whether a step shows its detail: a hand that opened or closed it is remembered over what
@@ -181,7 +231,7 @@ pub fn splice(old: &[String], new: &[String]) -> Option<(std::ops::Range<usize>,
 impl Talk {
     /// Puts new rows in place of the old, leaving what did not change where it is.
     fn set_rows(&mut self) {
-        let rows = rows(&self.read, &self.folded, self.thinking, self.matched.as_deref());
+        let rows = rows(&self.read, &self.folded, &self.expanded, self.thinking, self.matched.as_deref());
         let keys: Vec<String> = rows.iter().map(|row| row_key(&self.read, *row)).collect();
         match splice(&self.keys, &keys) {
             Some((range, count)) => self.list.splice(range, count),
@@ -282,6 +332,9 @@ impl Shell {
                     query: String::new(),
                     matched: None,
                     message,
+                    expanded: HashSet::new(),
+                    pending: None,
+                    note: None,
                     selected: None,
                     whole: HashSet::new(),
                     snapshot: Some(transcript::Snapshot::default()),
@@ -326,21 +379,99 @@ impl Shell {
         }
     }
 
-    /// Types what is in a conversation's field into the agent's own terminal.
+    /// The session an agent of this app's own terminals is in, when it is in one.
+    pub fn hosted_session(&self, id: &str) -> Option<Session> {
+        let hosted = self.snapshot.running.values().flatten().filter(|item| item.terminal.is_some());
+        hosted.filter_map(|item| item.session.as_ref()).find(|session| session.id() == id).cloned()
+    }
+
+    /// Types what is in a conversation's field into the agent's own terminal. A session that
+    /// has ended is continued in a terminal here first, and the message goes in once its CLI
+    /// is ready for it.
     pub fn send_to_agent(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(talk) = self.talks.get(id) else { return };
+        let hosted = self.hosted_session(id);
+        let ended = self.session(id).filter(|session| session.state == State::Ended);
+        let Some(talk) = self.talks.get_mut(id) else { return };
         let text = talk.message.read(cx).text().trim().to_string();
-        if text.is_empty() {
+        if text.is_empty() || talk.pending.is_some() {
             return;
         }
-        talk.message.update(cx, |field, cx| field.set_text("", cx));
-        let session =
-            self.snapshot.running.values().flatten().filter_map(|item| item.session.as_ref()).find(|session| session.id() == id).cloned();
-        if let Some(session) = session {
+        if let Some(session) = hosted {
+            talk.message.update(cx, |field, cx| field.set_text("", cx));
             self.ask(move |api| {
                 api.hosting.send(&text, &session);
             });
+            return;
         }
+        // Running in another window: it is steered there, and the words stay in the field.
+        let Some(session) = ended else { return };
+        talk.message.update(cx, |field, cx| field.set_text("", cx));
+        talk.pending = Some(text);
+        talk.note =
+            Some(format!("Continuing the session in a terminal here; your message goes in once {} is ready…", session.provider.title()));
+        let (path, key) = (session.cwd.clone(), id.to_string());
+        self.ask(move |api| {
+            if let Some(found) = api.sessions_at(&path).iter().find(|one| one.id() == key).cloned() {
+                let _ = api.hosting.resume(&found);
+                // The conversation stays the page on show: nothing is left for another reader.
+                api.hosting.take_shown();
+            }
+            api.refresh_activity(true);
+        });
+        let (id, title) = (id.to_string(), session.provider.title().to_string());
+        cx.spawn(async move |this, cx| {
+            const LOOK: f64 = 0.6;
+            let mut waited = 0.0;
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_secs_f64(LOOK)).await;
+                waited += LOOK;
+                let step = this.update(cx, |shell, _| {
+                    shell.ask(|api| api.refresh_activity(true));
+                    let hosted = shell.hosted_session(&id);
+                    carry(hosted.as_ref().map(|session| session.state), hosted.is_some(), waited)
+                });
+                match step {
+                    Ok(Carry::Wait) => continue,
+                    Ok(Carry::Send) => {
+                        // A breath more: the input box appears a moment after the process does.
+                        cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                        let _ = this.update(cx, |shell, cx| {
+                            let session = shell.hosted_session(&id);
+                            let Some(talk) = shell.talks.get_mut(&id) else { return };
+                            talk.note = None;
+                            if let (Some(text), Some(session)) = (talk.pending.take(), session) {
+                                shell.ask(move |api| {
+                                    api.hosting.send(&text, &session);
+                                });
+                            }
+                            cx.notify();
+                        });
+                    }
+                    Ok(Carry::GiveUp) => {
+                        let _ = this.update(cx, |shell, cx| {
+                            let Some(talk) = shell.talks.get_mut(&id) else { return };
+                            // The words go back in the field: nothing typed is thrown away.
+                            if let Some(text) = talk.pending.take() {
+                                talk.message.update(cx, |field, cx| field.set_text(&text, cx));
+                            }
+                            talk.note =
+                                Some(format!("{title} did not become ready in time. If its terminal is open, type your message there."));
+                            cx.notify();
+                        });
+                    }
+                    Err(_) => {}
+                }
+                return;
+            }
+        })
+        .detach();
+    }
+
+    /// An older block's steps, one by one.
+    pub fn show_steps(&mut self, session: &str, turn: &str) {
+        let Some(talk) = self.talks.get_mut(session) else { return };
+        talk.expanded.insert(turn.to_string());
+        talk.set_rows();
     }
 
     pub fn toggle_turn(&mut self, session: &str, turn: &str) {
@@ -513,10 +644,14 @@ impl Shell {
         if all_open {
             talk.opened.retain(|step| !steps.contains(step));
             talk.closed.extend(steps);
+            // Closing all makes an older block quiet again: its steps are one line once more.
+            talk.expanded.remove(turn);
         } else {
             talk.closed.retain(|step| !steps.contains(step));
             talk.opened.extend(steps);
+            talk.expanded.insert(turn.to_string());
         }
+        talk.set_rows();
         talk.list.reset(talk.keys.len());
     }
 }
@@ -957,6 +1092,85 @@ fn step_row(palette: &Palette, session: &str, step: &Step, live: bool, opened: b
         .into_any_element()
 }
 
+/// An older block's steps in one line — how many, of what, and whether any failed — that
+/// opens them on a click.
+fn steps_row(palette: &Palette, session: &str, turn: &Turn, run: Run) -> AnyElement {
+    let (at, id) = (session.to_string(), turn.id.clone());
+    let steps = turn.tally.steps;
+    let failed = turn.tally.failures > 0;
+    let dot = || div().flex_none().text_color(palette.tertiary()).child("·");
+    div()
+        .w_full()
+        .px(pt(EDGE))
+        .pb(pt(6.0))
+        .child(
+            div()
+                .id(SharedString::from(format!("steps-{}", turn.id)))
+                .group("steps-row")
+                .flex()
+                .items_center()
+                .gap(pt(8.0))
+                .w_full()
+                .min_h(pt(STEP_ROW))
+                .px(pt(12.0))
+                .rounded(pt(RADIUS))
+                .bg(palette.primary(0.03))
+                .border_1()
+                .border_color(if failed { palette.red().opacity(0.4) } else { palette.primary(0.09) })
+                .cursor_pointer()
+                .hover(|style| style.bg(palette.primary(0.06)))
+                .text_size(pt(12.5))
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .justify_center()
+                        .w(pt(14.0))
+                        .child(icon("chevron-right").size(pt(9.0)).text_color(palette.tertiary())),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .justify_center()
+                        .w(pt(14.0))
+                        .child(icon("list-indent").size(pt(11.5)).text_color(palette.secondary())),
+                )
+                .child(
+                    div().flex_none().font_weight(FontWeight::MEDIUM).child(format!("{steps} step{}", if steps == 1 { "" } else { "s" })),
+                )
+                .children(turn.tally.summary().map(|summary| {
+                    div()
+                        .flex()
+                        .flex_initial()
+                        .min_w_0()
+                        .gap(pt(8.0))
+                        .child(dot())
+                        .child(div().truncate().text_color(palette.secondary()).child(summary))
+                }))
+                .children(failed.then(|| {
+                    div()
+                        .flex()
+                        .flex_none()
+                        .gap(pt(8.0))
+                        .child(dot())
+                        .child(div().text_color(palette.red()).child(format!("{} failed", turn.tally.failures)))
+                }))
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(pt(11.0))
+                        .text_color(palette.secondary())
+                        .opacity(0.6)
+                        .group_hover("steps-row", |style| style.opacity(1.0))
+                        .child("Show"),
+                )
+                .on_click(move |_, window, cx| run(Act::ShowSteps { session: at.clone(), turn: id.clone() }, window, cx)),
+        )
+        .into_any_element()
+}
+
 /// How a block's first line stands: under way, folded, every step open, the one selected.
 #[derive(Clone, Copy)]
 struct HeadState {
@@ -1246,6 +1460,7 @@ pub fn page(shell: &Shell, id: &str, worktrees: &[Worktree], cx: &mut Context<Sh
                             HeadState { live, folded: folded.contains(&turn.id), all_open, selected: selected.as_ref() == Some(&turn.id) };
                         turn_head(&palette, &at, turn, state, run.clone())
                     }
+                    Row::Steps(turn) => steps_row(&palette, &at, &read.turns[turn], run.clone()),
                     Row::Item(turn, item) => {
                         let turn = &read.turns[turn];
                         match &turn.items[item] {
@@ -1274,9 +1489,12 @@ pub fn page(shell: &Shell, id: &str, worktrees: &[Worktree], cx: &mut Context<Sh
         .filter_map(|worktree| shell.snapshot.running.get(&worktree.path))
         .flatten()
         .any(|item| item.terminal.is_some() && item.session.as_ref().is_some_and(|one| one.id() == id));
-    let foot = if hosted {
+    let ended = session.state == State::Ended;
+    // A session that has ended can be typed to as well: it is continued here, then told.
+    let foot = if hosted || ended {
         let (at, stop_at) = (id.to_string(), id.to_string());
-        let working = session.state == State::Working;
+        let working = hosted && session.state == State::Working;
+        let resume = Act::Resume { path: session.cwd.clone(), session: session.id() };
         div()
             .flex()
             .flex_none()
@@ -1308,27 +1526,20 @@ pub fn page(shell: &Shell, id: &str, worktrees: &[Worktree], cx: &mut Context<Sh
                     .on_click(cx.listener(move |this, _, _, _| this.stop_agent(&stop_at)))
             }))
             .child(
-                pill_button(palette, "talk-send", Some("chevron-up"), "Send", true)
+                pill_button(palette, "talk-send", Some("chevron-up"), if hosted { "Send" } else { "Continue and Send" }, true)
+                    .when(!hosted, |this| this.tip(palette, "Resume this conversation in a terminal here, then type the message into it"))
                     .on_click(cx.listener(move |this, _, _, cx| this.send_to_agent(&at, cx))),
             )
+            .children((!hosted).then(|| {
+                pill_button(palette, "talk-continue", Some("play"), "Continue Here", false)
+                    .tip(palette, "Resume this conversation in a terminal inside Baboon.sh")
+                    .on_click(cx.listener(move |this, _, window, cx| this.run(resume.clone(), window, cx)))
+            }))
     } else {
-        let ended = session.state == State::Ended;
-        let words = if ended { "This session has ended." } else { "This agent runs in another window; it is steered there." };
-        let key = session.id();
-        let act = if ended {
-            Act::Resume { path: session.cwd.clone(), session: key }
-        } else {
-            Act::Session(crate::session_acts::SessionAct::AskContinueHere(key))
-        };
-        let go_on = pill_button(palette, "talk-continue", Some("play"), if ended { "Continue Here" } else { "Continue Here…" }, false)
-            .tip(
-                palette,
-                if ended {
-                    "Resume this conversation in a terminal inside Baboon.sh"
-                } else {
-                    "Stop it where it runs and resume it in a terminal inside Baboon.sh"
-                },
-            )
+        let words = "This agent runs in another window; it is steered there.";
+        let act = Act::Session(crate::session_acts::SessionAct::AskContinueHere(session.id()));
+        let go_on = pill_button(palette, "talk-continue", Some("play"), "Continue Here…", false)
+            .tip(palette, "Stop it where it runs and resume it in a terminal inside Baboon.sh")
             .on_click(cx.listener(move |this, _, window, cx| this.run(act.clone(), window, cx)));
         div()
             .flex()
@@ -1353,6 +1564,21 @@ pub fn page(shell: &Shell, id: &str, worktrees: &[Worktree], cx: &mut Context<Sh
         .child(head(shell, session, cx))
         .children(talk.finding.then(|| find_bar(shell, id, talk, cx)))
         .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(body))
+        // What is being done about a message typed to a session that had ended.
+        .children(talk.note.clone().map(|note| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(pt(7.0))
+                .w_full()
+                .px(pt(14.0))
+                .pt(pt(7.0))
+                .text_size(pt(11.5))
+                .text_color(palette.secondary())
+                .child(icon("clock").size(pt(11.0)).text_color(palette.tertiary()))
+                .child(note)
+        }))
         .child(foot)
         .into_any_element()
 }
@@ -1419,5 +1645,65 @@ mod tests {
         assert_eq!(head_meta(&turn, false, 500.0), ["4.5s"]);
         turn.started_at = None;
         assert_eq!(head_meta(&turn, true, 500.0), ["working"]);
+    }
+
+    #[test]
+    fn an_older_block_shows_its_steps_as_one_line_until_asked() {
+        let step = |id: &str| {
+            let call = Entry {
+                id: id.into(),
+                kind: baboon_core::transcript::Kind::Assistant,
+                text: String::new(),
+                timestamp: None,
+                tool_id: None,
+                queued: false,
+                truncated: false,
+                tool: None,
+                outcome: None,
+            };
+            Item::Step(Box::new(Step { id: id.into(), call, result: None, status: StepStatus::Done, duration: None }))
+        };
+        let reply = |id: &str| {
+            let Item::Step(step) = step(id) else { unreachable!() };
+            Item::Reply(step.call)
+        };
+        let turn = |id: &str, steps: usize| {
+            let mut items: Vec<Item> = (0..steps).map(|index| step(&format!("{id}-s{index}"))).collect();
+            items.push(reply(&format!("{id}-r")));
+            let mut turn = Turn { id: id.into(), items, ..Default::default() };
+            turn.tally.steps = steps;
+            turn
+        };
+        let read = Read { turns: vec![turn("a", 2), turn("b", 0), turn("c", 1), turn("d", 1), turn("e", 2)], ..Default::default() };
+        let none = HashSet::new();
+        let shape = |rows: Vec<Row>| -> String {
+            rows.iter()
+                .map(|row| match row {
+                    Row::Head(_) => "H",
+                    Row::Steps(_) => "S",
+                    Row::Item(..) => "i",
+                })
+                .collect()
+        };
+        // The three newest show every step; the two before them one line for theirs, and none
+        // for a block that took no step.
+        assert_eq!(shape(rows(&read, &none, &none, false, None)), "HSi".to_owned() + "Hi" + "Hii" + "Hii" + "Hiii");
+        // Asked for, an older block shows them all; while something is looked for, every block does.
+        let asked: HashSet<String> = ["a".to_string()].into();
+        assert_eq!(shape(rows(&read, &none, &asked, false, None)), "Hiii".to_owned() + "Hi" + "Hii" + "Hii" + "Hiii");
+        let all: HashSet<String> = ["a", "b", "c", "d", "e"].iter().map(|id| id.to_string()).collect();
+        assert_eq!(shape(rows(&read, &none, &none, false, Some(&all))), "Hiii".to_owned() + "Hi" + "Hii" + "Hii" + "Hiii");
+        // Folded, a block is its first line whatever its age.
+        assert_eq!(shape(rows(&read, &asked, &none, false, None)), "H".to_owned() + "Hi" + "Hii" + "Hii" + "Hiii");
+    }
+
+    #[test]
+    fn a_message_for_a_session_being_resumed_waits_for_its_prompt() {
+        assert_eq!(carry(None, false, 0.6), Carry::Wait);
+        assert_eq!(carry(Some(State::Working), true, 3.0), Carry::Wait, "up, but not yet ready for input");
+        assert_eq!(carry(Some(State::Waiting), true, 3.0), Carry::Send);
+        assert_eq!(carry(Some(State::Waiting), false, 3.0), Carry::Wait, "waiting in some other window is not ours to type into");
+        assert_eq!(carry(None, false, CARRY_PATIENCE), Carry::GiveUp);
+        assert_eq!(carry(Some(State::Waiting), true, CARRY_PATIENCE + 1.0), Carry::Send, "ready at the last moment still counts");
     }
 }

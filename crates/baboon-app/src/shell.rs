@@ -382,6 +382,11 @@ pub enum Act {
         session: String,
         turn: String,
     },
+    /// An older block's steps, shown one by one instead of as one line.
+    ShowSteps {
+        session: String,
+        turn: String,
+    },
     /// A step's long output or change shown whole, or cut again.
     ToggleLines {
         session: String,
@@ -1315,6 +1320,7 @@ impl Shell {
             Act::ToggleStep { session, step } => self.toggle_step(&session, &step),
             Act::ToggleSteps { session, turn } => self.toggle_steps(&session, &turn),
             Act::ToggleLines { session, step } => self.toggle_lines(&session, &step),
+            Act::ShowSteps { session, turn } => self.show_steps(&session, &turn),
             Act::MoveBlock(by) => {
                 self.move_block(by);
             }

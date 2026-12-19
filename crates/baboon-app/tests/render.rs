@@ -1672,6 +1672,53 @@ fn a_sessions_context_and_spend_stand_at_the_head_of_its_page_and_open_their_acc
     window.picture("spend-account");
 }
 
+/// A message typed to a session that has ended is held while the session is continued in a
+/// terminal here; when the CLI never comes up the words go back in the field and the page says so.
+#[test]
+fn a_message_to_an_ended_session_is_held_until_its_cli_is_ready() {
+    let snapshot = busy("cursor-dark");
+    let ended = snapshot.past.values().flatten().find(|session| session.state == baboon_core::sessions::State::Ended).cloned();
+    let ended = ended.expect("the fixture has a past session");
+    let id = ended.id();
+    let target = pod_target(&snapshot);
+    let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+    window.run(baboon_app::Act::Open { page: Page::Agent { id: id.clone() }, beside: false });
+    let at = id.clone();
+    window.until("the conversation", move |shell| shell.talks.get(&at).is_some_and(|talk| talk.loaded));
+    let at = id.clone();
+    window.update(move |shell, cx| {
+        shell.talks[&at].message.update(cx, |field, cx| field.set_text("and now the edge cases", cx));
+        shell.send_to_agent(&at, cx);
+    });
+    let state = |window: &mut Driven| {
+        let at = id.clone();
+        window.update(move |shell, cx| {
+            let talk = &shell.talks[&at];
+            (talk.pending.clone(), talk.note.clone().unwrap_or_default(), talk.message.read(cx).text().to_string())
+        })
+    };
+    let (pending, note, field) = state(&mut window);
+    assert_eq!((pending.as_deref(), field.as_str()), (Some("and now the edge cases"), ""));
+    assert!(note.starts_with("Continuing the session in a terminal here"), "{note}");
+    window.picture("conversation-ended-sending");
+    // A second Return while it is held sends nothing twice.
+    let at = id.clone();
+    window.update(move |shell, cx| {
+        shell.talks[&at].message.update(cx, |field, cx| field.set_text("again", cx));
+        shell.send_to_agent(&at, cx);
+    });
+    assert_eq!(state(&mut window).0.as_deref(), Some("and now the edge cases"));
+    let at = id.clone();
+    window.update(move |shell, cx| shell.talks[&at].message.update(cx, |field, cx| field.set_text("", cx)));
+    // Nothing comes up (there is no engine here): after its patience the words are handed back.
+    for _ in 0..50 {
+        window.pass(std::time::Duration::from_millis(600));
+    }
+    let (pending, note, field) = state(&mut window);
+    assert_eq!((pending, field.as_str()), (None, "and now the edge cases"));
+    assert!(note.contains("did not become ready in time"), "{note}");
+}
+
 #[test]
 fn a_conversation_reads_as_turns_with_steps_that_open_and_goes_on_as_the_log_grows() {
     let folder = std::env::temp_dir().join(format!("baboon-app-talk-{}", std::process::id()));
