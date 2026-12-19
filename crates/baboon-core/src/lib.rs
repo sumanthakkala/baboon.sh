@@ -5,6 +5,7 @@
 pub mod attention;
 pub mod ax;
 pub mod backup;
+pub mod bluetooth;
 pub mod board;
 pub mod branches;
 pub mod changes;
@@ -35,6 +36,7 @@ pub mod persistence;
 pub mod pricing;
 pub mod process;
 pub mod process_output;
+pub mod pulse;
 pub mod review_checkout;
 pub mod review_runs;
 pub mod review_settings;
@@ -51,6 +53,7 @@ pub mod spend;
 pub mod spinoffs;
 pub mod stash;
 pub mod stopping;
+pub mod system;
 pub mod terminal_drop;
 pub mod terminal_links;
 pub mod terminals;
@@ -60,8 +63,10 @@ pub mod transcript;
 pub mod update;
 pub mod usage;
 pub mod watcher;
+pub mod weather;
 pub mod window;
 pub mod windows;
+pub mod zones;
 
 pub use engine::Engine;
 

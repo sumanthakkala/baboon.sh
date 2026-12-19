@@ -9,6 +9,11 @@ fn main() {
     // Other applications' windows, through Accessibility.
     println!("cargo:rerun-if-changed=csrc/ax.m");
     cc::Build::new().file("csrc/ax.m").flag("-fobjc-arc").warnings(true).compile("baboon_ax");
+    // What the Pulse Deck reads of the Mac, and Keep Awake's power assertions.
+    println!("cargo:rerun-if-changed=csrc/system.m");
+    cc::Build::new().file("csrc/system.m").flag("-fobjc-arc").warnings(true).compile("baboon_system");
+    println!("cargo:rustc-link-lib=framework=IOKit");
+    println!("cargo:rustc-link-lib=framework=Foundation");
     println!("cargo:rustc-link-lib=framework=AppKit");
     println!("cargo:rustc-link-lib=framework=ApplicationServices");
 }
