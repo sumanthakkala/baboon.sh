@@ -954,6 +954,86 @@ fn a_conversation_reads_as_turns_with_steps_that_open_and_goes_on_as_the_log_gro
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+#[test]
+fn the_commit_graph_draws_lanes_and_a_commit_shows_its_files_and_diff() {
+    let folder = repository("graph");
+    // A side branch merged back, so that there are two lanes and a merge.
+    git(&folder, &["add", "-A"]);
+    git(&folder, &["commit", "-q", "-m", "Limit the retries"]);
+    git(&folder, &["checkout", "-q", "-b", "feature/backoff"]);
+    std::fs::write(folder.join("src/backoff.rs"), "pub const BACKOFF: u64 = 2;\n").unwrap();
+    git(&folder, &["add", "-A"]);
+    git(&folder, &["commit", "-q", "-m", "Add a backoff between tries"]);
+    git(&folder, &["checkout", "-q", "main"]);
+    std::fs::write(folder.join("README.md"), "# api\n\nThe service. Retries are limited.\n").unwrap();
+    git(&folder, &["commit", "-q", "-am", "Say so in the README"]);
+    git(&folder, &["merge", "-q", "--no-ff", "feature/backoff", "-m", "Merge the backoff"]);
+    git(&folder, &["tag", "v1.0"]);
+    let (snapshot, target, path) = on_repository("cursor-dark", &folder);
+    let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+    window.run(baboon_app::Act::Open { page: Page::Graph { path: path.clone() }, beside: false });
+    window.run(baboon_app::Act::SetGraphScope { path: path.clone(), scope: baboon_core::history::Scope::All });
+    let at = path.clone();
+    window.until("the history", move |shell| shell.graphs.get(&at).is_some_and(|graph| graph.history.is_some() && !graph.loading));
+    let at = path.clone();
+    let (subjects, lanes, head_refs) = window.update(move |shell, _| {
+        let history = shell.graphs[&at].history.clone().unwrap();
+        let subjects: Vec<String> = history.rows.iter().map(|row| format!("{}@{}", row.commit.subject, row.column)).collect();
+        let refs: Vec<String> = history.rows[0].commit.refs.iter().map(|one| one.name.clone()).collect();
+        (subjects, history.rows.iter().map(|row| row.lane_count).max().unwrap(), refs)
+    });
+    assert_eq!(
+        subjects,
+        ["Merge the backoff@0", "Say so in the README@0", "Add a backoff between tries@1", "Limit the retries@0", "first@0"]
+    );
+    assert_eq!(lanes, 2);
+    assert!(head_refs.contains(&"main".to_string()) && head_refs.contains(&"v1.0".to_string()), "{head_refs:?}");
+    window.picture("graph");
+
+    // A commit picked shows its files, and the first one's diff with it.
+    let at = path.clone();
+    let hash = window.update(move |shell, _| shell.graphs[&at].history.as_ref().unwrap().commits[3].hash.clone());
+    window.run(baboon_app::Act::SelectCommit { path: path.clone(), hash: hash.clone() });
+    let at = path.clone();
+    window.until("the commit's files and a diff", move |shell| shell.graphs[&at].files.is_some() && shell.graphs[&at].shown.is_some());
+    let at = path.clone();
+    let (files, picked, added) = window.update(move |shell, _| {
+        let graph = &shell.graphs[&at];
+        let files: Vec<String> =
+            graph.files.as_ref().unwrap().iter().map(|file| format!("{} {}", file.status.letter(), file.path)).collect();
+        (files, graph.picked.as_ref().map(|file| file.path.clone()), graph.shown.as_ref().unwrap().added)
+    });
+    assert_eq!(files, ["D old.txt", "M README.md", "A src/notes.txt", "M src/session/refresh.rs"]);
+    assert_eq!((picked.as_deref(), added), (Some("old.txt"), 0));
+    let at = path.clone();
+    let file = window.update(move |shell, _| shell.graphs[&at].files.as_ref().unwrap()[3].clone());
+    window.run(baboon_app::Act::SelectCommitFile { path: path.clone(), file });
+    let at = path.clone();
+    window.until("the other file's diff", move |shell| {
+        shell.graphs[&at].shown.as_ref().is_some_and(|shown| shown.diff.path.ends_with("refresh.rs"))
+    });
+    let at = path.clone();
+    assert_eq!(
+        window.update(move |shell, _| {
+            let shown = shell.graphs[&at].shown.clone().unwrap();
+            (shown.added, shown.removed)
+        }),
+        (3, 3)
+    );
+    window.picture("graph-commit");
+    // Picked again, the commit is let go of.
+    window.run(baboon_app::Act::SelectCommit { path: path.clone(), hash });
+    let at = path.clone();
+    assert!(window.update(move |shell, _| shell.graphs[&at].selected.is_none() && shell.graphs[&at].files.is_none()));
+    // This branch's scope: the same commits here, read anew.
+    window.run(baboon_app::Act::SetGraphScope { path: path.clone(), scope: baboon_core::history::Scope::Branch });
+    let at = path.clone();
+    window.until("the branch's history", move |shell| {
+        shell.graphs[&at].history.as_ref().is_some_and(|history| history.scope == baboon_core::history::Scope::Branch)
+    });
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 fn render(name: &str, width: f32, height: f32, snapshot: Snapshot, prepare: impl FnOnce(&mut Shell) + 'static) {
     Driven::open(width, height, snapshot, prepare).picture(name);
 }

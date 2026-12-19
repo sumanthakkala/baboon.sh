@@ -327,7 +327,7 @@ fn content(
         Page::Process { .. } => on_its_way(palette, "gear", &title, "The process page is on its way in the Rust app."),
         Page::Changes { path } => crate::changes::page(shell, path, width, cx),
         Page::File { path } => crate::files::page(shell, path, worktrees, cx),
-        Page::Graph { .. } => on_its_way(palette, "graph", "Commit Graph", "The commit graph is on its way in the Rust app."),
+        Page::Graph { path } => crate::graph::page(shell, path, height, cx),
     };
     match live {
         Some(item) => div()

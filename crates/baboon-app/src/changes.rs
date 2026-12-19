@@ -339,20 +339,44 @@ fn side_row(palette: &Palette, row: &SideBySideRow) -> Div {
 
 /// The diff's rows, drawn only where they are on screen.
 fn body(shell: &Shell, path: &str, state: &Changes, shown: Arc<Shown>, side_by_side: bool, cx: &mut Context<Shell>) -> AnyElement {
-    let palette = shell.palette.clone();
-    let items = Arc::new(shown.items(side_by_side, &state.expanded));
     let weak: WeakEntity<Shell> = cx.entity().downgrade();
     let at = path.to_string();
+    let open: OpenGap = Arc::new(move |start, cx| {
+        let _ = weak.update(cx, |shell, cx| {
+            if let Some(state) = shell.changes.get_mut(&at) {
+                state.expanded.insert(start);
+                cx.notify();
+            }
+        });
+    });
+    diff_rows(&shell.palette, "diff-rows", shown, &state.expanded, side_by_side, open)
+}
+
+/// Opens the unchanged stretch that starts at a line.
+pub(crate) type OpenGap = Arc<dyn Fn(usize, &mut gpui::App)>;
+
+/// A diff's rows, inline or side by side, unchanged stretches folded behind bands that open
+/// them; drawn only where they are on screen.
+pub(crate) fn diff_rows(
+    palette: &Palette,
+    id: &'static str,
+    shown: Arc<Shown>,
+    expanded: &HashSet<usize>,
+    side_by_side: bool,
+    open: OpenGap,
+) -> AnyElement {
+    let palette = palette.clone();
+    let items = Arc::new(shown.items(side_by_side, expanded));
     let count = items.len();
-    uniform_list("diff-rows", count, move |range, _, _| {
+    uniform_list(id, count, move |range, _, _| {
         range
             .map(|index| match items[index] {
                 Item::Row(row) if side_by_side => side_row(&palette, &shown.rows[row]).into_any_element(),
                 Item::Row(row) => unified_row(&palette, &shown.lines[row]).into_any_element(),
                 Item::Gap { start, end } => {
-                    let (weak, at) = (weak.clone(), at.clone());
+                    let open = open.clone();
                     div()
-                        .id(SharedString::from(format!("diff-gap-{start}")))
+                        .id(SharedString::from(format!("{id}-gap-{start}")))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -365,14 +389,7 @@ fn body(shell: &Shell, path: &str, state: &Changes, shown: Arc<Shown>, side_by_s
                         .hover(|style| style.bg(palette.primary(0.1)))
                         .child(icon("chevron-updown").size(pt(9.0)).text_color(palette.secondary()))
                         .child(format!("{} unchanged lines", end - start + 1))
-                        .on_click(move |_, _, cx| {
-                            let _ = weak.update(cx, |shell, cx| {
-                                if let Some(state) = shell.changes.get_mut(&at) {
-                                    state.expanded.insert(start);
-                                    cx.notify();
-                                }
-                            });
-                        })
+                        .on_click(move |_, _, cx| open(start, cx))
                         .into_any_element()
                 }
             })

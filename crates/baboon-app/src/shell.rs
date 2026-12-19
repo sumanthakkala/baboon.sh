@@ -206,6 +206,23 @@ pub enum Act {
     },
     RevealInFinder(String),
     CopyText(String),
+    SetGraphScope {
+        path: String,
+        scope: baboon_core::history::Scope,
+    },
+    /// Picks a commit of the graph; picked again, lets go of it.
+    SelectCommit {
+        path: String,
+        hash: String,
+    },
+    SelectCommitFile {
+        path: String,
+        file: ChangedFile,
+    },
+    /// The next page of the graph.
+    MoreCommits {
+        path: String,
+    },
     /// Folds a turn of a conversation to its first line, or opens it.
     ToggleTurn {
         session: String,
@@ -246,6 +263,8 @@ pub struct Shell {
     pub files: crate::files::Files,
     /// The conversations read so far, by session.
     pub talks: std::collections::HashMap<String, crate::conversation::Talk>,
+    /// The commit graphs read so far, by worktree.
+    pub graphs: std::collections::HashMap<String, crate::graph::Graph>,
     pub menu: Option<Menu>,
     /// The filter's field in the top bar.
     pub filter: Entity<TextInput>,
@@ -295,6 +314,7 @@ impl Shell {
             changes: Default::default(),
             files: Default::default(),
             talks: Default::default(),
+            graphs: Default::default(),
             menu: None,
             filter,
             theme_changed: false,
@@ -392,6 +412,23 @@ impl Shell {
         for id in showing {
             if let Some(session) = crate::conversation::session_for(self, &worktrees, &id).cloned() {
                 self.load_talk(&session, cx);
+            }
+        }
+    }
+
+    /// Reads again the graphs the panes show, and lets go of those with no tab left.
+    fn read_graphs(&mut self, cx: &mut Context<Self>) {
+        if self.selection.workbench.is_none() {
+            return;
+        }
+        let layout = self.selection.layout_for(None);
+        let graph = |page: &Page| if let Page::Graph { path } = page { Some(path.clone()) } else { None };
+        let showing: Vec<String> = layout.panes().iter().filter_map(|pane| graph(&pane.page)).collect();
+        let open: std::collections::HashSet<String> = layout.panes().iter().flat_map(|pane| pane.tabs.iter().filter_map(graph)).collect();
+        self.graphs.retain(|path, _| open.contains(path));
+        for path in showing {
+            if !self.graphs.get(&path).is_some_and(|graph| graph.loading) {
+                self.load_graph(&path, cx);
             }
         }
     }
@@ -499,6 +536,7 @@ impl Shell {
                 match &page {
                     Page::Changes { path } => self.load_changes(path, cx),
                     Page::File { path } => self.load_file(path, cx),
+                    Page::Graph { path } => self.load_graph(path, cx),
                     _ => {}
                 }
                 self.panes(|layout| layout.display(&page, beside, false))
@@ -625,11 +663,28 @@ impl Shell {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                 return;
             }
+            Act::SetGraphScope { path, scope } => {
+                let graph = self.graphs.entry(path.clone()).or_default();
+                if graph.scope != scope {
+                    // Another history: what was picked in the old one is let go.
+                    graph.rescope(scope);
+                    self.load_graph(&path, cx);
+                }
+            }
+            Act::SelectCommit { path, hash } => self.select_commit(&path, &hash, cx),
+            Act::SelectCommitFile { path, file } => self.select_commit_file(&path, file, cx),
+            Act::MoreCommits { path } => {
+                if let Some(graph) = self.graphs.get_mut(&path) {
+                    graph.limit += baboon_core::history::PAGE_SIZE;
+                    self.load_graph(&path, cx);
+                }
+            }
             Act::ToggleTurn { session, turn } => self.toggle_turn(&session, &turn),
             Act::ToggleStep { session, step } => self.toggle_step(&session, &step),
             Act::ToggleSteps { session, turn } => self.toggle_steps(&session, &turn),
             Act::Tick => {
                 self.read_talks(cx);
+                self.read_graphs(cx);
                 // The trees open in the tab showing, and the files its panes show.
                 for path in self.open_trees() {
                     self.read_tree(&path, cx);
@@ -778,6 +833,9 @@ impl Shell {
                 self.refresh_engine();
                 for path in self.changes.keys().cloned().collect::<Vec<_>>() {
                     self.load_changes(&path, cx);
+                }
+                for path in self.graphs.keys().cloned().collect::<Vec<_>>() {
+                    self.load_graph(&path, cx);
                 }
                 for path in self.open_trees() {
                     self.read_tree(&path, cx);
