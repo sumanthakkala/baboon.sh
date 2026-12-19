@@ -130,14 +130,34 @@ pub fn find_executable(name: &str, home: &std::path::Path) -> Option<std::path::
 }
 
 pub fn run(program: &str, args: &[&str], cwd: Option<&str>, timeout: Duration) -> std::io::Result<ShellResult> {
+    run_with_input(program, args, cwd, None, timeout)
+}
+
+/// `run`, with text for the command's standard input. It is written on a thread of its own and
+/// the pipe closed after it, so a command that answers before it has read everything, or never
+/// reads at all, cannot hold the caller.
+pub fn run_with_input(
+    program: &str,
+    args: &[&str],
+    cwd: Option<&str>,
+    input: Option<&str>,
+    timeout: Duration,
+) -> std::io::Result<ShellResult> {
     let _permit = Permit::take();
     let mut command = Command::new(program);
-    command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command.args(args).stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     command.env_clear().envs(child_environment());
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
     let mut child = command.spawn()?;
+    if let (Some(text), Some(mut pipe)) = (input, child.stdin.take()) {
+        let text = text.to_string();
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let _ = pipe.write_all(text.as_bytes());
+        });
+    }
     let out = drain(child.stdout.take());
     let err = drain(child.stderr.take());
 
