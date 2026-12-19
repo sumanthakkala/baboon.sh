@@ -38,6 +38,8 @@ pub enum About {
     PodSpend {
         target: Target,
     },
+    /// Everything slow the app is doing or has just done, a row each.
+    Activity,
 }
 
 // MARK: The sentences
@@ -187,13 +189,18 @@ pub fn spend_in(shell: &Shell, paths: &[String]) -> PodSpend {
 
 /// How full the window is, as a ring.
 pub fn ring(palette: &Palette, fraction: f64, size: f32) -> Div {
+    ring_tinted(palette, fraction, size, palette.accent)
+}
+
+/// A ring drawn to a fraction in a colour of the caller's.
+pub fn ring_tinted(palette: &Palette, fraction: f64, size: f32, tint: gpui::Hsla) -> Div {
     let step = ((fraction.clamp(0.0, 1.0) * RING_STEPS as f64).round() as i64).max(1);
     div()
         .relative()
         .flex_none()
         .size(pt(size))
         .child(icon("ring-track").absolute().top_0().left_0().size(pt(size)).text_color(palette.primary(0.22)))
-        .child(icon(&format!("ring-{step}")).absolute().top_0().left_0().size(pt(size)).text_color(palette.accent))
+        .child(icon(&format!("ring-{step}")).absolute().top_0().left_0().size(pt(size)).text_color(tint))
 }
 
 const COMPACTION: u32 = 0x30B0C7;
@@ -742,6 +749,175 @@ fn context_account(palette: &Palette, session: &Session, turns: Option<&[baboon_
     out
 }
 
+/// What a row of the Activity list says under its bar: the step under way, or how it ended.
+pub fn activity_detail(progress: &baboon_core::operations::Progress) -> String {
+    let total = progress.steps.len();
+    if progress.is_finished {
+        let failed = progress.steps.iter().filter(|step| step.is_failed()).count();
+        if progress.cancel_requested {
+            return format!("Aborted · {} of {total} steps done", total - failed);
+        }
+        return if failed > 0 { format!("{failed} of {total} steps failed") } else { format!("All {total} steps done") };
+    }
+    match progress.current_step() {
+        Some((index, step)) => format!("Step {} of {total} · {}", index + 1, step.title),
+        None => "Starting…".to_string(),
+    }
+}
+
+/// The Activity list: newest first, each operation with its bar, the step it is on, and
+/// Show, then Abort while it runs or Clear once it is over.
+fn activity_list(shell: &Shell, cx: &mut Context<Shell>) -> Div {
+    use crate::sheets::SheetAct;
+    use crate::tip::Tipped;
+    let palette = &shell.palette;
+    let operations = shell.operations.list();
+    let shown = shell.operations.shown_id();
+    let mut head =
+        div().flex().items_center().child(div().flex_1().text_size(pt(14.0)).font_weight(FontWeight::SEMIBOLD).child("Activity"));
+    if operations.iter().any(|progress| progress.is_finished && Some(progress.id) != shown) {
+        head = head.child(
+            div()
+                .id("activity-clear-finished")
+                .cursor_pointer()
+                .text_size(pt(12.0))
+                .text_color(palette.accent)
+                .child("Clear Finished")
+                .on_click(cx.listener(|this, _, window, cx| this.run(Act::Sheet(SheetAct::ClearFinished), window, cx))),
+        );
+    }
+    let mut out = div().flex().flex_col().gap(pt(8.0)).child(head);
+    if operations.is_empty() {
+        return out.child(quiet(palette, "Nothing is running.".to_string()));
+    }
+    let mut rows = div().id("activity-rows").flex().flex_col().gap(pt(8.0)).max_h(pt(360.0)).overflow_y_scroll();
+    for progress in operations.iter().rev() {
+        let id = progress.id;
+        let tint = if progress.cancel_requested {
+            palette.orange()
+        } else if progress.has_failures() {
+            palette.red()
+        } else if progress.is_finished {
+            palette.green()
+        } else {
+            palette.accent
+        };
+        let glyph = if !progress.is_finished {
+            ring_tinted(palette, progress.fraction(), 13.0, tint).into_any_element()
+        } else {
+            let name = if progress.cancel_requested {
+                "stop"
+            } else if progress.has_failures() {
+                "close"
+            } else {
+                "check"
+            };
+            icon(name).size(pt(12.0)).flex_none().text_color(tint).into_any_element()
+        };
+        let small = |key: &'static str, title: &'static str, enabled: bool| {
+            div()
+                .id(SharedString::from(format!("activity-{key}-{id}")))
+                .flex_none()
+                .px(pt(8.0))
+                .h(pt(20.0))
+                .flex()
+                .items_center()
+                .rounded(pt(5.0))
+                .border_1()
+                .border_color(palette.primary(0.16))
+                .text_size(pt(11.0))
+                .when(enabled, |this| this.cursor_pointer().hover(|style| style.bg(palette.primary(0.08))))
+                .when(!enabled, |this| this.opacity(0.45))
+                .child(title)
+        };
+        let mut buttons = div().flex().flex_none().items_center().gap(pt(6.0)).child(
+            small("show", "Show", true).tip(palette, "Show the operation's steps and their logs").on_click(cx.listener(
+                move |this, _, window, cx| {
+                    this.run(Act::Popover(None), window, cx);
+                    this.run(Act::Sheet(SheetAct::ShowOperation(id)), window, cx);
+                },
+            )),
+        );
+        buttons = buttons.child(if progress.is_finished {
+            small("clear", "Clear", true)
+                .tip(palette, "Remove it from this list")
+                .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Sheet(SheetAct::Clear(id)), window, cx)))
+        } else {
+            let able = !progress.cancel_requested;
+            small("abort", "Abort", able)
+                .text_color(palette.red())
+                .tip(palette, "Stop at the next step and cancel the command under way. What is already done stays done.")
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if able {
+                        this.run(Act::Sheet(SheetAct::Abort(id)), window, cx);
+                    }
+                }))
+        });
+        rows = rows.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(pt(6.0))
+                .p(pt(10.0))
+                .rounded(pt(8.0))
+                .bg(palette.primary(0.04))
+                .border_1()
+                .border_color(palette.primary(0.1))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(pt(8.0))
+                        .child(glyph)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(div().truncate().text_size(pt(12.5)).font_weight(FontWeight::SEMIBOLD).child(progress.headline()))
+                                .child(
+                                    div().truncate().text_size(pt(11.0)).text_color(palette.secondary()).child(progress.subject.clone()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(pt(10.5))
+                                .text_color(palette.tertiary())
+                                .child(baboon_core::time::local_short_time(progress.started)),
+                        ),
+                )
+                .child(
+                    div()
+                        .h(pt(4.0))
+                        .w_full()
+                        .rounded_full()
+                        .bg(palette.primary(0.12))
+                        .child(div().h_full().rounded_full().bg(tint).w(gpui::relative(progress.fraction().clamp(0.0, 1.0) as f32))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(pt(8.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(pt(11.0))
+                                .text_color(palette.secondary())
+                                .child(activity_detail(progress)),
+                        )
+                        .child(buttons),
+                ),
+        );
+    }
+    out = out.child(rows);
+    out
+}
+
 /// A session by its id, wherever in the window's picture it is: running or ended.
 fn session_named<'a>(shell: &'a Shell, id: &str) -> Option<&'a Session> {
     let snapshot = &shell.snapshot;
@@ -759,6 +935,7 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
     let palette = &shell.palette;
     let now = shell.snapshot.minute as f64 * 60.0;
     let body = match &popover.about {
+        About::Activity => activity_list(shell, cx),
         About::Context { session } => {
             let turns = shell.talks.get(session).map(|talk| talk.read.turns.as_slice());
             context_account(palette, session_named(shell, session)?, turns, now)

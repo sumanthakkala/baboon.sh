@@ -8,7 +8,6 @@
 use crate::controls::pill_button;
 use crate::icons::icon;
 use crate::input::{InputEvent, TextInput};
-use crate::menu::MenuItem;
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
 use crate::tip::Tipped;
@@ -674,22 +673,9 @@ impl Shell {
                 }
             }
             SheetAct::Activity => {
-                let mut items = vec![MenuItem::Header("Activity".into())];
-                let list = self.operations.list();
-                if list.is_empty() {
-                    items.push(MenuItem::Header("Nothing under way".into()));
-                }
-                for progress in &list {
-                    items.push(MenuItem::action(
-                        format!("{} — {}", progress.headline(), progress.subject),
-                        Act::Sheet(SheetAct::ShowOperation(progress.id)),
-                    ));
-                }
-                if list.iter().any(|progress| progress.is_finished) {
-                    items.push(MenuItem::Separator);
-                    items.push(MenuItem::action("Clear Finished", Act::Sheet(SheetAct::ClearFinished)));
-                }
-                self.open_menu(window.mouse_position(), items, cx);
+                // The list under the button: a row for each operation, with its bar and buttons.
+                let popover = crate::indicators::Popover { position: window.mouse_position(), about: crate::indicators::About::Activity };
+                self.run(Act::Popover(Some(popover)), window, cx);
                 return;
             }
             SheetAct::ShowOperation(id) => {

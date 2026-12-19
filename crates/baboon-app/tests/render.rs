@@ -2930,12 +2930,12 @@ fn a_pod_is_made_from_the_sheet_opened_and_deleted_again() {
     window.run(act(SheetAct::HideOperation));
     assert!(window.read(|shell| shell.sheet.is_none() && shell.operations.list().len() == 1));
     window.picture("activity-button");
+    // The list is a row for each operation: its bar, how it ended, Show and Clear.
     window.run(act(SheetAct::Activity));
-    let listed =
-        window.read(|shell| shell.menu.as_ref().map(|menu| menu.items.iter().map(|item| item.title().to_string()).collect::<Vec<_>>()));
-    assert!(listed.is_some_and(
-        |titles| titles.iter().any(|title| title.starts_with("Pod created")) && titles.contains(&"Clear Finished".to_string())
-    ));
+    assert!(window.read(|shell| shell.popover.as_ref().is_some_and(|popover| popover.about == baboon_app::indicators::About::Activity)));
+    assert_eq!(baboon_app::indicators::activity_detail(&made), "All 2 steps done");
+    window.picture("activity-list");
+    window.run(baboon_app::Act::Popover(None));
     window.run(act(SheetAct::ShowOperation(made.id)));
     assert!(window.read(|shell| matches!(shell.sheet, Some(Sheet::Operation))));
     // Open Pod is what the finished sheet offers first.

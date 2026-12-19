@@ -287,6 +287,11 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
         } else {
             palette.green()
         };
+        let fraction = if running == 0 {
+            1.0
+        } else {
+            operations.iter().filter(|progress| !progress.is_finished).map(|progress| progress.fraction()).sum::<f64>() / running as f64
+        };
         let help = if running == 0 {
             format!("Activity: {} finished", operations.len())
         } else {
@@ -304,22 +309,26 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
                 .cursor_pointer()
                 .hover(|style| style.bg(palette.primary(0.1)))
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(pt(17.0))
-                        .rounded_full()
-                        .border_2()
-                        .border_color(tint)
-                        .text_size(pt(9.5))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(tint)
-                        .map(|this| match (running, failed) {
-                            (0, true) => this.child("!"),
-                            (0, false) => this.child(icon("check").size(pt(9.0)).text_color(tint)),
-                            (count, _) => this.child(count.to_string()),
-                        }),
+                    // The ring is the running operations' progress taken together; whole once
+                    // none runs.
+                    crate::indicators::ring_tinted(palette, fraction, 17.0, tint).child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(pt(9.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(tint)
+                            .map(|this| match (running, failed) {
+                                (0, true) => this.child("!"),
+                                (0, false) => this.child(icon("check").size(pt(9.0)).text_color(tint)),
+                                (count, _) => this.child(count.to_string()),
+                            }),
+                    ),
                 )
                 .tip(palette, help)
                 .on_click(cx.listener(|this, _, window, cx| this.run(Act::Sheet(crate::sheets::SheetAct::Activity), window, cx))),
