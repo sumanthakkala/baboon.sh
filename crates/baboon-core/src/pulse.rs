@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub mod deck;
 pub mod fan_wire;
+pub mod fan_worker;
 pub mod fans;
 pub mod helper;
 pub mod thermal;

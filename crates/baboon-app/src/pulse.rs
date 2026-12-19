@@ -50,6 +50,8 @@ pub enum PulseAct {
     MainZone(Option<String>),
     /// Pins a city beside the large clock, or takes it down.
     PinZone(String),
+    /// The Fans card: the helper's setup, a speed by hand, automatic cooling's temperatures.
+    Fans(crate::pulse_fans::FanAct),
 }
 
 /// What reads macOS's list of connected Bluetooth devices: a subprocess in the app, a list
@@ -101,6 +103,8 @@ pub struct PulseView {
     pub(crate) weather_at: f64,
     /// The sheet that chooses the clocks, while it is up.
     pub zones: Option<crate::pulse_clock::ZonePicker>,
+    /// The Fans card's own state, and the fans' owner thread when there is one.
+    pub fan_card: crate::pulse_fans::FanCard,
 }
 
 impl PulseView {
@@ -179,6 +183,13 @@ impl Shell {
             self.pulse_apply_visibility();
         }
         let wants = wants || panel;
+        // Automatic cooling is the one part of the deck that runs with its page hidden: with
+        // the tab on, its settings are read so the fans' owner can be told of them.
+        if enabled && self.pulse.fan_card.worker.is_some() {
+            self.pulse_prepare(false, cx);
+            let showing = self.pulse.showing;
+            self.pulse_fans_tick(showing, cx);
+        }
         self.pulse_batteries(cx);
         if enabled && self.pulse.asked {
             self.pulse_faces();
@@ -293,7 +304,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn pulse_settings(&mut self, cx: &mut Context<Self>, change: impl Fn(&mut Settings) + Send + 'static) {
+    pub(crate) fn pulse_settings(&mut self, cx: &mut Context<Self>, change: impl Fn(&mut Settings) + Send + 'static) {
         change(&mut self.pulse.settings);
         self.pulse_faces();
         self.pulse_weather(cx);
@@ -394,6 +405,7 @@ impl Shell {
             PulseAct::ShowSeconds(on) => self.pulse_settings(cx, move |settings| settings.show_seconds = on),
             PulseAct::TwentyFour(on) => self.pulse_settings(cx, move |settings| settings.use_24_hour_clock = on),
             PulseAct::AutoCooling(on) => self.pulse_settings(cx, move |settings| settings.cooling.enabled = on),
+            PulseAct::Fans(act) => self.fan_act(act, cx),
             PulseAct::Zones(open) => self.pulse_zones(open, cx),
             PulseAct::MainZone(id) => self.pulse_settings(cx, move |settings| settings.clock_time_zone_id = id.clone()),
             PulseAct::PinZone(id) => self.pulse_settings(cx, move |settings| settings.toggle_world_clock(&id)),
@@ -963,47 +975,7 @@ fn toggle_pill(shell: &Shell, id: &'static str, title: String, on: bool, act: Pu
 }
 
 fn fans_card(shell: &Shell, cx: &mut Context<Shell>) -> Div {
-    let palette = &shell.palette;
-    let view = &shell.pulse;
-    let mut body = deck_card(palette, "Fans", "Speed and cooling", "pulse");
-    match &view.state.snapshot.fans {
-        None => body = body.child(note(palette, "Waiting for a fan reading.")),
-        Some(fans) if fans.is_empty() => body = body.child(note(palette, "This Mac has no fans, or does not share them.")),
-        Some(fans) => {
-            for fan in fans {
-                let share = fan.percentage().unwrap_or(0.0) as f32 / 100.0;
-                body = body
-                    .child(line(
-                        palette,
-                        "Fan",
-                        format!(
-                            "{} · {}{}",
-                            fan.name,
-                            fan.rpm.map_or("—".to_string(), |rpm| format!("{rpm:.0} rpm")),
-                            if fan.manual == Some(true) { " · held" } else { "" }
-                        ),
-                        Level::Unknown,
-                    ))
-                    .child(
-                        div()
-                            .w_full()
-                            .h(pt(6.0))
-                            .rounded_full()
-                            .bg(palette.primary(0.1))
-                            .child(div().h_full().rounded_full().bg(palette.accent).w(gpui::relative(share))),
-                    );
-            }
-        }
-    }
-    let cooling = view.settings.cooling.enabled;
-    body.child(div().flex_1()).child(
-        div()
-            .flex()
-            .items_center()
-            .gap(pt(8.0))
-            .child(toggle_pill(shell, "pulse-auto-cooling", "Automatic cooling".into(), cooling, PulseAct::AutoCooling(!cooling), cx))
-            .child(note(palette, if cooling { "Fans are raised as the chip warms" } else { "macOS decides the fans" })),
-    )
+    crate::pulse_fans::body(shell, deck_card(&shell.palette, "Fans", "Cooling speed & control", "fan"), cx)
 }
 
 fn awake_card(shell: &Shell, cx: &mut Context<Shell>) -> Div {

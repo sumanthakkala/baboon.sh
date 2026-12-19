@@ -209,6 +209,11 @@ impl Shell {
         if let Some(store) = &self.store {
             store.drain(std::time::Duration::from_secs(2));
         }
+        // Fan control is shut down before the app is gone: the helper gives back whatever is
+        // held as soon as its connection closes.
+        if let Some(mut worker) = self.pulse.fan_card.worker.take() {
+            worker.shutdown();
+        }
         if self.quits {
             cx.quit();
         }

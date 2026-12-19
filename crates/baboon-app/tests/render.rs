@@ -4480,6 +4480,173 @@ fn the_clock_card_shows_each_places_day_and_sky_and_its_sheet_chooses_the_zones(
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A fan helper that only writes down what it was sent: no fan is written by a test.
+#[derive(Clone, Default)]
+struct MadeUpHelper(std::sync::Arc<std::sync::Mutex<Vec<baboon_core::pulse::fans::Command>>>);
+
+impl baboon_core::pulse::fans::Sending for MadeUpHelper {
+    fn send(&mut self, command: baboon_core::pulse::fans::Command) -> Result<(), baboon_core::pulse::fans::SendError> {
+        self.0.lock().unwrap().push(command);
+        Ok(())
+    }
+
+    fn disconnect(&mut self) {}
+}
+
+/// A registration that is not there until it is asked for.
+#[derive(Clone, Default)]
+struct MadeUpRegistration(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl baboon_core::pulse::fans::Registering for MadeUpRegistration {
+    fn status(&mut self) -> Option<baboon_core::pulse::fans::Status> {
+        use baboon_core::pulse::fans::Status;
+        Some(if self.0.load(std::sync::atomic::Ordering::SeqCst) { Status::Enabled } else { Status::NotRegistered })
+    }
+
+    fn register(&mut self) -> Option<String> {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        None
+    }
+
+    fn unregister(&mut self) -> Result<(), String> {
+        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// The Fans card: enabling the helper, a fan held at a speed by hand, and automatic cooling
+/// taking the fans over. The helper is a stand-in that writes down what it was sent.
+#[test]
+fn the_fans_card_sets_a_speed_by_hand_and_automatic_cooling_takes_the_fans_over() {
+    use baboon_app::pulse::PulseAct;
+    use baboon_app::pulse_fans::FanAct;
+    use baboon_core::pulse::fan_worker::{FanWorker, Senses};
+    use baboon_core::pulse::fans::{Availability, Command, FanControl};
+    let (mut api, base) = live_project("pulse-fans");
+    api.engine.update_pulse_deck_settings(|settings| {
+        settings.enabled = true;
+        settings.refresh_seconds = 1;
+        settings.show_clock = false;
+    });
+    let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let sent = MadeUpHelper::default();
+    let mut window = Driven::open_live(1400.0, 1100.0, api);
+    let (counter, helper) = (reads.clone(), sent.clone());
+    window.update(move |shell, _| {
+        shell.pulse.reader = Some(Box::new(move || Box::new(MadeUpMac { reads: counter.clone() })));
+        let mut control = FanControl::new(Box::new(helper), Box::new(MadeUpRegistration::default()), Availability::NotEnabled);
+        control.settle_pause = std::time::Duration::ZERO;
+        // The chip reads hot, so automatic cooling has something to do once it is on.
+        let sample = || baboon_core::system::CoolingSample {
+            hottest: Some(baboon_core::pulse::thermal::Sensor {
+                id: "Tp01".into(),
+                name: "Performance core".into(),
+                group: baboon_core::pulse::thermal::Group::Cpu,
+                celsius: 97.0,
+                included_in_average: true,
+            }),
+            fans: Some(vec![baboon_core::pulse::Fan {
+                id: 0,
+                name: "Left".into(),
+                rpm: Some(2400.0),
+                minimum: Some(1200.0),
+                maximum: Some(6000.0),
+                target: None,
+                manual: Some(false),
+            }]),
+        };
+        shell.pulse.fan_card.worker = Some(FanWorker::start(
+            control,
+            Senses {
+                uptime: baboon_core::system::uptime,
+                wall: baboon_core::time::now_seconds,
+                under_pressure: || false,
+                sample: Box::new(sample),
+                open_approval: None,
+            },
+        ));
+    });
+    let tick = |window: &mut Driven, what: &str, done: &dyn Fn(&baboon_app::Shell) -> bool| {
+        for _ in 0..400 {
+            window.run(baboon_app::Act::Tick);
+            if window.read(done) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("waited for {what}");
+    };
+    window.run(baboon_app::Act::ShowMainView(MainView::PulseDeck));
+    window.until("a reading", |shell| shell.pulse.deck.as_ref().is_some_and(|deck| deck.state().has_sample));
+    window.update(|shell, cx| shell.pulse_read(cx));
+    // Not enabled: the card offers to enable it, and nothing has been sent to any helper.
+    tick(&mut window, "the first look", &|shell| !shell.pulse.fan_card.state.probing && shell.pulse.fan_card.state.revision > 0);
+    assert_eq!(window.read(|shell| shell.pulse.fan_card.state.availability), Availability::NotEnabled);
+    window.picture("pulse-fans-setup");
+    window.run(baboon_app::Act::Pulse(PulseAct::Fans(FanAct::Enable)));
+    assert!(window.read(|shell| shell.pulse.fan_card.state.busy), "the click shows at once");
+    tick(&mut window, "the helper", &|shell| {
+        shell.pulse.fan_card.state.availability == Availability::Ready && !shell.pulse.fan_card.state.busy
+    });
+
+    // Manual: the switch moves on the click, the fan's own speed is what is asked for first.
+    window.run(baboon_app::Act::Pulse(PulseAct::Fans(FanAct::Manual { fan: 0, on: true })));
+    assert_eq!(window.read(|shell| shell.pulse.fan_card.pending.get(&0).copied()), Some(true));
+    tick(&mut window, "manual control", &|shell| shell.pulse.fan_card.state.manual_targets.get(&0) == Some(&2400));
+    assert!(window.read(|shell| shell.pulse.fan_card.pending.is_empty()));
+    // The slider stands where it is put, in the fan's own range; Set speed asks for it.
+    window.run(baboon_app::Act::Pulse(PulseAct::Fans(FanAct::Draft { fan: 0, rpm: 90_000 })));
+    assert_eq!(window.read(|shell| shell.pulse.fan_card.drafts.get(&0).copied()), Some(6000));
+    window.run(baboon_app::Act::Pulse(PulseAct::Fans(FanAct::Draft { fan: 0, rpm: 3650 })));
+    window.run(baboon_app::Act::Pulse(PulseAct::Fans(FanAct::Set(0))));
+    tick(&mut window, "the set speed", &|shell| {
+        shell.pulse.fan_card.state.manual_targets.get(&0) == Some(&3650) && !shell.pulse.fan_card.state.busy
+    });
+    window.picture("pulse-fans-manual");
+    assert!(sent.0.lock().unwrap().ends_with(&[Command::Set(0, 2400), Command::Set(0, 3650)]), "{:?}", sent.0.lock().unwrap());
+
+    // Automatic cooling's temperatures move by a degree and stay five apart; switched on,
+    // it takes the fan from the hand and holds it at full speed for a chip at 97 °C.
+    window.run(baboon_app::Act::Pulse(PulseAct::Fans(FanAct::Start(1))));
+    for _ in 0..30 {
+        window.run(baboon_app::Act::Pulse(PulseAct::Fans(FanAct::Full(-1))));
+    }
+    assert_eq!(window.read(|shell| (shell.pulse.settings.cooling.start_celsius, shell.pulse.settings.cooling.full_celsius)), (76, 81));
+    window.run(baboon_app::Act::Pulse(PulseAct::AutoCooling(true)));
+    tick(&mut window, "cooling to engage", &|shell| {
+        let state = &shell.pulse.fan_card.state;
+        state.cooling.engaged && state.cooling.targets.get(&0) == Some(&6000)
+    });
+    window.picture("pulse-fans-cooling");
+    // A speed by hand is not taken while it runs.
+    let before = sent.0.lock().unwrap().len();
+    window.run(baboon_app::Act::Pulse(PulseAct::Fans(FanAct::Maximum(0))));
+    tick(&mut window, "the click to settle", &|shell| !shell.pulse.fan_card.state.busy);
+    assert_eq!(sent.0.lock().unwrap().len(), before);
+
+    // Off: the fan goes back to macOS. Then fan control is removed, and the card offers it again.
+    window.run(baboon_app::Act::Pulse(PulseAct::AutoCooling(false)));
+    tick(&mut window, "cooling to stop", &|shell| {
+        !shell.pulse.fan_card.state.cooling.running && shell.pulse.fan_card.state.manual_targets.is_empty()
+    });
+    assert!(matches!(sent.0.lock().unwrap().last(), Some(Command::Automatic(0) | Command::Restore)));
+    window.run(baboon_app::Act::Pulse(PulseAct::Fans(FanAct::Panel(true))));
+    window.run(baboon_app::Act::Pulse(PulseAct::Fans(FanAct::Remove)));
+    tick(&mut window, "fan control to go", &|shell| {
+        shell.pulse.fan_card.state.availability == Availability::NotEnabled && !shell.pulse.fan_card.state.busy
+    });
+    assert!(window.read(|shell| !shell.pulse.fan_card.panel));
+    window.settle();
+    let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(base.join("home/state.json")).unwrap()).unwrap();
+    assert_eq!(kept["settings"]["pulseDeck"]["cooling"], json!({ "enabled": false, "startCelsius": 76, "fullCelsius": 81 }));
+    window.update(|shell, _| {
+        if let Some(mut worker) = shell.pulse.fan_card.worker.take() {
+            worker.shutdown();
+        }
+    });
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 #[test]
 fn the_pulse_deck_reads_while_it_shows_and_pauses_when_it_does_not() {
     use baboon_app::pulse::PulseAct;

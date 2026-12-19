@@ -114,6 +114,28 @@ fn main() {
                 shell.docked.desktop = Some(std::sync::Arc::new(std::sync::Mutex::new(Box::new(baboon_app::docked::Mac))));
                 shell.pulse.reader = Some(Box::new(|| Box::new(baboon_core::system::Reader::default())));
                 shell.pulse.battery_reader = Some(std::sync::Arc::new(baboon_core::bluetooth::system_profile));
+                // The fans' owner: the helper's client and registration, and a reader of its own for
+                // automatic cooling's reading (the chip's sensors and the fans, no counters).
+                {
+                    use baboon_core::pulse::{fan_wire, fan_worker, fans};
+                    use baboon_core::system::Reading;
+                    let control = fans::FanControl::new(
+                        Box::new(fan_wire::Client::privileged()),
+                        Box::new(fan_wire::SystemService),
+                        fans::Availability::NotEnabled,
+                    );
+                    let mut reader = baboon_core::system::Reader::default();
+                    shell.pulse.fan_card.worker = Some(fan_worker::FanWorker::start(
+                        control,
+                        fan_worker::Senses {
+                            uptime: baboon_core::system::uptime,
+                            wall: baboon_core::time::now_seconds,
+                            under_pressure: baboon_core::system::under_thermal_pressure,
+                            sample: Box::new(move || reader.cooling_sample()),
+                            open_approval: Some(fan_wire::open_approval),
+                        },
+                    ));
+                }
                 // The one thing on the deck that leaves the Mac: a zone's coordinates, for its sky.
                 shell.pulse.weather_service =
                     Some(std::sync::Arc::new(std::sync::Mutex::new(Box::new(baboon_core::weather::OpenMeteo::default()))));

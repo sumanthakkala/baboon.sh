@@ -43,6 +43,7 @@ pub mod project_sheet;
 pub mod pulls;
 pub mod pulse;
 pub mod pulse_clock;
+pub mod pulse_fans;
 pub mod repo_sheets;
 pub mod repos;
 pub mod review_pane;
