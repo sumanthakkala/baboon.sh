@@ -9,6 +9,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub mod deck;
+pub mod fans;
 pub mod thermal;
 
 fn flag(value: &Value, key: &str, default: bool) -> bool {
