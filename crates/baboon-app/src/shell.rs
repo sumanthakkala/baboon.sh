@@ -267,6 +267,8 @@ pub enum Act {
     },
     /// Quitting, and the question about unsaved files.
     Quit(crate::app_menu::QuitAct),
+    /// The menu bar panel: its page, the window brought forward, the app ended.
+    MenuBar(crate::menubar::MenuBarAct),
     /// A key or a menu command for the panes of the tab in front.
     PaneKey(crate::app_menu::PaneKey),
     /// The terminal chooser and the top bar's terminal menu.
@@ -409,6 +411,8 @@ pub struct Shell {
     /// What processes started elsewhere print, by pid, while their page has a tab.
     pub outputs: std::collections::HashMap<i32, crate::process::Output>,
     pub menu: Option<Menu>,
+    /// The panel under the menu bar's item.
+    pub menu_bar: crate::menubar::MenuBar,
     /// The filter's field in the top bar.
     pub filter: Entity<TextInput>,
     /// The theme was changed by a click here: the fields take its colours at the next draw.
@@ -494,6 +498,7 @@ impl Shell {
             graphs: Default::default(),
             outputs: Default::default(),
             menu: None,
+            menu_bar: crate::menubar::MenuBar::default(),
             filter,
             theme_changed: false,
             focus: cx.focus_handle(),
@@ -720,10 +725,15 @@ impl Shell {
 
     pub fn open_menu(&mut self, position: Point<Pixels>, items: Vec<MenuItem>, cx: &mut Context<Self>) {
         self.menu = Some(Menu { position, items, open: None });
+        self.menu_bar.menu_here = false;
         cx.notify();
     }
 
     pub fn run(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
+        // Asked for in the menu bar's panel, done in the app's window.
+        if self.hand_to_window(&act, window, cx) {
+            return;
+        }
         // Going anywhere else in the window puts the settings away.
         if self.settings.open
             && matches!(
@@ -973,6 +983,7 @@ impl Shell {
                 self.terminal_act(crate::terminal_chooser::TerminalAct::OpenAt(paths), cx);
                 return;
             }
+            Act::MenuBar(act) => self.menu_bar_act(act, window, cx),
             Act::Quit(act) => {
                 self.quit_act(act, cx);
                 return;
@@ -1316,6 +1327,9 @@ impl Render for Shell {
             let handle = view.read(cx).focus.clone();
             window.focus(&handle, cx);
         }
+        if self.menu_bar.alone {
+            return crate::menubar::alone(self, false, window, cx);
+        }
         let palette = self.palette.clone();
         let content = match &self.selection.workbench {
             // Settings take the window's content while they are open; the tabs wait behind.
@@ -1405,6 +1419,8 @@ impl Render for Shell {
             .children(crate::indicators::overlay(self, cx))
             .children(crate::pod_menu::overlay(self, cx))
             .children(crate::app_menu::overlay(self, cx))
-            .children(self.menu.as_ref().map(|menu| crate::menu::overlay(menu, &palette, cx)))
+            // A menu opened in the menu bar's panel is drawn there.
+            .children(self.menu.as_ref().filter(|_| !self.menu_bar.menu_here).map(|menu| crate::menu::overlay(menu, &palette, cx)))
+            .into_any_element()
     }
 }

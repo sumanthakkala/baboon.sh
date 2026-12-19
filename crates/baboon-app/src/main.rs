@@ -7,6 +7,14 @@ use futures::StreamExt;
 use gpui::{point, prelude::*, px, size, App, Bounds, TitlebarOptions, WindowBounds, WindowOptions};
 use std::sync::{Arc, Mutex};
 
+/// The picture the menu bar's item is drawn with: the bundle's, or the repository's when the
+/// app is run from a build folder.
+fn menu_bar_icon() -> Option<std::path::PathBuf> {
+    let bundled = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/MenuBarIcon.png")));
+    let built = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/MenuBarIcon.png");
+    bundled.into_iter().chain([built]).find(|path| path.is_file())
+}
+
 fn main() {
     // Opened from anywhere, often inside a pod's folder: an app that stayed there would hold
     // the folder, and be one of the things a delete stops.
@@ -32,6 +40,8 @@ fn main() {
     // With no token pasted in Settings, GitHub's is the `gh` CLI's own sign-in.
     api.github_access.use_cli = true;
     let selection = api.window();
+    // An item in the menu bar, unless Settings says not: looked at when the app starts.
+    let in_menu_bar = api.engine.setting_at(&["showInMenuBar"]).and_then(|value| value.as_bool()).unwrap_or(true);
     let first = Snapshot::of(&api);
     let api = Arc::new(Mutex::new(api));
 
@@ -55,7 +65,8 @@ fn main() {
     gpui_platform::application().with_assets(baboon_app::icons::Assets).run(move |cx: &mut App| {
         baboon_app::shell::bind(cx);
         cx.set_menus(baboon_app::app_menu::menus());
-        // There is no menu bar item to come back from yet: the window closed is the app done.
+        // The window's close button hides the app while its item is in the menu bar (see
+        // `watch_close`); a window really gone, with none left, is the app done.
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -73,7 +84,7 @@ fn main() {
             window_min_size: Some(size(px(720.0), px(480.0))),
             ..Default::default()
         };
-        cx.open_window(options, move |window, cx| {
+        let opened = cx.open_window(options, move |window, cx| {
             cx.new(|cx| {
                 let mut shell = Shell::new(first, selection, Some(store.clone()), window, cx);
                 shell.quits = true;
@@ -116,8 +127,20 @@ fn main() {
                 .detach();
                 shell
             })
+        });
+        cx.spawn(async move |cx| match opened.await {
+            Ok(window) => {
+                if in_menu_bar {
+                    cx.update(|cx| {
+                        if let Ok(shell) = window.entity(cx) {
+                            baboon_app::menubar_native::install(shell, window.into(), menu_bar_icon(), cx);
+                        }
+                    });
+                }
+            }
+            Err(error) => eprintln!("Baboon.sh: {error}"),
         })
-        .detach_and_log_err(cx);
+        .detach();
         cx.activate(true);
     });
 }

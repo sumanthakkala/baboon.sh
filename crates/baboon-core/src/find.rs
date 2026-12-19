@@ -70,6 +70,8 @@ pub fn summary(current: Option<usize>, count: usize, query: &str) -> String {
 }
 
 #[cfg(test)]
+// A list of places with one place in it is what these tests mean to write.
+#[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
 

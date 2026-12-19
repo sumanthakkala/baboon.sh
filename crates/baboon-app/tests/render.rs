@@ -673,6 +673,52 @@ fn a_worktree_wears_its_pull_request_its_lock_and_its_windows_wherever_it_is_sho
 }
 
 #[test]
+fn the_menu_bar_panel_lists_pods_and_repositories_and_acts_on_them() {
+    use baboon_app::menubar::MenuBarAct;
+    let snapshot = with_repositories(badged("cursor-dark"));
+    let target = pod_target(&snapshot);
+    let mut window = Driven::open(460.0, 760.0, snapshot, |shell| shell.menu_bar.alone = true);
+    window.picture("menubar-pods");
+    // The panel's page is its own: Repositories here moves nothing in the window.
+    window.run(baboon_app::Act::MenuBar(MenuBarAct::Section(MainView::Repos)));
+    assert_eq!(window.read(|shell| (shell.menu_bar.section, shell.selection.main_view)), (MainView::Repos, MainView::Pods));
+    window.picture("menubar-repos");
+    window.run(baboon_app::Act::MenuBar(MenuBarAct::Section(MainView::GitOps)));
+    window.picture("menubar-gitops");
+    // A page the popover has no room for is one click away, in the window.
+    window.run(baboon_app::Act::MenuBar(MenuBarAct::ShowInWindow(MainView::GitOps)));
+    assert_eq!(window.read(|shell| shell.selection.main_view), MainView::GitOps);
+    window.run(baboon_app::Act::ShowMainView(MainView::Pods));
+    // A click on a section's glyph shows it; back to the pods.
+    window.click(143.0, 67.0);
+    assert_eq!(window.read(|shell| shell.menu_bar.section), MainView::Repos);
+    window.click(57.0, 67.0);
+    assert_eq!(window.read(|shell| shell.menu_bar.section), MainView::Pods);
+    // The "…" of a row is the pod's own menu, drawn in the panel; picking from it acts.
+    window.click(381.0, 163.0);
+    let titles = window.read(|shell| {
+        shell
+            .menu
+            .as_ref()
+            .map(|menu| menu.items.iter().map(|item| item.title().to_string()).filter(|title| !title.is_empty()).collect::<Vec<_>>())
+    });
+    let titles = titles.expect("the pod's menu");
+    assert!(titles.iter().any(|title| title == "Delete Pod…") && titles.iter().any(|title| title.contains("Minimize")), "{titles:?}");
+    window.picture("menubar-menu");
+    window.run(baboon_app::Act::DismissMenu);
+    // A button of the row acts and goes no further: the pod is not opened by it.
+    window.click(408.0, 163.0);
+    assert_eq!(window.read(|shell| shell.selection.workbench.clone()), None);
+    // New Pod is the window's sheet.
+    window.click(119.0, 110.0);
+    assert!(window.read(|shell| matches!(shell.sheet, Some(baboon_app::sheets::Sheet::NewPod(_)))));
+    window.run(baboon_app::Act::Sheet(baboon_app::sheets::SheetAct::Dismiss));
+    // The row itself opens the pod, in the window.
+    window.click(160.0, 163.0);
+    assert_eq!(window.read(|shell| shell.selection.workbench.clone()), Some(target));
+}
+
+#[test]
 fn a_strip_tab_dragged_along_the_strip_moves_and_down_into_the_window_opens_beside() {
     let snapshot = busy("cursor-dark");
     let pod = pod_target(&snapshot);

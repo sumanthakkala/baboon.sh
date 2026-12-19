@@ -27,6 +27,9 @@ pub mod input;
 pub mod jump;
 pub mod markdown;
 pub mod menu;
+pub mod menubar;
+#[cfg(target_os = "macos")]
+pub mod menubar_native;
 pub mod pane_drag;
 pub mod pod_menu;
 pub mod pods;

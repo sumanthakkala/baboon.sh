@@ -183,6 +183,9 @@ impl Shell {
 
     pub fn quit_act(&mut self, act: QuitAct, cx: &mut Context<Self>) {
         match act {
+            // With the item in the menu bar, ⌘Q puts the window away and the app stays: the
+            // panel's Quit is the one that ends it.
+            QuitAct::Ask if self.menu_bar.installed => cx.hide(),
             QuitAct::Ask => {
                 if self.may_quit(cx) {
                     self.quit_now(cx);
@@ -323,7 +326,18 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
 /// The window's close button asks the same question as Quit.
 pub fn watch_close(window: &mut Window, cx: &mut Context<Shell>) {
     let this = cx.entity().downgrade();
-    window.on_window_should_close(cx, move |_, cx| this.update(cx, |shell, cx| shell.may_quit(cx)).unwrap_or(true));
+    window.on_window_should_close(cx, move |_, cx| {
+        this.update(cx, |shell, cx| {
+            // The app lives on in the menu bar: the window is hidden, not closed, and comes
+            // back as it was.
+            if shell.menu_bar.installed {
+                cx.hide();
+                return false;
+            }
+            shell.may_quit(cx)
+        })
+        .unwrap_or(true)
+    });
 }
 
 #[cfg(test)]

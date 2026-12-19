@@ -578,7 +578,7 @@ fn tile(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
 }
 
 /// A ticket's colour by where it stands in its workflow.
-fn issue_tint(palette: &Palette, state_type: &str) -> gpui::Hsla {
+pub(crate) fn issue_tint(palette: &Palette, state_type: &str) -> gpui::Hsla {
     match state_type {
         "started" => palette.yellow(),
         "completed" => palette.green(),

@@ -24,6 +24,11 @@ serde_json.workspace = true
 unicode-segmentation = "1"
 uuid.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", features = ["NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSControl", "NSView", "NSResponder", "NSImage", "NSWindow", "NSScreen", "NSGraphics"] }
+objc2-foundation = { version = "0.3.2", features = ["NSString", "NSGeometry", "NSObject"] }
+
 [dev-dependencies]
 gpui = { version = "0.3.0", features = ["test-support"] }
 gpui_platform = { version = "0.3.0", features = ["runtime_shaders", "test-support"] }
