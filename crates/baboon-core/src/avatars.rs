@@ -69,6 +69,12 @@ impl Avatars {
         self.kept.len()
     }
 
+    /// Nothing is on its way and nothing waits: a burst has landed whole, and what arrived can
+    /// be published without waiting out the delay.
+    pub fn is_idle(&self) -> bool {
+        self.in_flight.is_empty() && self.queued.is_empty()
+    }
+
     /// Puts a picture in place without fetching it: for a test, or a render of the table.
     pub fn store(&mut self, picture: Vec<u8>, login: &str) {
         let key = login.to_lowercase();

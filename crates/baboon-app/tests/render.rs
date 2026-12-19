@@ -3218,9 +3218,27 @@ fn git_ops_lists_pull_requests_in_bands_and_what_asks_for_a_review() {
     api.github_api = server.url.clone();
     api.engine.refresh();
     let mut window = Driven::open_live(1500.0, 900.0, api);
+    // The people's pictures come from a stand-in too: one for "me", none for anyone else.
+    let pictures = baboon_core::http::standin::StandIn::serve(|asked| match asked.path() {
+        "/me.png" => (
+            200,
+            "image/svg+xml",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#e91e63"/></svg>"##.into(),
+        ),
+        _ => (404, "text/plain", "Not Found".into()),
+    });
+    let from = pictures.url.clone();
+    window.update(move |shell, _| shell.faces.base = Some(from));
     window.run(baboon_app::Act::ShowMainView(MainView::GitOps));
     window.run(baboon_app::Act::Pulls(PullsAct::Show { all: false }));
     window.until("the pull requests", |shell| !shell.pulls.loading && !shell.pulls.board.viewer.is_empty());
+    // A row never fetches: the board asked once for each person it lists, and the one picture
+    // there is has been published.
+    window.until("the author's picture", |shell| shell.faces.image("me").is_some());
+    assert_eq!(window.read(|shell| (shell.faces.count(), shell.faces.image("robin").is_some())), (1, false));
+    let asked: Vec<String> = pictures.asked().iter().map(|asked| asked.path().to_string()).collect();
+    assert_eq!(asked.iter().filter(|path| *path == "/me.png").count(), 1, "{asked:?}");
+    assert!(asked.contains(&"/robin.png".to_string()), "{asked:?}");
     let numbers = |shell: &Shell| {
         shell
             .pulls
@@ -4811,8 +4829,9 @@ fn the_fans_card_sets_a_speed_by_hand_and_automatic_cooling_takes_the_fans_over(
     // Manual: the switch moves on the click, the fan's own speed is what is asked for first.
     window.run(baboon_app::Act::Pulse(PulseAct::Fans(FanAct::Manual { fan: 0, on: true })));
     assert_eq!(window.read(|shell| shell.pulse.fan_card.pending.get(&0).copied()), Some(true));
-    tick(&mut window, "manual control", &|shell| shell.pulse.fan_card.state.manual_targets.get(&0) == Some(&2400));
-    assert!(window.read(|shell| shell.pulse.fan_card.pending.is_empty()));
+    tick(&mut window, "manual control", &|shell| {
+        shell.pulse.fan_card.state.manual_targets.get(&0) == Some(&2400) && shell.pulse.fan_card.pending.is_empty()
+    });
     // The slider stands where it is put, in the fan's own range; Set speed asks for it.
     window.run(baboon_app::Act::Pulse(PulseAct::Fans(FanAct::Draft { fan: 0, rpm: 90_000 })));
     assert_eq!(window.read(|shell| shell.pulse.fan_card.drafts.get(&0).copied()), Some(6000));

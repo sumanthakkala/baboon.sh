@@ -454,6 +454,8 @@ pub struct Shell {
     pub unfolded: HashSet<Uuid>,
     /// What is folded or unfolded in the Workbench's sidebar, by a key per head.
     pub folds: HashSet<String>,
+    /// GitHub's pictures of the people on the pull-request board.
+    pub faces: crate::pulls::Faces,
     /// The explorer's icon theme, when the app was built with it.
     pub file_icons: Option<crate::files::FileIcons>,
     /// The sidebar's rows, scrolled by hand and, once, to a file that was just revealed.
@@ -643,6 +645,7 @@ impl Shell {
             gitops: crate::gitops::GitOpsView::default(),
             // Git Ops opens on the pull requests across every project.
             pulls: crate::pulls::PullsView { all: true, ..Default::default() },
+            faces: crate::pulls::Faces::default(),
             file_icons: None,
             sidebar_scroll: gpui::ScrollHandle::new(),
             sidebar_reveal: std::cell::RefCell::new(None),

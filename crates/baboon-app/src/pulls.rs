@@ -18,6 +18,8 @@ use baboon_core::review_settings::Mode;
 use baboon_core::reviews::People;
 use baboon_server::api::{PullBoard, PullRow};
 use gpui::{div, prelude::*, AnyElement, Context, Div, FontWeight, Hsla, MouseButton, SharedString, Window};
+use std::collections::HashMap;
+use std::sync::Arc;
 
 /// A list younger than this is shown as it is while the page is up.
 const FRESH_FOR: f64 = 120.0;
@@ -72,7 +74,127 @@ impl PullsView {
     }
 }
 
+/// GitHub's pictures of the people on the board (see `baboon_core::avatars` for the store:
+/// its key, its bounds, and how often a missing picture is asked for again). A row never
+/// fetches: the board asks for the logins it lists when it is redrawn, and a row reads what
+/// has arrived.
+#[derive(Default)]
+pub struct Faces {
+    pub store: baboon_core::avatars::Avatars,
+    /// Where pictures are asked for: GitHub in the running app. None under test, where
+    /// nothing is asked for unless the test points this at its stand-in.
+    pub base: Option<String>,
+    /// The published pictures as the window draws them, made once when they are published
+    /// and dropped with the store's own entry.
+    images: HashMap<String, Arc<gpui::Image>>,
+}
+
+impl Faces {
+    /// The picture of a login, when it has arrived.
+    pub fn image(&self, login: &str) -> Option<Arc<gpui::Image>> {
+        self.images.get(&login.to_lowercase()).cloned()
+    }
+
+    pub fn count(&self) -> usize {
+        self.images.len()
+    }
+}
+
+/// What kind of picture the bytes are, by how they begin: GitHub answers `.png` with whatever
+/// the account uploaded.
+fn picture_format(bytes: &[u8]) -> Option<gpui::ImageFormat> {
+    use gpui::ImageFormat;
+    match bytes {
+        [0x89, b'P', b'N', b'G', ..] => Some(ImageFormat::Png),
+        [0xff, 0xd8, ..] => Some(ImageFormat::Jpeg),
+        [b'G', b'I', b'F', ..] => Some(ImageFormat::Gif),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some(ImageFormat::Webp),
+        _ if bytes.starts_with(b"<svg") || bytes.starts_with(b"<?xml") => Some(ImageFormat::Svg),
+        _ => None,
+    }
+}
+
+/// A person's picture cut to a circle, when it has arrived.
+fn face(shell: &Shell, login: &str, size: f32) -> Option<AnyElement> {
+    let image = shell.faces.image(login)?;
+    Some(gpui::img(image).flex_none().size(pt(size)).rounded_full().into_any_element())
+}
+
 impl Shell {
+    /// Every login the board lists: authors, and who is asked or has answered.
+    fn board_logins(&self) -> Vec<String> {
+        let mut logins: Vec<String> = self
+            .pulls
+            .rows()
+            .filter_map(|row| row.entry.people.as_ref())
+            .flat_map(|people| std::iter::once(people.author.clone()).chain(people.reviewer_names()))
+            .map(|login| login.to_lowercase())
+            .collect();
+        logins.sort();
+        logins.dedup();
+        logins
+    }
+
+    /// Asks for the pictures of the people the board now lists that are not here yet.
+    fn prefetch_faces(&mut self, cx: &mut Context<Self>) {
+        if self.faces.base.is_none() {
+            return;
+        }
+        let logins = self.board_logins();
+        let start = self.faces.store.prefetch(logins.iter().map(String::as_str), baboon_core::time::now_seconds());
+        self.start_faces(start, cx);
+    }
+
+    fn start_faces(&mut self, logins: Vec<String>, cx: &mut Context<Self>) {
+        let Some(base) = self.faces.base.clone() else { return };
+        for login in logins {
+            let base = base.clone();
+            cx.spawn(async move |this, cx| {
+                let asked = login.clone();
+                let picture = cx.background_executor().spawn(async move { baboon_core::avatars::download(&base, &asked) }).await;
+                let schedule = this
+                    .update(cx, |shell: &mut Shell, cx| {
+                        let (next, schedule) = shell.faces.store.finished(&login, picture, baboon_core::time::now_seconds());
+                        shell.start_faces(next, cx);
+                        // The last of a burst: everything that arrived is published at once.
+                        if shell.faces.store.is_idle() {
+                            shell.publish_faces(cx);
+                            return false;
+                        }
+                        schedule
+                    })
+                    .unwrap_or(false);
+                if schedule {
+                    // A burst's arrivals are published together, a moment after the first.
+                    let wait = std::time::Duration::from_secs_f64(baboon_core::avatars::FLUSH_DELAY);
+                    cx.background_executor().timer(wait).await;
+                    let _ = this.update(cx, |shell: &mut Shell, cx| shell.publish_faces(cx));
+                }
+            })
+            .detach();
+        }
+    }
+
+    /// Publishes what arrived: the rows have pictures to read, and are drawn again once.
+    pub fn publish_faces(&mut self, cx: &mut Context<Self>) {
+        if !self.faces.store.flush() {
+            return;
+        }
+        let logins = self.board_logins();
+        let store = &self.faces.store;
+        self.faces.images.retain(|login, _| store.avatar(login).is_some());
+        for login in logins {
+            if self.faces.images.contains_key(&login) {
+                continue;
+            }
+            let Some(bytes) = self.faces.store.avatar(&login) else { continue };
+            if let Some(format) = picture_format(&bytes) {
+                self.faces.images.insert(login, Arc::new(gpui::Image::from_bytes(format, bytes.to_vec())));
+            }
+        }
+        cx.notify();
+    }
+
     fn pulls_scope(&self) -> Scope {
         // A project picked and since removed is no scope: the selected one stands in.
         let picked = self.pulls.project.filter(|id| self.snapshot.project(*id).is_some()).or(self.snapshot.selected_project);
@@ -90,6 +212,7 @@ impl Shell {
             move |api| api.pull_board(scope, author.as_deref(), reviewer.as_deref()),
             |shell, board, cx| {
                 shell.pulls.board = board;
+                shell.prefetch_faces(cx);
                 cx.notify();
             },
         );
@@ -278,7 +401,8 @@ fn columns_now() -> Columns {
 }
 
 /// Who is asked and who has answered, three at most: a mark per standing.
-fn reviewers(palette: &Palette, people: &People) -> Div {
+fn reviewers(shell: &Shell, people: &People) -> Div {
+    let palette = &shell.palette;
     let asked = &people.requested;
     let answered = people
         .reviews
@@ -302,8 +426,16 @@ fn reviewers(palette: &Palette, people: &People) -> Div {
             _ => ("circle", palette.secondary()),
         };
         let short = name.rsplit('/').next().unwrap_or(name).to_string();
-        line =
-            line.child(div().flex().flex_none().items_center().gap(pt(3.0)).child(icon(glyph).size(pt(9.0)).text_color(tint)).child(short));
+        line = line.child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(pt(3.0))
+                .child(icon(glyph).size(pt(9.0)).text_color(tint))
+                .children(face(shell, name, baboon_core::avatars::SMALL_POINTS as f32))
+                .child(short),
+        );
     }
     if all.len() > 3 {
         line = line.child(div().text_color(palette.tertiary()).child(format!("+{}", all.len() - 3)));
@@ -454,8 +586,15 @@ fn row(shell: &Shell, row: &PullRow, all_projects: bool, cx: &mut Context<Shell>
             .flex()
             .flex_col()
             .gap(pt(2.0))
-            .child(div().truncate().text_size(pt(12.5)).font_weight(FontWeight::MEDIUM).child(people.author.clone()))
-            .child(reviewers(palette, people)),
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(pt(5.0))
+                    .children(face(shell, &people.author, baboon_core::avatars::REGULAR_POINTS as f32))
+                    .child(div().truncate().text_size(pt(12.5)).font_weight(FontWeight::MEDIUM).child(people.author.clone())),
+            )
+            .child(reviewers(shell, people)),
         None => div().text_color(palette.tertiary()).child("—"),
     }
     .flex_none()

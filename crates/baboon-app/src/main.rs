@@ -107,6 +107,7 @@ fn main() {
                 });
                 shell.sounds = true;
                 shell.file_icons = file_icons();
+                shell.faces.base = Some("https://github.com".to_string());
                 shell.asks_accessibility = true;
                 shell.sets_menus = true;
                 // Reset & Grant Again: macOS forgets what it holds for this identifier (an
