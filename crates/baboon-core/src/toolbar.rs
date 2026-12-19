@@ -95,6 +95,12 @@ pub fn stat_width(widest: &str) -> f32 {
     22.0 + widest.chars().count() as f32 * 7.4
 }
 
+/// A reading drawn as a chip per device (the Bluetooth batteries): each measured as a reading,
+/// a dash (one chip) while none reports.
+pub fn chips_width(widest: &str, chips: usize) -> f32 {
+    stat_width(widest) * chips.max(1) as f32
+}
+
 /// An icon button: its glyph and the ring around it.
 fn icon_button(glyph: f32) -> f32 {
     glyph + 12.0
@@ -243,6 +249,19 @@ mod tests {
             has_activity: false,
             zoom_percent: "100%".into(),
         }
+    }
+
+    #[test]
+    fn the_bluetooth_reading_is_measured_as_a_chip_per_device() {
+        let layout = Layout::new(Density::Wide);
+        let mut content = sample();
+        content.stats = vec![stat_width("100%")];
+        let without = layout.needs(1.0, &content).trailing;
+        content.stats.push(chips_width("100%", 0));
+        let none = layout.needs(1.0, &content).trailing;
+        assert!(none > without, "no device is one dash, measured as one chip");
+        content.stats[1] = chips_width("100%", 3);
+        assert!(layout.needs(1.0, &content).trailing > none + 80.0, "two more chips");
     }
 
     #[test]

@@ -288,6 +288,13 @@ impl TextArea {
         }
     }
 
+    /// The rows the field showed when last drawn: it grows with what is typed, up to
+    /// `max_rows`, then scrolls.
+    pub fn shown_rows(&self) -> Option<usize> {
+        let (laid, bounds) = (self.laid.as_ref()?, self.bounds?);
+        Some((bounds.size.height / laid.line_height).round() as usize)
+    }
+
     pub fn text(&self) -> &str {
         &self.content
     }

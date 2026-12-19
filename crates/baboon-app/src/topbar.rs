@@ -36,7 +36,7 @@ pub fn inventory(shell: &Shell) -> Inventory {
     Inventory {
         project_name: shell.snapshot.selected().map(|project| project.name.clone()).unwrap_or_else(|| "Baboon.sh".to_string()),
         clocks: crate::pulse::bar_faces(shell).iter().map(|face| crate::pulse::bar_clock_width(face, now)).collect(),
-        stats: crate::pulse::bar_stats(shell).iter().map(|stat| crate::pulse::bar_stat_width(*stat)).collect(),
+        stats: crate::pulse::bar_stats(shell).iter().map(|stat| crate::pulse::bar_stat_width(shell, *stat)).collect(),
         tab_titles: shell
             .selection
             .available

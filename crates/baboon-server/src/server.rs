@@ -185,7 +185,14 @@ pub fn start_routine_scheduler(api: Arc<Mutex<Api>>) {
     });
 }
 
-fn serve(mut stream: UnixStream, api: &Mutex<Api>) {
+fn serve(stream: UnixStream, api: &Mutex<Api>) {
+    serve_one(stream, |request| answer(request, api));
+}
+
+/// One connection: a request read to its newline, the answer written whole. Public for the
+/// socket tests, which answer with what they like.
+#[doc(hidden)]
+pub fn serve_one(mut stream: UnixStream, answer: impl FnOnce(&[u8]) -> Value) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
     let mut buffer = Vec::new();
@@ -203,8 +210,18 @@ fn serve(mut stream: UnixStream, api: &Mutex<Api>) {
             Err(_) => break,
         }
     }
-    let response = answer(&buffer, api);
-    let _ = stream.write_all(&framing::encode(&response));
+    let response = answer(&buffer);
+    let _ = send(&mut stream, &framing::encode(&response), Duration::from_secs(10));
+}
+
+/// Writes all of `bytes`, waiting for the reader whenever the socket's buffer is full: a large
+/// answer (thousands of sessions) is several buffers' worth, and a socket left non-blocking
+/// would give up at the first full one. The wait for each part is bounded by `timeout`.
+pub fn send(stream: &mut UnixStream, bytes: &[u8], timeout: Duration) -> std::io::Result<()> {
+    stream.set_nonblocking(false)?;
+    stream.set_write_timeout(Some(timeout))?;
+    stream.write_all(bytes)?;
+    stream.flush()
 }
 
 fn answer(request: &[u8], api: &Mutex<Api>) -> Value {

@@ -68,3 +68,14 @@ pub trait Tipped: StatefulInteractiveElement + Sized {
 }
 
 impl<E: StatefulInteractiveElement + Sized> Tipped for E {}
+
+#[cfg(test)]
+mod wait_tests {
+    use super::DELAY;
+
+    #[test]
+    fn the_wait_is_short_but_not_instant() {
+        assert!(DELAY.as_secs_f64() < 0.4, "short enough to feel like an answer");
+        assert!(DELAY.as_secs_f64() > 0.15, "long enough that crossing a row of icons flashes none of them");
+    }
+}

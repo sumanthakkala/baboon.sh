@@ -62,3 +62,51 @@ fn a_socket_file_taken_away_is_bound_again_and_a_stopped_server_returns() {
     }
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn a_large_answer_arrives_whole() {
+    // Three thousand sessions' worth: several of the socket's buffers.
+    let big: Vec<serde_json::Value> =
+        (0..3000).map(|index| json!({ "id": format!("session-{index}"), "title": "x".repeat(100) })).collect();
+    let socket = std::path::PathBuf::from(format!("/tmp/bbn-big-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&socket);
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let answer = big.clone();
+    let serving = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        baboon_server::server::serve_one(stream, move |request| {
+            let asked: serde_json::Value = serde_json::from_slice(request).unwrap();
+            json!({ "id": asked["id"], "result": answer })
+        });
+    });
+    let got = Client::new(socket.clone()).call("list", json!({}), Duration::from_secs(30)).unwrap();
+    serving.join().unwrap();
+    let got = got.as_array().unwrap();
+    assert_eq!(got.len(), 3000);
+    assert_eq!(got.last().unwrap()["id"], "session-2999");
+    let _ = std::fs::remove_file(&socket);
+}
+
+#[test]
+fn a_write_waits_for_a_full_buffer_rather_than_giving_up() {
+    use std::io::Read;
+    let (mut writer, mut reader) = std::os::unix::net::UnixStream::pair().unwrap();
+    // As a socket handed over non-blocking would be: the first full buffer would be an error.
+    writer.set_nonblocking(true).unwrap();
+    let payload = vec![b'a'; 500_000];
+    let reading = std::thread::spawn(move || {
+        let mut got = 0;
+        let mut chunk = [0u8; 4096];
+        while got < 500_000 {
+            std::thread::sleep(Duration::from_millis(1));
+            match reader.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => got += n,
+            }
+        }
+        got
+    });
+    baboon_server::server::send(&mut writer, &payload, Duration::from_secs(20)).unwrap();
+    drop(writer);
+    assert_eq!(reading.join().unwrap(), 500_000);
+}

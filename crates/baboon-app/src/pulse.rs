@@ -456,8 +456,12 @@ pub fn bar_reading_line(shell: &Shell, stat: Stat) -> String {
 }
 
 /// The room a reading takes in the top bar: its glyph, the widest value it can show, the gap.
-pub fn bar_stat_width(stat: Stat) -> f32 {
-    baboon_core::toolbar::stat_width(stat.widest())
+pub fn bar_stat_width(shell: &Shell, stat: Stat) -> f32 {
+    match stat {
+        // A chip per device that reports, as the bar draws them.
+        Stat::Bluetooth => baboon_core::toolbar::chips_width(stat.widest(), shell.pulse.bluetooth.reporting().len()),
+        _ => baboon_core::toolbar::stat_width(stat.widest()),
+    }
 }
 
 /// The clocks the top bar shows, when the deck's tab is on and the setting asks for them.

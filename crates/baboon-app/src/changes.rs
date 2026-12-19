@@ -1083,6 +1083,10 @@ pub fn commit_footer_path(
 /// message, then one full-width button under it saying what it will take and where, the agent
 /// that can write the message, and what went wrong. Nothing until the repository's changes are
 /// read.
+/// The commit box's floor, two lines with its inset, and its ceiling, four: about twice the floor.
+pub const COMMIT_LEAST: f32 = 44.0;
+pub const COMMIT_MOST: f32 = 96.0;
+
 pub fn commit_footer(shell: &Shell, path: &str, repo: &str, cx: &mut Context<Shell>) -> Option<Div> {
     let palette = &shell.palette;
     let state = shell.changes.get(path)?;
@@ -1109,7 +1113,15 @@ pub fn commit_footer(shell: &Shell, path: &str, repo: &str, cx: &mut Context<She
         // Two lines to start with, up to four as the message grows; past that it scrolls, so the
         // list of changed files above is never squeezed out by an essay.
         .child(
-            div().flex_1().min_w_0().min_h(pt(44.0)).max_h(pt(96.0)).overflow_hidden().px(pt(9.0)).py(pt(5.0)).child(state.message.clone()),
+            div()
+                .flex_1()
+                .min_w_0()
+                .min_h(pt(COMMIT_LEAST))
+                .max_h(pt(COMMIT_MOST))
+                .overflow_hidden()
+                .px(pt(9.0))
+                .py(pt(5.0))
+                .child(state.message.clone()),
         );
     if let Some(tool) = tool {
         let help = if state.writing {

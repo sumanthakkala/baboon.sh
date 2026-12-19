@@ -2809,6 +2809,24 @@ fn the_commit_message_is_several_lines_and_an_installed_agent_writes_it_from_the
     assert_eq!(window.update(move |shell, cx| shell.changes[&at].message.read(cx).text().to_string()), "first line\nsecond");
     assert_eq!(git(&folder, &["log", "--format=%s"]).trim(), "first");
     window.picture("commit-footer-lines");
+    // The box: two lines to start with, growing with what is typed to four, then scrolling.
+    let rows = |window: &mut Driven| {
+        let at = path.clone();
+        window.update(move |shell, cx| shell.changes[&at].message.read(cx).shown_rows())
+    };
+    assert_eq!(rows(&mut window), Some(2));
+    window.keys("enter");
+    window.type_text("third");
+    assert_eq!(rows(&mut window), Some(3));
+    for _ in 0..6 {
+        window.keys("enter");
+        window.type_text("more");
+    }
+    assert_eq!(rows(&mut window), Some(4), "a long message scrolls rather than pushing the file list out");
+    let ratio = baboon_app::changes::COMMIT_MOST / baboon_app::changes::COMMIT_LEAST;
+    assert!((ratio - 2.18).abs() < 0.3, "the ceiling is about twice the floor");
+    let at = path.clone();
+    window.update(move |shell, cx| shell.changes[&at].message.update(cx, |field, cx| field.set_text("first line\nsecond", cx)));
 
     // The agent's button: the message comes back cleaned of its fence, in place of what was typed.
     window.run(baboon_app::Act::WriteCommitMessage { path: path.clone() });
@@ -8656,4 +8674,33 @@ fn settings_open_in_a_window_of_their_own_and_go_with_it() {
     window.run(baboon_app::Act::Settings(SettingsAct::Close));
     assert!(window.read(|shell| !shell.settings.open && shell.settings_window().is_none()));
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn a_hosted_terminal_on_screen_is_as_seen_as_its_conversation() {
+    use baboon_core::attention::{Event, Kind};
+    let mut snapshot = busy("cursor-dark");
+    let api = snapshot.groups[0].pods[0].members[0].worktree.path.clone();
+    // The session in the app's own terminal stopped while the user was on another page.
+    let hosted = snapshot.running[&api].iter().filter_map(|item| item.session.clone()).find(|session| session.session_id == "s1").unwrap();
+    let event = Event {
+        session_id: hosted.id(),
+        kind: Kind::Finished,
+        provider: hosted.provider,
+        title: hosted.title.clone(),
+        worktree_path: api.clone(),
+        at: baboon_core::time::now_seconds() - 30.0,
+    };
+    snapshot.attention = vec![event];
+    let target = pod_target(&snapshot);
+    let mut window = Driven::open(1400.0, 900.0, snapshot, |_| {});
+    // Its pod's tab, on the Overview: the terminal is not on screen, the mark stays.
+    window.run(baboon_app::Act::SelectTab(target));
+    window.run(baboon_app::Act::Tick);
+    assert_eq!(window.read(|shell| shell.snapshot.attention.len()), 1, "the Overview is not the terminal");
+    // The terminal's page shown: seeing it clears the mark, as its conversation would.
+    let terminal = baboon_core::panes::Page::Terminal { id: Uuid::parse_str(TERMINAL).unwrap() };
+    window.run(baboon_app::Act::Open { page: terminal, beside: false });
+    window.run(baboon_app::Act::Tick);
+    assert!(window.read(|shell| shell.snapshot.attention.is_empty()));
 }

@@ -44,6 +44,20 @@ fn make_repo(root: &Path, name: &str) {
     git(&dir, &["commit", "-q", "-m", "first"]);
 }
 
+/// An API over the state in `home`, refreshed, reading agents' logs from `home` alone.
+fn open_api(home: &Path) -> Api {
+    let mut engine = Engine::open(home).unwrap();
+    engine.refresh();
+    // The agents' logs are read from the disposable home, never the real one.
+    let mut scanner = baboon_core::sessions::Scanner::new(home.to_path_buf(), Some(home.join("session-ties.json")));
+    scanner.claude_config = None;
+    scanner.codex_home = None;
+    scanner.crush_global = home.join(".local/share/crush");
+    let mut api = Api::with_scanner(engine, scanner);
+    api.hosting = bare_shells();
+    api
+}
+
 impl Fixture {
     /// A project "Demo" with repositories `api` and `web`, both pre-selected for new pods.
     fn new(label: &str) -> Fixture {
@@ -65,16 +79,13 @@ impl Fixture {
             "pods": []
         });
         std::fs::write(home.join("state.json"), serde_json::to_vec(&state).unwrap()).unwrap();
-        let mut engine = Engine::open(&home).unwrap();
-        engine.refresh();
-        // The agents' logs are read from the disposable home, never the real one.
-        let mut scanner = baboon_core::sessions::Scanner::new(home.clone(), Some(home.join("session-ties.json")));
-        scanner.claude_config = None;
-        scanner.codex_home = None;
-        scanner.crush_global = home.join(".local/share/crush");
-        let mut api = Api::with_scanner(engine, scanner);
-        api.hosting = bare_shells();
+        let api = open_api(&home);
         Fixture { root, home, api }
+    }
+
+    /// The API opened again from what is saved, as a relaunch would.
+    fn reopen(&mut self) {
+        self.api = open_api(&self.home);
     }
 
     fn call(&mut self, tool: &str, args: Value) -> Result<Value, String> {
@@ -1201,4 +1212,68 @@ fn the_workbench_opens_on_a_pod_or_a_folder_and_remembers_its_tabs() {
     ask(&mut f, "workbench.close", json!({})).unwrap();
     let saved = f.saved();
     assert_eq!((saved["tabs"].clone(), saved.get("activeTab").cloned()), (json!([]), None));
+}
+
+#[test]
+fn every_project_in_scope_lists_its_pods_and_a_row_from_another_is_acted_on_by_its_path() {
+    use baboon_core::pods_page::ProjectScope;
+    let mut f = Fixture::new("scope");
+    // A second root with one repository and a worktree made by hand, the way a pod is.
+    let other = f.root.parent().unwrap().join("other");
+    make_repo(&other, "svc");
+    std::fs::create_dir_all(other.join("svc.worktrees")).unwrap();
+    let hand_made = other.join("svc.worktrees/svc.demo-2");
+    git(&other.join("svc"), &["worktree", "add", "-q", "-b", "me/demo-2", hand_made.to_str().unwrap()]);
+    let mut state = f.saved();
+    state["projects"].as_array_mut().unwrap().push(json!({
+        "id": "22222222-2222-2222-2222-222222222222", "name": "B", "rootPath": other, "createdAt": "2026-12-18T00:00:00Z",
+        "fetchBeforeCreate": false, "worktreesSuffix": ".worktrees", "repos": [{ "name": "svc" }]
+    }));
+    std::fs::write(f.home.join("state.json"), serde_json::to_vec(&state).unwrap()).unwrap();
+    f.reopen();
+    let made = f.call("create_pod", json!({ "name": "demo-1", "repos": ["api"] })).unwrap();
+    assert_eq!(made["failed"], false, "{made}");
+    let b: uuid::Uuid = "22222222-2222-2222-2222-222222222222".parse().unwrap();
+
+    // The default scope is the current project alone; B has not even been scanned.
+    let engine = &f.api.engine;
+    assert_eq!(engine.project_scope(), ProjectScope::Current);
+    assert_eq!(engine.pod_groups().iter().map(|group| group.project.name.as_str()).collect::<Vec<_>>(), ["Demo"]);
+    assert!(engine.scan_of(b).is_none());
+
+    // Every project: in the switcher's order, each with its own pods, a detected one recorded.
+    f.api.engine.set_project_scope(ProjectScope::All);
+    f.api.engine.refresh();
+    let engine = &f.api.engine;
+    let groups = engine.pod_groups();
+    assert_eq!(groups.iter().map(|group| group.project.name.as_str()).collect::<Vec<_>>(), ["Demo", "B"]);
+    assert_eq!(groups[0].pods.iter().map(|pod| pod.slug.as_str()).collect::<Vec<_>>(), ["demo-1"]);
+    assert_eq!(groups[1].pods.iter().map(|pod| pod.slug.as_str()).collect::<Vec<_>>(), ["demo-2"]);
+    assert_eq!(
+        engine.state.pods.iter().filter(|record| record.project_id == b).map(|record| record.slug.as_str()).collect::<Vec<_>>(),
+        ["demo-2"]
+    );
+
+    // A row from B is acted on while Demo is current: lookups go by path, not by the switcher.
+    let worktree = groups[1].pods[0].members[0].worktree.clone();
+    assert_eq!(engine.pod_of_worktree(&worktree.path).map(|pod| pod.slug.as_str()), Some("demo-2"));
+    assert_eq!(engine.project_of_worktree(&worktree.path).map(|project| project.id), Some(b));
+    let api_main = f.path("api").to_string_lossy().to_string();
+    assert_eq!(engine.project_of_worktree(&api_main).map(|project| project.name.as_str()), Some("Demo"));
+    f.api.engine.delete_worktree(&worktree, false, &baboon_core::operations::Log::silent(), &mut |_| {}).unwrap();
+    assert!(!hand_made.exists());
+    f.api.engine.refresh();
+    let groups = f.api.engine.pod_groups();
+    assert!(groups[1].pods.is_empty(), "B keeps its (now empty) group; the pod's record went with its last member");
+    assert_eq!(groups[0].pods.iter().map(|pod| pod.slug.as_str()).collect::<Vec<_>>(), ["demo-1"], "Demo was not touched");
+
+    // The Repositories page follows the same scope, grouped and filtered per project.
+    let engine = &f.api.engine;
+    let groups = engine.repo_groups();
+    assert_eq!(groups.iter().map(|group| group.project.name.as_str()).collect::<Vec<_>>(), ["Demo", "B"]);
+    assert_eq!(groups[0].entries.iter().map(|entry| entry.repo.name.as_str()).collect::<Vec<_>>(), ["api", "web"]);
+    assert_eq!(groups[1].entries.iter().map(|entry| entry.repo.name.as_str()).collect::<Vec<_>>(), ["svc"]);
+    assert_eq!(groups[1].entries[0].worktrees.len(), 1, "svc's main checkout; its pod worktree was deleted above");
+    let searched = baboon_core::repos_page::filtered(&groups, &Default::default(), false, "svc");
+    assert_eq!(searched.iter().map(|group| group.project.name.as_str()).collect::<Vec<_>>(), ["B"]);
 }
