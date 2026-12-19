@@ -29,6 +29,37 @@ pub struct Shown {
     /// What each line is coloured as, by its numbers on the two sides: read once, off the
     /// main thread, with the diff. A line with nothing to colour has no entry.
     pub colors: HashMap<LineKey, Vec<Span>>,
+    /// The words that changed within a changed line, as byte ranges of its text: what a
+    /// removed line lost, what the line that replaced it gained. Read with the colours.
+    pub marks: HashMap<LineKey, Vec<std::ops::Range<usize>>>,
+    /// The longest line, in characters as drawn: how far the rows can be slid sideways.
+    pub longest: usize,
+}
+
+/// How far a diff's lines are slid to the left, in points, and how to slide them: a long line
+/// is read by scrolling sideways, every row moving together, the numbers staying put.
+#[derive(Clone)]
+pub(crate) struct Slide {
+    pub offset: f32,
+    pub set: SetSlide,
+}
+
+/// Slides a diff's lines to an offset, in points.
+pub(crate) type SetSlide = Arc<dyn Fn(f32, &mut gpui::App)>;
+
+/// A character of the diff's font, in points: an estimate, enough to know where a line ends.
+const CHARACTER: f32 = 7.25;
+
+impl Slide {
+    /// The furthest a diff slides: until the end of its longest line is a little way in.
+    pub fn limit(longest: usize) -> f32 {
+        (longest as f32 * CHARACTER - 240.0).max(0.0)
+    }
+
+    /// Where the rows stand after the wheel moved `delta` points sideways.
+    pub fn after(offset: f32, delta: f32, longest: usize) -> f32 {
+        (offset - delta).clamp(0.0, Slide::limit(longest))
+    }
 }
 
 /// A diff line's old and new numbers: what tells it from every other line of the diff.
@@ -86,7 +117,10 @@ impl Shown {
             .cloned()
             .collect();
         let rows = diff.side_by_side().into_iter().filter(|row| row.left.is_some() || row.right.is_some()).collect();
-        Shown { added: diff.added(), removed: diff.removed(), colors: colors_of(&diff), lines, rows, diff }
+        let marks = baboon_core::diff_words::marks(&diff.hunks);
+        let longest =
+            lines.iter().map(|line| line.text.chars().map(|character| if character == '\t' { 4 } else { 1 }).sum()).max().unwrap_or(0);
+        Shown { added: diff.added(), removed: diff.removed(), colors: colors_of(&diff), marks, longest, lines, rows, diff }
     }
 
     fn changed(line: Option<&Line>) -> bool {
@@ -121,6 +155,8 @@ pub struct Changes {
     pub collapsed: HashSet<String>,
     /// The unchanged stretches of the diff the reader opened, by their first row.
     pub expanded: HashSet<usize>,
+    /// How far the diff's lines are slid sideways, in points.
+    pub slide: f32,
     /// `None` follows the pane's width.
     pub side_by_side: Option<bool>,
     /// The commit message: a few lines, Return a new line and ⌘Return the commit.
@@ -281,6 +317,7 @@ impl Shell {
                     diff_generation: 0,
                     collapsed: HashSet::new(),
                     expanded: HashSet::new(),
+                    slide: 0.0,
                     side_by_side: None,
                     message,
                     error: None,
@@ -368,6 +405,7 @@ impl Shell {
         state.diff_generation += 1;
         if !keep_folds {
             state.expanded.clear();
+            state.slide = 0.0;
             state.shown = None;
         }
         state.selected = Some((file.clone(), side.clone()));
@@ -451,16 +489,28 @@ fn shown_text(text: &str) -> String {
 /// A diff line's text in its colours, tabs widened as `shown_text` widens them.
 fn colored_text(palette: &Palette, shown: &Shown, line: &Line) -> AnyElement {
     let text = shown_text(&line.text);
-    let Some(spans) = shown.colors.get(&(line.old_number, line.new_number)) else { return text.into_any_element() };
+    let key = (line.old_number, line.new_number);
+    let (spans, marks) = (shown.colors.get(&key), shown.marks.get(&key));
+    if spans.is_none() && marks.is_none() {
+        return text.into_any_element();
+    }
     let colors = crate::editor::syntax_colors(palette);
     // Where a place in the line is once every tab before it has become four spaces.
     let place = |index: usize| index + line.text.as_bytes()[..index].iter().filter(|byte| **byte == b'\t').count() * 3;
-    let highlights: Vec<_> = spans
-        .iter()
-        .map(|span| {
-            (place(span.start)..place(span.end), gpui::HighlightStyle { color: Some(colors[span.kind as usize]), ..Default::default() })
-        })
-        .collect();
+    let inks = spans.into_iter().flatten().map(|span| {
+        (place(span.start)..place(span.end), gpui::HighlightStyle { color: Some(colors[span.kind as usize]), ..Default::default() })
+    });
+    // The words that changed stand out of the line's own tint.
+    let ground = match line.kind {
+        LineKind::Removed => palette.red(),
+        _ => palette.green(),
+    }
+    .opacity(if palette.dark { 0.38 } else { 0.3 });
+    let grounds = marks
+        .into_iter()
+        .flatten()
+        .map(|range| (place(range.start)..place(range.end), gpui::HighlightStyle { background_color: Some(ground), ..Default::default() }));
+    let highlights: Vec<_> = gpui::combine_highlights(inks, grounds).collect();
     gpui::StyledText::new(text).with_highlights(highlights).into_any_element()
 }
 
@@ -474,18 +524,23 @@ fn number(palette: &Palette, value: Option<usize>) -> Div {
         .child(value.map(|value| value.to_string()).unwrap_or_default())
 }
 
-fn half(palette: &Palette, shown: &Shown, line: Option<&Line>, number_of: impl Fn(&Line) -> Option<usize>) -> Div {
+/// A line's text, slid: the cell clips, the text inside it moves.
+fn text_cell(palette: &Palette, shown: &Shown, line: &Line, slide: f32) -> Div {
+    div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(div().ml(pt(-slide)).child(colored_text(palette, shown, line)))
+}
+
+fn half(palette: &Palette, shown: &Shown, line: Option<&Line>, slide: f32, number_of: impl Fn(&Line) -> Option<usize>) -> Div {
     let base = div().flex().flex_1().min_w_0().h_full().overflow_hidden();
     match line {
         None => base.bg(palette.primary(0.035)),
         Some(line) => base
             .when_some(tint(palette, line.kind), |this, ground| this.bg(ground))
             .child(number(palette, number_of(line)))
-            .child(div().flex_1().min_w_0().whitespace_nowrap().child(colored_text(palette, shown, line))),
+            .child(text_cell(palette, shown, line, slide)),
     }
 }
 
-fn unified_row(palette: &Palette, shown: &Shown, line: &Line) -> Div {
+fn unified_row(palette: &Palette, shown: &Shown, line: &Line, slide: f32) -> Div {
     let mark = match line.kind {
         LineKind::Added => "+",
         LineKind::Removed => "-",
@@ -500,18 +555,18 @@ fn unified_row(palette: &Palette, shown: &Shown, line: &Line) -> Div {
         .child(number(palette, line.old_number))
         .child(number(palette, line.new_number))
         .child(div().flex_none().w(pt(14.0)).text_color(palette.secondary()).child(mark))
-        .child(div().flex_1().min_w_0().whitespace_nowrap().child(colored_text(palette, shown, line)))
+        .child(text_cell(palette, shown, line, slide))
 }
 
-fn side_row(palette: &Palette, shown: &Shown, row: &SideBySideRow) -> Div {
+fn side_row(palette: &Palette, shown: &Shown, row: &SideBySideRow, slide: f32) -> Div {
     div()
         .flex()
         .w_full()
         .h(pt(ROW))
         .items_center()
-        .child(half(palette, shown, row.left.as_ref(), |line| line.old_number))
+        .child(half(palette, shown, row.left.as_ref(), slide, |line| line.old_number))
         .child(div().flex_none().w(gpui::px(1.0)).h_full().bg(palette.primary(0.1)))
-        .child(half(palette, shown, row.right.as_ref(), |line| line.new_number))
+        .child(half(palette, shown, row.right.as_ref(), slide, |line| line.new_number))
 }
 
 /// The diff's rows, drawn only where they are on screen.
@@ -526,7 +581,19 @@ fn body(shell: &Shell, path: &str, state: &Changes, shown: Arc<Shown>, side_by_s
             }
         });
     });
-    diff_rows(&shell.palette, "diff-rows", shown, &state.expanded, side_by_side, open)
+    let (weak, at): (WeakEntity<Shell>, String) = (cx.entity().downgrade(), path.to_string());
+    let slide = Slide {
+        offset: state.slide,
+        set: Arc::new(move |offset, cx| {
+            let _ = weak.update(cx, |shell, cx| {
+                if let Some(state) = shell.changes.get_mut(&at) {
+                    state.slide = offset;
+                    cx.notify();
+                }
+            });
+        }),
+    };
+    diff_rows(&shell.palette, "diff-rows", shown, &state.expanded, side_by_side, open, slide)
 }
 
 /// Opens the unchanged stretch that starts at a line.
@@ -541,15 +608,17 @@ pub(crate) fn diff_rows(
     expanded: &HashSet<usize>,
     side_by_side: bool,
     open: OpenGap,
+    slide: Slide,
 ) -> AnyElement {
     let palette = palette.clone();
+    let (offset, longest, set) = (slide.offset.min(Slide::limit(shown.longest)), shown.longest, slide.set);
     let items = Arc::new(shown.items(side_by_side, expanded));
     let count = items.len();
-    uniform_list(id, count, move |range, _, _| {
+    let list = uniform_list(id, count, move |range, _, _| {
         range
             .map(|index| match items[index] {
-                Item::Row(row) if side_by_side => side_row(&palette, &shown, &shown.rows[row]).into_any_element(),
-                Item::Row(row) => unified_row(&palette, &shown, &shown.lines[row]).into_any_element(),
+                Item::Row(row) if side_by_side => side_row(&palette, &shown, &shown.rows[row], offset).into_any_element(),
+                Item::Row(row) => unified_row(&palette, &shown, &shown.lines[row], offset).into_any_element(),
                 Item::Gap { start, end } => {
                     let open = open.clone();
                     div()
@@ -574,8 +643,25 @@ pub(crate) fn diff_rows(
     })
     .size_full()
     .font_family(mono())
-    .text_size(pt(12.0))
-    .into_any_element()
+    .text_size(pt(12.0));
+    // The list scrolls its rows; a sideways turn of the wheel slides every line together.
+    div()
+        .id(SharedString::from(format!("{id}-slide")))
+        .size_full()
+        .on_scroll(move |event, window, cx| {
+            let delta = event.delta.pixel_delta(window.line_height());
+            let (across, along) = (f32::from(delta.x), f32::from(delta.y));
+            if across.abs() <= along.abs() {
+                return;
+            }
+            let points = across / (f32::from(window.rem_size()) / 16.0).max(0.1);
+            let next = Slide::after(offset, points, longest);
+            if next != offset {
+                set(next, cx);
+            }
+        })
+        .child(list)
+        .into_any_element()
 }
 
 pub(crate) fn head_button(palette: &Palette, id: &str, title: &str, selected: bool) -> gpui::Stateful<Div> {
@@ -927,4 +1013,38 @@ pub fn page(shell: &Shell, path: &str, width: f32, cx: &mut Context<Shell>) -> A
         page = page.child(foot);
     }
     page.into_any_element()
+}
+
+#[cfg(test)]
+mod slide_tests {
+    use super::*;
+
+    #[test]
+    fn a_diff_slides_no_further_than_its_longest_line_and_never_before_its_start() {
+        // A diff whose lines all fit does not slide at all.
+        assert_eq!(Slide::limit(20), 0.0);
+        assert_eq!(Slide::after(0.0, -500.0, 20), 0.0);
+        // A 400-character line: the wheel turned left moves the text left, up to the limit.
+        let limit = Slide::limit(400);
+        assert_eq!(limit, 400.0 * CHARACTER - 240.0);
+        assert_eq!(Slide::after(0.0, -120.0, 400), 120.0);
+        assert_eq!(Slide::after(120.0, -1.0e6, 400), limit);
+        assert_eq!(Slide::after(120.0, 300.0, 400), 0.0);
+    }
+
+    #[test]
+    fn the_longest_line_counts_a_tab_as_the_four_spaces_it_is_drawn_as() {
+        let line =
+            |id: usize, text: &str| Line { id, kind: LineKind::Added, text: text.into(), old_number: None, new_number: Some(id + 1) };
+        let diff = FileDiff {
+            path: "a.txt".into(),
+            hunks: vec![baboon_core::changes::Hunk {
+                id: 0,
+                header: "@@ -0,0 +1,2 @@".into(),
+                lines: vec![line(0, "\t\tab"), line(1, "abcde")],
+            }],
+            ..FileDiff::default()
+        };
+        assert_eq!(Shown::of(diff).longest, 10);
+    }
 }

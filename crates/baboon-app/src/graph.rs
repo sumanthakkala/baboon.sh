@@ -34,6 +34,8 @@ pub struct Graph {
     pub picked: Option<ChangedFile>,
     pub shown: Option<Arc<Shown>>,
     pub expanded: HashSet<usize>,
+    /// How far the commit's diff is slid sideways, in points.
+    pub slide: f32,
     detail_generation: u64,
 }
 
@@ -50,6 +52,7 @@ impl Default for Graph {
             picked: None,
             shown: None,
             expanded: HashSet::new(),
+            slide: 0.0,
             detail_generation: 0,
         }
     }
@@ -95,6 +98,7 @@ impl Shell {
         graph.detail_generation += 1;
         (graph.files, graph.picked, graph.shown) = (None, None, None);
         graph.expanded.clear();
+        graph.slide = 0.0;
         if graph.selected.as_deref() == Some(hash) {
             graph.selected = None;
             return;
@@ -129,6 +133,7 @@ impl Shell {
         graph.detail_generation += 1;
         graph.picked = Some(file.clone());
         graph.expanded.clear();
+        graph.slide = 0.0;
         let parent = graph
             .history
             .as_ref()
@@ -576,7 +581,19 @@ pub fn page(shell: &Shell, path: &str, height: f32, cx: &mut Context<Shell>) -> 
                     }
                 });
             });
-            diff_rows(palette, "commit-diff", shown.clone(), &graph.expanded, false, open)
+            let (weak, at) = (cx.entity().downgrade(), path.to_string());
+            let slide = crate::changes::Slide {
+                offset: graph.slide,
+                set: Arc::new(move |offset, cx| {
+                    let _ = weak.update(cx, |shell: &mut Shell, cx| {
+                        if let Some(graph) = shell.graphs.get_mut(&at) {
+                            graph.slide = offset;
+                            cx.notify();
+                        }
+                    });
+                }),
+            };
+            diff_rows(palette, "commit-diff", shown.clone(), &graph.expanded, false, open, slide)
         }
     };
     div()

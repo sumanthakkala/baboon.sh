@@ -1230,6 +1230,22 @@ fn changes_list_diff_fold_stage_and_commit_against_a_real_repository() {
         state(&mut window, &|state| format!("{:?}", state.selected.as_ref().map(|(file, side)| (file.path.clone(), side.title())))),
         "Some((\"README.md\", \"Staged\"))"
     );
+    // The words that changed within a line are marked on the side that has them: here, what the new line gained.
+    let at = path.clone();
+    let marked = window.update(move |shell, _| {
+        let shown = shell.changes[&at].shown.as_ref().unwrap();
+        let mut marked: Vec<(bool, String)> = shown
+            .lines
+            .iter()
+            .filter_map(|line| {
+                let ranges = shown.marks.get(&(line.old_number, line.new_number))?;
+                Some((line.old_number.is_some(), ranges.iter().map(|range| &line.text[range.clone()]).collect::<Vec<_>>().join("|")))
+            })
+            .collect();
+        marked.sort();
+        marked
+    });
+    assert_eq!(marked, [(false, ", with a retry limit".to_string())]);
     window.picture("changes-staged-file");
 
     // The edited file: two changes 78 lines apart, the unchanged stretches folded.

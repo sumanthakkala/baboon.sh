@@ -17,6 +17,7 @@ pub mod crush;
 pub mod crush_transcript;
 pub mod deployments;
 pub mod diff_fold;
+pub mod diff_words;
 pub mod display_paths;
 pub mod docked;
 pub mod documents;
