@@ -322,7 +322,8 @@ impl Api {
         format!("GitHub rejected the token. {}", self.github_access.auth_hint(stored.as_deref()))
     }
 
-    fn github_owners(&mut self) -> Result<Vec<Owner>, String> {
+    /// Who the signed-in account can make a repository under: itself, then its organizations.
+    pub fn github_owners(&mut self) -> Result<Vec<Owner>, String> {
         let client = self.github()?;
         client.owners().map_err(|e| self.github_failure(e))
     }

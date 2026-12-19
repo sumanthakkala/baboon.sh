@@ -126,6 +126,14 @@ fn bar(shell: &Shell, dirty: usize, summary: Option<String>, cx: &mut Context<Sh
         )
         .children(summary.map(|text| div().text_size(pt(10.5)).text_color(palette.secondary()).child(text)))
         .child(div().flex_1())
+        .child(
+            pill_button(palette, "repos-explore", Some("search"), "Explore GitHub…", false)
+                .on_click(cx.listener(|this, _, window, cx| this.run(Act::Repo(crate::repo_sheets::RepoAct::Explore), window, cx))),
+        )
+        .child(
+            pill_button(palette, "repos-new", Some("plus"), "New Repository…", false)
+                .on_click(cx.listener(|this, _, window, cx| this.run(Act::Repo(crate::repo_sheets::RepoAct::New), window, cx))),
+        )
 }
 
 fn worktree_row(shell: &Shell, worktree: &Worktree, cx: &mut Context<Shell>) -> AnyElement {

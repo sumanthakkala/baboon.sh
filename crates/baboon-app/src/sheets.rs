@@ -605,7 +605,7 @@ pub(crate) fn label(palette: &Palette, text: &str) -> Div {
     div().text_size(pt(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(palette.secondary()).child(text.to_uppercase())
 }
 
-fn boxed(palette: &Palette, input: &Entity<TextInput>) -> Div {
+pub(crate) fn boxed(palette: &Palette, input: &Entity<TextInput>) -> Div {
     div()
         .flex()
         .flex_1()

@@ -23,6 +23,7 @@ pub mod pods;
 pub mod process;
 pub mod pulls;
 pub mod pulse;
+pub mod repo_sheets;
 pub mod repos;
 pub mod reviews;
 pub mod routines;

@@ -219,6 +219,7 @@ pub enum Act {
     Settings(crate::settings::SettingsAct),
     Docked(crate::docked::DockedAct),
     Review(crate::reviews::ReviewAct),
+    Repo(crate::repo_sheets::RepoAct),
     StopProcess {
         pid: i32,
         force: bool,
@@ -309,6 +310,7 @@ pub struct Shell {
     pub settings: crate::settings::SettingsView,
     pub docked: crate::docked::DockedView,
     pub review: Option<crate::reviews::ReviewSheet>,
+    pub repo_sheet: Option<crate::repo_sheets::RepoSheet>,
     /// How many answers have been asked of the worker, how many applied, and those that
     /// came back ahead of their turn (see `ask_then`).
     pub(crate) asked: std::cell::Cell<u64>,
@@ -387,6 +389,7 @@ impl Shell {
             settings: crate::settings::SettingsView::default(),
             docked: crate::docked::DockedView::default(),
             review: None,
+            repo_sheet: None,
             asked: std::cell::Cell::new(0),
             answered: 0,
             answers: std::collections::BTreeMap::new(),
@@ -806,6 +809,10 @@ impl Shell {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                 return;
             }
+            Act::Repo(act) => {
+                self.repo_act(act, window, cx);
+                return;
+            }
             Act::Review(act) => {
                 self.review_act(act, window, cx);
                 return;
@@ -1190,6 +1197,7 @@ impl Render for Shell {
             .child(div().relative().flex_1().min_h_0().w_full().child(content))
             .children(crate::sheets::overlay(self, cx))
             .children(crate::reviews::overlay(self, cx))
+            .children(crate::repo_sheets::overlay(self, cx))
             .children(self.menu.as_ref().map(|menu| crate::menu::overlay(menu, &palette, cx)))
     }
 }

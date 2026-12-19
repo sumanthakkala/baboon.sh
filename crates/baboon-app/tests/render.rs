@@ -1886,6 +1886,122 @@ fn a_review_starts_an_agent_in_the_pull_requests_worktree_and_keeps_reviewing_un
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A stand-in for GitHub whose repositories are bare ones on this disk: "acme/lib" has
+/// history to clone, and a new "fresh" is made where the first push will go.
+fn repos_stand_in(base: &std::path::Path) -> baboon_core::http::standin::StandIn {
+    let remotes = base.join("remotes");
+    std::fs::create_dir_all(&remotes).unwrap();
+    git(&base.join("proj"), &["clone", "-q", "--bare", "api", remotes.join("lib.git").to_str().unwrap()]);
+    let at = remotes.clone();
+    let describe = move |full_name: &str, extra: &str| {
+        let (owner, name) = full_name.split_once('/').unwrap();
+        format!(
+            r#"{{"full_name":"{full_name}","name":"{name}","owner":{{"login":"{owner}"}},"html_url":"https://github.com/{full_name}","clone_url":"{}","ssh_url":"{}","pushed_at":"2026-09-28T02:41:52Z"{extra}}}"#,
+            at.join(format!("{name}.git")).display(),
+            at.join(format!("{name}-over-ssh.git")).display()
+        )
+    };
+    baboon_core::http::standin::StandIn::serve(move |asked| {
+        let body: serde_json::Value = serde_json::from_str(&asked.body).unwrap_or_default();
+        match (asked.method.as_str(), asked.path()) {
+            ("GET", "/user") => (200, "application/json", r#"{"login":"someone"}"#.into()),
+            ("GET", "/user/orgs") => (200, "application/json", r#"[{"login":"acme"}]"#.into()),
+            ("GET", "/user/repos") => (
+                200,
+                "application/json",
+                format!(
+                    "[{},{},{}]",
+                    describe("acme/lib", r#","description":"Shared library","language":"Swift""#),
+                    describe("acme/billing", r#","private":true,"description":"Invoices""#),
+                    describe("someone/copy", r#","fork":true"#)
+                ),
+            ),
+            ("GET", "/repos/acme/lib") => (200, "application/json", describe("acme/lib", "")),
+            ("POST", "/user/repos") if body["name"] == "fresh" => {
+                let bare = remotes.join("fresh.git");
+                let made = std::process::Command::new("git")
+                    .args(["init", "-q", "--bare"])
+                    .arg(&bare)
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                assert!(made, "the stand-in makes a bare repository");
+                (201, "application/json", describe("someone/fresh", ""))
+            }
+            _ => (404, "application/json", r#"{"message":"Not Found"}"#.into()),
+        }
+    })
+}
+
+#[test]
+fn a_repository_is_made_or_cloned_from_its_sheet_and_ends_in_a_pod() {
+    use baboon_app::repo_sheets::{Kind, RepoAct};
+    use baboon_core::engine::RepoTemplate;
+    let (api, base) = live_project("newrepo");
+    let server = repos_stand_in(&base);
+    let mut api = api.with_secrets(Box::new(baboon_core::secrets::MemorySecrets::with(&[("github-token", "ghp_test")])));
+    api.github_api = server.url.clone();
+    let mut window = Driven::open_live(1400.0, 900.0, api);
+    window.run(baboon_app::Act::ShowMainView(MainView::Repos));
+
+    // New Repository: a name is asked for; publishing asks GitHub who can own it.
+    window.run(baboon_app::Act::Repo(RepoAct::New));
+    window.run(baboon_app::Act::Repo(RepoAct::Create));
+    assert_eq!(window.read(|shell| shell.repo_sheet.as_ref().unwrap().problem.clone()).as_deref(), Some("Give the repository a name."));
+    let typed = |window: &mut Driven, name: &str, about: &str| {
+        let (name, about) = (name.to_string(), about.to_string());
+        window.update(move |shell, cx| {
+            let Kind::New(new) = &shell.repo_sheet.as_ref().unwrap().kind else { panic!("the New Repository sheet") };
+            new.name.clone().update(cx, |input, cx| input.set_text(&name, cx));
+            new.description.clone().update(cx, |input, cx| input.set_text(&about, cx));
+        });
+    };
+    typed(&mut window, "fresh", "A place to try things");
+    window.run(baboon_app::Act::Repo(RepoAct::Template(RepoTemplate::AgentReady)));
+    window.run(baboon_app::Act::Repo(RepoAct::Publish));
+    window.until(
+        "the owners",
+        |shell| matches!(&shell.repo_sheet.as_ref().unwrap().kind, Kind::New(new) if new.owner.as_deref() == Some("someone")),
+    );
+    window.run(baboon_app::Act::Repo(RepoAct::PickOwner));
+    assert_eq!(window.read(|shell| shell.menu.as_ref().map(|menu| menu.items.len())), Some(2));
+    window.run(baboon_app::Act::DismissMenu);
+    window.picture("new-repository");
+    window.run(baboon_app::Act::Repo(RepoAct::Create));
+    window.until("the repository and its pod", |shell| shell.repo_sheet.is_none() && shell.selection.workbench.is_some());
+    let made = base.join("proj/fresh");
+    assert!(made.join("AGENTS.md").exists() && made.join("CLAUDE.md").exists() && made.join("README.md").exists());
+    let pushed = std::process::Command::new("git")
+        .args(["rev-list", "--count", "--all"])
+        .current_dir(base.join("remotes/fresh.git"))
+        .output()
+        .unwrap();
+    assert_ne!(String::from_utf8_lossy(&pushed.stdout).trim(), "0", "the first commit was pushed");
+    assert!(base.join("proj/fresh.worktrees").exists(), "the first pod has its worktree");
+
+    // Explore GitHub: the account's repositories, narrowed by a search, cloned into the project.
+    window.run(baboon_app::Act::ShowAll);
+    window.run(baboon_app::Act::Repo(RepoAct::Explore));
+    window.until("the list", |shell| matches!(&shell.repo_sheet.as_ref().unwrap().kind, Kind::Explore(found) if found.repos.is_some()));
+    let listed = window.read(|shell| match &shell.repo_sheet.as_ref().unwrap().kind {
+        Kind::Explore(found) => {
+            found.repos.clone().unwrap().unwrap().iter().map(|repo| repo["repo"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+        }
+        Kind::New(_) => Vec::new(),
+    });
+    assert_eq!(listed, ["acme/lib", "acme/billing", "someone/copy"]);
+    window.picture("explore-github");
+    window.run(baboon_app::Act::Repo(RepoAct::Pod));
+    window.run(baboon_app::Act::Repo(RepoAct::Clone("acme/lib".into())));
+    window.until("the clone", |shell| shell.repo_sheet.is_none());
+    assert!(base.join("proj/lib/.git").exists());
+    assert!(!base.join("proj/lib.worktrees").exists(), "no pod was asked for");
+    window.until("the project to know it", |shell| {
+        shell.snapshot.selected().is_some_and(|project| project.repos.iter().any(|repo| repo.name == "lib"))
+    });
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A desktop that moves nothing: it writes down what it was asked.
 struct WrittenDesktop {
     asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
