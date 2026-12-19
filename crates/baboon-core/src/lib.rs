@@ -35,6 +35,7 @@ pub mod naming;
 pub mod palette;
 pub mod panes;
 pub mod persistence;
+pub mod pets;
 pub mod pricing;
 pub mod process;
 pub mod process_output;
