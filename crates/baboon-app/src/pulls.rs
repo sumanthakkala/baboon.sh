@@ -315,6 +315,23 @@ impl Shell {
             PullsAct::Menu(id) => {
                 let Some(row) = self.pulls.rows().find(|row| row.entry.id() == id) else { return };
                 let entry = &row.entry;
+                // A loop that is running can be stopped; one can be started on an open pull
+                // request this account has already reviewed.
+                let again = if row.looping {
+                    Some(MenuItem::action(
+                        "Stop Reviewing Again on New Commits",
+                        Act::Review(crate::reviews::ReviewAct::StopLoop(entry.id())),
+                    ))
+                } else if entry.pr.state == PullRequestState::Open
+                    && entry.people.as_ref().is_some_and(|people| people.viewer_reviewed_at.is_some())
+                {
+                    Some(MenuItem::action(
+                        "Review Again on New Commits Until Approved",
+                        Act::Review(crate::reviews::ReviewAct::KeepReviewing(entry.id())),
+                    ))
+                } else {
+                    None
+                };
                 let mut items = vec![
                     MenuItem::action("Review…", Act::Review(crate::reviews::ReviewAct::Open(entry.id()))),
                     // The skills straight away: no sheet, every choice as the settings have it.
@@ -335,6 +352,9 @@ impl Shell {
                             ])
                             .collect(),
                     },
+                ];
+                items.splice(1..1, again);
+                items.extend([
                     MenuItem::Separator,
                     MenuItem::action("Open on GitHub", Act::OpenUrl(entry.pr.url.clone())),
                     MenuItem::action("Copy Link", Act::CopyText(entry.pr.url.clone())),
@@ -342,7 +362,7 @@ impl Shell {
                         "Copy Link as Markdown",
                         Act::CopyText(format!("[#{} {}]({})", entry.pr.number, entry.pr.title, entry.pr.url)),
                     ),
-                ];
+                ]);
                 if let Some(author) = entry.people.as_ref().map(|people| people.author.clone()).filter(|author| !author.is_empty()) {
                     items.push(MenuItem::Separator);
                     items.push(MenuItem::action(format!("Only Pull Requests by {author}"), Act::Pulls(PullsAct::Author(Some(author)))));
@@ -856,6 +876,18 @@ fn filter_bar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                 .child(div().truncate().child(problem)),
         );
     }
+    bar = bar.child(
+        crate::controls::pill_button(palette, "pulls-watch", Some("bell"), "Watch", false)
+            .h(pt(24.0))
+            .text_size(pt(12.0))
+            .tip(
+                palette,
+                "Whose review requests notify you and count on the Git Ops tab:\nyou, other people, teams, pull requests with no reviewer",
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.run(Act::Settings(crate::settings::SettingsAct::Show(baboon_core::settings_catalog::Tab::Reviews)), window, cx)
+            })),
+    );
     bar = bar.child(
         crate::controls::pill_button(palette, "pulls-review-skills", Some("sparkles"), "Review Skills…", false)
             .h(pt(24.0))

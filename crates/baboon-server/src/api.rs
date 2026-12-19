@@ -129,6 +129,8 @@ pub struct PullRow {
     pub tag: Option<String>,
     /// Asked of you, and no review started from here since.
     pub unseen: bool,
+    /// A loop reviews this again on new commits.
+    pub looping: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -805,6 +807,7 @@ impl Api {
                     .map(|entry| PullRow {
                         tag: engine.review_loop_tag(&entry).or_else(|| engine.review_tag(&entry)),
                         unseen: engine.is_unseen_review_request(&entry),
+                        looping: engine.review_loop(&entry).is_some_and(|one| one.is_active()),
                         entry,
                     })
                     .collect();

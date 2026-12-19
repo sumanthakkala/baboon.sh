@@ -50,6 +50,9 @@ pub enum ReviewAct {
     Start,
     /// Ends the loop reviewing a pull request; its pod and what was written stay.
     StopLoop(String),
+    /// Reviews a pull request again on each new commit until it is approved, with the first
+    /// of the review skills.
+    KeepReviewing(String),
 }
 
 /// Asked before a review started from a row's menu, when the setting says to ask and there is
@@ -265,6 +268,19 @@ impl Shell {
                 }
             }
             ReviewAct::CancelQuestion => self.reviewer_question = None,
+            ReviewAct::KeepReviewing(id) => {
+                let Some(entry) = self.pulls.rows().find(|row| row.entry.id() == id).map(|row| row.entry.clone()) else { return };
+                self.ask_then(
+                    cx,
+                    move |api| api.engine.keep_reviewing(&entry),
+                    |shell, done, cx| {
+                        if let Err(why) = done {
+                            shell.say(why, cx);
+                        }
+                        shell.redraw_pulls(cx);
+                    },
+                );
+            }
             ReviewAct::StopLoop(id) => {
                 self.review = None;
                 self.ask_then(cx, move |api| api.engine.stop_review_loop(&id), |shell, _, cx| shell.refresh_pulls(true, cx));

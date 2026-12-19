@@ -3261,6 +3261,19 @@ fn git_ops_lists_pull_requests_in_bands_and_what_asks_for_a_review() {
         (vec!["kim".to_string(), "me".into(), "robin".into()], vec!["kim".to_string(), "me".into(), "robin".into()])
     );
     window.picture("pulls-everyone");
+    // A row's menu: a pull request this account has not reviewed offers no loop.
+    let menu_of = |window: &mut Driven, number: u64| {
+        let id = window.read(move |shell| shell.pulls.rows().find(|row| row.entry.pr.number == number).map(|row| row.entry.id()).unwrap());
+        window.run(baboon_app::Act::Pulls(PullsAct::Menu(id)));
+        let titles: Vec<String> = window.read(|shell| {
+            shell.menu.as_ref().map(|menu| menu.items.iter().map(|item| item.title().to_string()).collect()).unwrap_or_default()
+        });
+        window.update(|shell, _| shell.menu = None);
+        titles
+    };
+    let titles = menu_of(&mut window, 5);
+    assert_eq!(titles[..2], ["Review…".to_string(), "Review With".to_string()], "{titles:?}");
+    assert!(!titles.iter().any(|title| title.contains("New Commits")), "{titles:?}");
     // The table is fitted to the page as it was drawn: the columns it has room for.
     let (measured, opened) = window.read(|shell| (shell.pulls.width.get(), 0.0));
     let _ = opened;
