@@ -624,7 +624,8 @@ impl Shell {
             repos_dirty_only: false,
             burn: crate::burn::BurnView::default(),
             gitops: crate::gitops::GitOpsView::default(),
-            pulls: crate::pulls::PullsView::default(),
+            // Git Ops opens on the pull requests across every project.
+            pulls: crate::pulls::PullsView { all: true, ..Default::default() },
             grotto: crate::grotto::GrottoView::default(),
             routines: crate::routines::RoutinesView::default(),
             pulse: crate::pulse::PulseView::default(),
@@ -692,7 +693,10 @@ impl Shell {
         if *self.snapshot == snapshot {
             return;
         }
-        self.selection.available = snapshot.available.clone();
+        // A page switched off in Settings leaves the bar, and takes what only it could show.
+        if self.selection.set_available(snapshot.available.clone()) {
+            self.keep_selection();
+        }
         self.snapshot = Arc::new(snapshot);
         self.sync_pets(cx);
         self.sync_watching();

@@ -60,6 +60,10 @@ impl MainView {
     }
 
     pub fn from_raw(raw: &str) -> Option<MainView> {
+        // Silicon Burn's tab was once called AI Spend: a state file from then still opens on it.
+        if raw == "aiSpend" {
+            return Some(MainView::SiliconBurn);
+        }
         MainView::ALL.into_iter().find(|view| view.raw() == raw)
     }
 
@@ -228,6 +232,37 @@ impl Window {
         }
         self.set_main_view(view, false);
         self.show_all(false);
+    }
+
+    /// The pages in the bar changed while the window was open (a tab switched off in Settings).
+    /// A page that is gone is no longer the one showing, nor a column; and with the Grotto
+    /// off, every space's tab closes — a space is the Grotto's. True when the selection changed.
+    pub fn set_available(&mut self, available: Vec<MainView>) -> bool {
+        if self.available == available {
+            return false;
+        }
+        let before = (self.open.clone(), self.workbench.clone(), self.main_view, self.columns.len());
+        self.available = available;
+        if !self.available.contains(&MainView::Grotto) {
+            for tab in self.open.clone() {
+                if matches!(tab, Target::Space { .. }) {
+                    self.close_tab(&tab);
+                }
+            }
+        }
+        let gone: Vec<Uuid> = self
+            .columns
+            .iter()
+            .filter(|column| matches!(self.content_of(column), ColumnContent::Main(view) if !self.available.contains(&view)))
+            .map(|column| column.id)
+            .collect();
+        for id in gone {
+            self.close_column(id);
+        }
+        if !self.available.contains(&self.main_view) {
+            self.main_view = MainView::Pods;
+        }
+        before != (self.open.clone(), self.workbench.clone(), self.main_view, self.columns.len())
     }
 
     /// The All tab: the main pages. The other tabs stay open.
@@ -982,6 +1017,17 @@ mod tests {
         assert_eq!((back.open.clone(), back.workbench.clone(), back.main_view), (vec![a()], None, MainView::Grotto));
         engine.update_grotto_settings(|grotto| grotto.enabled = false);
         assert_eq!(engine.window().main_view, MainView::Pods);
+        assert_eq!(MainView::from_raw("aiSpend"), Some(MainView::SiliconBurn));
+
+        // Switched off while the window is open: the page showing is Pods and the space's tab
+        // closes, the pod's tab staying.
+        let mut open = window.clone();
+        assert_eq!((open.open.len(), open.workbench.clone(), open.main_view), (2, Some(space.clone()), MainView::Grotto));
+        let without: Vec<MainView> = open.available.iter().copied().filter(|view| *view != MainView::Grotto).collect();
+        assert!(open.set_available(without.clone()));
+        assert_eq!((open.open.clone(), open.main_view), (vec![a()], MainView::Pods));
+        assert_ne!(open.workbench, Some(space.clone()));
+        assert!(!open.set_available(without), "asked again, nothing changes");
 
         // Columns that no longer stand: a tab that closed, a page shown twice, a focus that
         // names no column.

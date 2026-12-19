@@ -121,6 +121,7 @@ impl Shell {
             },
             move |shell, (dir, settings, homes), cx| {
                 shell.burn.settings = settings.clone();
+                let used = (settings.disabled.clone(), settings.window, settings.claude_limits);
                 cx.notify();
                 cx.spawn(async move |this, cx| {
                     let scanned = cx
@@ -154,6 +155,18 @@ impl Shell {
                         (shell.burn.providers, shell.burn.generated_at) = scanned;
                         shell.burn.scanning = false;
                         cx.notify();
+                        // A setting changed while the logs were read: its own refresh was held
+                        // off by the scan under way, so what was just read is for the old
+                        // providers or window. Read again for the ones chosen now.
+                        shell.ask_then(
+                            cx,
+                            |api| api.engine.burn_settings(),
+                            move |shell, now, cx| {
+                                if (now.disabled.clone(), now.window, now.claude_limits) != used {
+                                    shell.refresh_burn(true, cx);
+                                }
+                            },
+                        );
                     });
                 })
                 .detach();
