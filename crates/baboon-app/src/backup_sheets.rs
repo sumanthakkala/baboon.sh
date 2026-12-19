@@ -43,14 +43,15 @@ pub enum BackupAct {
 }
 
 pub struct Backup {
-    pub catalog: Option<Catalog>,
+    pub catalog: Option<Box<Catalog>>,
     pub sections: HashSet<Section>,
     pub destination: Option<PathBuf>,
 }
 
 pub struct Restore {
     pub file: Option<PathBuf>,
-    pub manifest: Option<Manifest>,
+    /// Boxed: what a file holds is far larger than the rest of either sheet.
+    pub manifest: Option<Box<Manifest>>,
     pub sections: HashSet<Section>,
     pub checks: Vec<Check>,
 }
@@ -106,7 +107,7 @@ impl Shell {
                         if let Some(BackupSheet { kind: Kind::Backup(backup), .. }) = &mut shell.backup_sheet {
                             // What is not on this Mac cannot be chosen.
                             backup.sections.retain(|section| has(&catalog, *section));
-                            backup.catalog = Some(catalog);
+                            backup.catalog = Some(Box::new(catalog));
                             cx.notify();
                         }
                     },
@@ -217,7 +218,7 @@ impl Shell {
                                 restore.sections =
                                     manifest.sections.iter().copied().filter(|section| *section != Section::Secrets).collect();
                                 restore.checks = checks;
-                                restore.manifest = Some(manifest);
+                                restore.manifest = Some(Box::new(manifest));
                             }
                             Err(why) => sheet.problem = Some(why),
                         }
