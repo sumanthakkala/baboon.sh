@@ -210,6 +210,49 @@ impl Driven {
         }
     }
 
+    /// A press at one point, moves through others with the button held, and a release at the last.
+    fn drag(&mut self, from: (f32, f32), through: &[(f32, f32)]) {
+        let at = |(x, y): (f32, f32)| gpui::point(px(x), px(y));
+        let button = gpui::MouseButton::Left;
+        let mut events = vec![
+            gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                position: at(from),
+                pressed_button: None,
+                modifiers: Default::default(),
+            }),
+            gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                button,
+                position: at(from),
+                modifiers: Default::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+        ];
+        events.extend(through.iter().map(|point| {
+            gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                position: at(*point),
+                pressed_button: Some(button),
+                modifiers: Default::default(),
+            })
+        }));
+        let last = through.last().copied().unwrap_or(from);
+        events.push(gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+            button,
+            position: at(last),
+            modifiers: Default::default(),
+            click_count: 1,
+        }));
+        for event in events {
+            self.cx
+                .update_window(self.window.into(), |_, window, cx| {
+                    window.dispatch_event(event, cx);
+                })
+                .unwrap();
+            // Each frame is drawn: what takes the next event is what the last one left on screen.
+            self.settle();
+        }
+    }
+
     fn click(&mut self, x: f32, y: f32) {
         self.press(x, y, gpui::MouseButton::Left);
     }
@@ -1104,6 +1147,44 @@ fn a_process_page_says_what_runs_and_its_output_streams_from_the_file_it_writes(
     assert!(!window.read(move |shell| shell.outputs.contains_key(&pid)));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_divider_dragged_shares_the_room_anew_and_the_layout_changes_on_release() {
+    let snapshot = busy("cursor-dark");
+    let target = pod_target(&snapshot);
+    let api = snapshot.running.keys().next().unwrap().clone();
+    let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+    window.run(baboon_app::Act::Open { page: Page::changes(&api), beside: true });
+    let widths = |shell: &Shell| {
+        let layout = shell.selection.layout_for(None);
+        let geometry = baboon_core::panes::Geometry::resolve(
+            &layout.root,
+            baboon_core::windows::Rect::new(0.0, 0.0, 1110.0, 804.0),
+            180.0,
+            1.0,
+            &Default::default(),
+        );
+        (geometry.panes.iter().map(|pane| pane.rect.width.round() as i64).collect::<Vec<_>>(), geometry.dividers[0].rect.x)
+    };
+    let (before, divider) = window.read(widths);
+    assert_eq!(before.len(), 2);
+    assert!((before[0] - before[1]).abs() <= 1, "an even split to start: {before:?}");
+    // The divider is under the sidebar's 290 points and the strips; held, it follows the pointer.
+    let x = 290.0 + divider as f32;
+    window.drag((x, 400.0), &[(x - 60.0, 400.0), (x - 150.0, 410.0)]);
+    assert!(window.read(|shell| shell.divider_drag.is_none()), "let go");
+    let (after, moved) = window.read(widths);
+    // Whole points, give or take the rounding of a half.
+    assert!(
+        (after[0] - (before[0] - 150)).abs() <= 1 && (after[1] - (before[1] + 150)).abs() <= 1,
+        "what one pane lost the other gained: {before:?} to {after:?}"
+    );
+    assert!((moved - (divider - 150.0)).abs() <= 1.0, "{divider} to {moved}");
+    // Neither pane goes under its minimum, however far the pointer goes.
+    window.drag((290.0 + moved as f32, 400.0), &[(310.0, 400.0)]);
+    assert_eq!(window.read(widths).0[0], 180);
+    window.picture("panes-divider-dragged");
 }
 
 fn render(name: &str, width: f32, height: f32, snapshot: Snapshot, prepare: impl FnOnce(&mut Shell) + 'static) {

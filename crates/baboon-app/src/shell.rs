@@ -245,6 +245,20 @@ pub enum Act {
     Tick,
 }
 
+/// A drag of the divider between two panes. The layout itself changes only on release.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DividerDrag {
+    pub split: Uuid,
+    pub index: usize,
+    pub horizontal: bool,
+    /// Where the pointer was pressed along the split's axis, in window pixels.
+    pub start: f32,
+    /// The split's shares when the drag began, and the room they divide, in points.
+    pub from: Vec<f64>,
+    pub room: f64,
+    pub shares: Vec<f64>,
+}
+
 pub struct Shell {
     pub snapshot: Arc<Snapshot>,
     /// The tab strip, the main page and the panes: what is showing.
@@ -262,6 +276,8 @@ pub struct Shell {
     pub screens: std::collections::HashMap<String, gpui::Entity<crate::terminal::TerminalView>>,
     /// The terminal whose page should take the keys at the next draw.
     pub focus_terminal: Option<String>,
+    /// A divider between panes being dragged: the split's shares as they are under the pointer.
+    pub divider_drag: Option<DividerDrag>,
     /// What the window holds about each worktree's changes, by the worktree's path.
     pub changes: std::collections::HashMap<String, crate::changes::Changes>,
     /// The file trees read so far and the files open in panes.
@@ -318,6 +334,7 @@ impl Shell {
             folds: HashSet::new(),
             screens: Default::default(),
             focus_terminal: None,
+            divider_drag: None,
             changes: Default::default(),
             files: Default::default(),
             talks: Default::default(),
@@ -439,6 +456,29 @@ impl Shell {
                 self.load_graph(&path, cx);
             }
         }
+    }
+
+    /// The pointer moved with a divider held: the two panes beside it share their room anew.
+    pub fn drag_divider(&mut self, position: f32, cx: &mut Context<Self>) {
+        let zoom = self.snapshot.zoom as f32;
+        let Some(drag) = self.divider_drag.as_mut() else { return };
+        let delta = f64::from((position - drag.start) / zoom.max(0.1));
+        let shares =
+            baboon_core::panes::split_math::dragged(&drag.from, drag.index, delta, drag.room, crate::workbench::panes::MINIMUM_PANE);
+        if shares != drag.shares {
+            drag.shares = shares;
+            cx.notify();
+        }
+    }
+
+    /// The divider was let go: the shares under the pointer become the layout's.
+    pub fn drop_divider(&mut self, cx: &mut Context<Self>) {
+        let Some(drag) = self.divider_drag.take() else { return };
+        if drag.shares != drag.from {
+            self.panes(|layout| layout.set_shares(&drag.shares, drag.split));
+            self.keep_selection();
+        }
+        cx.notify();
     }
 
     fn keep_selection(&self) {

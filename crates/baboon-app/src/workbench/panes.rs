@@ -17,7 +17,9 @@ use std::collections::HashMap;
 
 /// A pane's tab strip, in points.
 pub const STRIP_HEIGHT: f32 = 30.0;
-const MINIMUM_PANE: f64 = 180.0;
+pub const MINIMUM_PANE: f64 = 180.0;
+/// How far either side of a divider a press still takes hold of it.
+const GRAB: f32 = 6.0;
 const DIVIDER: f64 = 1.0;
 /// The bar of faces across a running thing's page.
 const FACE_BAR: f32 = 46.0;
@@ -45,8 +47,9 @@ pub fn tree(
 ) -> Div {
     let palette = &shell.palette;
     let layout = shell.selection.layout_for(Some(target));
-    let geometry =
-        Geometry::resolve(&layout.root, Rect::new(0.0, 0.0, width as f64, height as f64), MINIMUM_PANE, DIVIDER, &HashMap::new());
+    // A divider being dragged shows its shares; the layout keeps its own until release.
+    let dragging: HashMap<uuid::Uuid, Vec<f64>> = shell.divider_drag.iter().map(|drag| (drag.split, drag.shares.clone())).collect();
+    let geometry = Geometry::resolve(&layout.root, Rect::new(0.0, 0.0, width as f64, height as f64), MINIMUM_PANE, DIVIDER, &dragging);
     let split = geometry.panes.len() > 1;
     let mut area = div().relative().size_full();
     for placement in &geometry.panes {
@@ -81,6 +84,8 @@ pub fn tree(
     }
     for divider in &geometry.dividers {
         let rect = &divider.rect;
+        let horizontal = divider.axis == Axis::Horizontal;
+        let held = shell.divider_drag.as_ref().is_some_and(|drag| drag.split == divider.split && drag.index == divider.index);
         area = area.child(
             div()
                 .absolute()
@@ -88,7 +93,60 @@ pub fn tree(
                 .top(pt(rect.y as f32))
                 .w(pt(rect.width.max(1.0) as f32))
                 .h(pt(rect.height.max(1.0) as f32))
-                .bg(palette.primary(0.14)),
+                .bg(if held { palette.accent } else { palette.primary(0.14) }),
+        );
+        // What is grabbed is wider than what is drawn.
+        let (grab_x, grab_y, grab_w, grab_h) = if horizontal {
+            (rect.x as f32 - GRAB / 2.0, rect.y as f32, rect.width as f32 + GRAB, rect.height as f32)
+        } else {
+            (rect.x as f32, rect.y as f32 - GRAB / 2.0, rect.width as f32, rect.height as f32 + GRAB)
+        };
+        let begin = crate::shell::DividerDrag {
+            split: divider.split,
+            index: divider.index,
+            horizontal,
+            start: 0.0,
+            from: divider.shares.clone(),
+            room: divider.room,
+            shares: divider.shares.clone(),
+        };
+        area = area.child(
+            div()
+                .id(SharedString::from(format!("divider-{}-{}", divider.split, divider.index)))
+                .absolute()
+                .left(pt(grab_x))
+                .top(pt(grab_y))
+                .w(pt(grab_w))
+                .h(pt(grab_h))
+                .map(|this| if horizontal { this.cursor_col_resize() } else { this.cursor_row_resize() })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                        let start = if horizontal { event.position.x } else { event.position.y };
+                        this.divider_drag = Some(crate::shell::DividerDrag { start: start.into(), ..begin.clone() });
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                ),
+        );
+    }
+    if let Some(drag) = &shell.divider_drag {
+        // While a divider is held the whole area follows the pointer, wherever it goes.
+        let horizontal = drag.horizontal;
+        area = area.child(
+            div()
+                .absolute()
+                .size_full()
+                .map(|this| if horizontal { this.cursor_col_resize() } else { this.cursor_row_resize() })
+                .on_mouse_move(cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        // Let go outside the window: the release never arrived.
+                        this.drop_divider(cx);
+                        return;
+                    }
+                    this.drag_divider(if horizontal { event.position.x } else { event.position.y }.into(), cx);
+                }))
+                .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.drop_divider(cx))),
         );
     }
     area
