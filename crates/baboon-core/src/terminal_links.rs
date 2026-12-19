@@ -282,6 +282,31 @@ fn plausible(body: &str) -> bool {
     parts.last().is_some_and(|last| last.contains('.') && !last.starts_with('.')) || parts.len() >= 3
 }
 
+/// The web links written out in a text, each once, in the order they appear: `http` or `https`
+/// up to the first space, bracket or quote, without the punctuation a sentence ends on.
+pub fn web_links(text: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("http") {
+        let tail = &rest[at..];
+        let scheme = if tail.starts_with("https://") {
+            8
+        } else if tail.starts_with("http://") {
+            7
+        } else {
+            rest = &tail[4..];
+            continue;
+        };
+        let end = tail.find(|c: char| c.is_whitespace() || "<>()[]\"'".contains(c)).unwrap_or(tail.len());
+        let link = tail[..end].trim_end_matches(['.', ',', ';', ':', '!', '?']);
+        if link.len() > scheme && !found.iter().any(|one| one == link) {
+            found.push(link.to_string());
+        }
+        rest = &tail[end.max(4)..];
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -384,5 +409,13 @@ mod tests {
         assert_eq!(leads("#install"), None);
         assert_eq!(leads("missing.md"), None);
         assert_eq!(document_target_with("guide.md", None, "/Users/me", there), None);
+    }
+
+    #[test]
+    fn the_links_of_a_text_once_each_and_without_the_sentence_around_them() {
+        let text = "See https://example.com/a?b=1, then (http://localhost:3000/x) and https://example.com/a?b=1. \
+                    Not a link: http, https:// or httpfoo. [docs](https://docs.rs/gpui)! \"https://quoted.dev\"";
+        assert_eq!(web_links(text), ["https://example.com/a?b=1", "http://localhost:3000/x", "https://docs.rs/gpui", "https://quoted.dev"]);
+        assert!(web_links("no links — only words, and é accents").is_empty());
     }
 }

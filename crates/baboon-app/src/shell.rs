@@ -1497,6 +1497,10 @@ impl Shell {
             Act::StepMenu { session, step } => self.step_menu(&session, &step, window, cx),
             Act::Tick => {
                 self.take_note_clicks(window, cx);
+                // The docked apps chosen for the top bar are listed whatever page shows.
+                if self.selection.available.contains(&baboon_core::window::MainView::DockedApps) {
+                    self.docked_load(cx);
+                }
                 self.sync_watching();
                 self.look(window.is_window_active());
                 self.read_talks(cx);

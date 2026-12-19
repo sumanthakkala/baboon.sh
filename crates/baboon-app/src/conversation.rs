@@ -716,6 +716,28 @@ impl Shell {
             items.push(MenuItem::action("Copy Reply", Act::CopyText(reply.text.clone())));
         }
         items.push(MenuItem::action("Copy Block as Markdown", Act::CopyText(found.markdown())));
+        // The links written in the block: each to open or copy — the sure way to get one onto
+        // the clipboard, whatever the text around it.
+        let links = baboon_core::terminal_links::web_links(&found.markdown());
+        if !links.is_empty() {
+            let mut each: Vec<MenuItem> = links
+                .iter()
+                .map(|link| {
+                    MenuItem::submenu(
+                        link.clone(),
+                        vec![
+                            MenuItem::action("Open", Act::OpenUrl(link.clone())),
+                            MenuItem::action("Copy Link", Act::CopyText(link.clone())),
+                        ],
+                    )
+                })
+                .collect();
+            if links.len() > 1 {
+                each.push(MenuItem::Separator);
+                each.push(MenuItem::action("Copy All Links", Act::CopyText(links.join("\n"))));
+            }
+            items.push(MenuItem::submenu(if links.len() == 1 { "1 Link".to_string() } else { format!("{} Links", links.len()) }, each));
+        }
         let changed = &found.tally.changed_files;
         if !changed.is_empty() {
             items.push(MenuItem::Separator);

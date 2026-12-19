@@ -1686,7 +1686,7 @@ fn log_lines() -> Vec<String> {
             serde_json::json!([{"type": "text", "text": "The loop now **gives up after three tries**:\n\n- `refresh()` is called at most 3 times\n- then it returns `Err(GaveUp)`\n\nAll four session tests pass."}]),
             22,
         ),
-        user("Now run the whole suite", 40),
+        user("Now run the whole suite, as https://example.test/ci says (and http://localhost:3000/status).", 40),
         says(serde_json::json!([{"type": "tool_use", "id": "t4", "name": "Bash", "input": {"command": "cargo test"}}]), 41),
         result("t4", "Exit code 101\ntest web::login ... FAILED", true, 55),
     ]
@@ -1957,6 +1957,22 @@ fn a_conversation_reads_as_turns_with_steps_that_open_and_goes_on_as_the_log_gro
         shape(&mut window),
         (vec!["5 items, 1 command · 1 file edited · 1 search".to_string(), "1 items, 1 command".to_string()], 8, 8)
     );
+    // The links written in a block are in its menu, each to open or copy, and all at once.
+    let second = {
+        let at = id.clone();
+        window.update(move |shell, _| shell.talks[&at].read.turns[1].id.clone())
+    };
+    window.run(baboon_app::Act::TurnMenu { session: id.clone(), turn: second });
+    let links = window.read(|shell| {
+        let menu = shell.menu.as_ref().unwrap();
+        let found = menu.items.iter().find(|item| item.title() == "2 Links").expect("the links of the block");
+        match found {
+            baboon_app::menu::MenuItem::Submenu { items, .. } => items.iter().map(|item| item.title().to_string()).collect::<Vec<_>>(),
+            _ => Vec::new(),
+        }
+    });
+    assert_eq!(links, ["https://example.test/ci", "http://localhost:3000/status", "", "Copy All Links"]);
+    window.update(|shell, _| shell.menu = None);
     let at = id.clone();
     let failed = window.update(move |shell, _| {
         let step = shell.talks[&at].read.turns[1].steps()[0].clone();
@@ -4658,7 +4674,20 @@ fn docked_apps_keep_their_windows_over_their_panes_only_while_locked_and_showing
     let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let mut window = Driven::open_live(1400.0, 900.0, api);
     let desk: Box<dyn baboon_app::docked::Desktop> = Box::new(WrittenDesktop { asked: asked.clone() });
-    window.update(|shell, _| shell.docked.desktop = Some(std::sync::Arc::new(std::sync::Mutex::new(desk))));
+    // Icons are made up too: Notes has one, Mail has none and stays its letter. Each app is
+    // asked for once, however often the list is read again.
+    let reads = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let read_log = reads.clone();
+    window.update(move |shell, _| {
+        shell.docked.desktop = Some(std::sync::Arc::new(std::sync::Mutex::new(desk)));
+        shell.docked.icon_reader = Some(std::sync::Arc::new(move |path: &str| {
+            read_log.lock().unwrap().push(path.to_string());
+            path.contains("Notes").then(|| {
+                br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#f5b301"/></svg>"##
+                    .to_vec()
+            })
+        }));
+    });
     let said = |asked: &std::sync::Arc<std::sync::Mutex<Vec<String>>>, start: &str| {
         asked.lock().unwrap().iter().filter(|line| line.starts_with(start)).count()
     };
@@ -4699,6 +4728,29 @@ fn docked_apps_keep_their_windows_over_their_panes_only_while_locked_and_showing
     window.until("the pick", |_| said(&asked, "show Notes") == 3);
     window.settle();
     assert_eq!(said(&asked, "place"), placed);
+
+    // Chosen for the top bar, an app stands beside the switcher from any page, and the bar's
+    // fit counts it; a click there opens the tab on it.
+    window.until("the icon", |shell| shell.docked.icon("test.notes").is_some());
+    assert!(window.read(|shell| shell.docked.icon("test.mail").is_none()));
+    window.run(baboon_app::Act::Docked(DockedAct::TopBar { id: "test.notes".into(), on: true }));
+    window.until("the launcher", |shell| shell.docked.settings.top_bar_apps().len() == 1);
+    window.run(baboon_app::Act::ShowMainView(MainView::Pods));
+    let fit = window.read(baboon_app::topbar::inventory);
+    assert_eq!(fit.top_bar_apps, 1);
+    assert!(fit.tab_titles.contains(&String::new()), "Docked Apps is its glyph alone beside its apps: {:?}", fit.tab_titles);
+    window.picture("docked-bar-apps");
+    let shown = said(&asked, "show Notes");
+    window.run(baboon_app::Act::Docked(DockedAct::Open("test.notes".into())));
+    window.until("the launcher's pick", |_| said(&asked, "show Notes") == shown + 1);
+    assert!(window.read(|shell| shell.selection.main_view == MainView::DockedApps && shell.selection.workbench.is_none()));
+    window.run(baboon_app::Act::Docked(DockedAct::BarMenu("test.notes".into())));
+    let menu: Vec<String> = window.read(|shell| shell.menu.as_ref().unwrap().items.iter().map(|item| item.title().to_string()).collect());
+    assert_eq!(menu, ["Open Notes", "", "Quit Notes", "Force Quit Notes", "", "Remove from Top Bar"]);
+    window.update(|shell, _| shell.menu = None);
+    window.run(baboon_app::Act::Docked(DockedAct::TopBar { id: "test.notes".into(), on: false }));
+    window.until("the launcher to go", |shell| shell.docked.settings.top_bar_apps().is_empty());
+    assert_eq!(reads.lock().unwrap().len(), 2, "each app's icon is read once: {:?}", reads.lock().unwrap());
 
     // The top bar choice, Quit and Remove; the last app gone takes the tab with it.
     window.run(baboon_app::Act::Docked(DockedAct::TopBar { id: "test.mail".into(), on: true }));

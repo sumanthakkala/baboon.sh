@@ -30,7 +30,12 @@ pub struct Inventory {
     pub clocks: Vec<f32>,
     /// Each chosen reading's width at its widest value (`stat_width`).
     pub stats: Vec<f32>,
+    /// A tab drawn as its glyph alone whatever the density has an empty title.
     pub tab_titles: Vec<String>,
+    /// The docked apps chosen for the bar, after the switcher.
+    pub top_bar_apps: usize,
+    /// Git Ops' count of review requests not looked at, beside its title.
+    pub tab_badge: Option<usize>,
     pub has_filter: bool,
     /// The terminal button, there with a project.
     pub has_terminal: bool,
@@ -38,6 +43,9 @@ pub struct Inventory {
     pub has_activity: bool,
     pub zoom_percent: String,
 }
+
+/// A docked app's launcher in the bar: its icon, the ring around it and the gap either side.
+pub const BAR_APP: f32 = 30.0;
 
 /// What each part of the bar needs.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -135,8 +143,18 @@ impl Layout {
             leading += CLOCK_GAP + clocks.iter().sum::<f32>() + STRIP;
         }
         // The switcher: a glyph a tab, and its title unless folded.
-        let principal =
-            8.0 + content.tab_titles.iter().map(|title| if self.folds() { 36.0 } else { text(title, 13.0) + 46.0 }).sum::<f32>();
+        let mut principal = 8.0
+            + content
+                .tab_titles
+                .iter()
+                .map(|title| if self.folds() || title.is_empty() { 36.0 } else { text(title, 13.0) + 46.0 })
+                .sum::<f32>();
+        if content.top_bar_apps > 0 {
+            principal += 2.0 + content.top_bar_apps as f32 * BAR_APP;
+        }
+        if let Some(badge) = content.tab_badge.filter(|_| !self.folds()) {
+            principal += 5.0 + text(&badge.min(99).to_string(), 10.0) + 12.0;
+        }
         // The right-hand group: the readings, the filter, the zoom, Activity, the buttons.
         let mut items: Vec<f32> = Vec::new();
         let shown = self.stat_limit(content.stats.len());
@@ -218,6 +236,8 @@ mod tests {
             clocks: clocks(&["Toronto", "Vancouver", "Kolkata"]),
             stats: Vec::new(),
             tab_titles: ["Pods", "Repositories", "Git Ops", "Silicon Burn", "Pulse Deck"].map(String::from).to_vec(),
+            top_bar_apps: 0,
+            tab_badge: None,
             has_filter: true,
             has_terminal: true,
             has_activity: false,

@@ -100,6 +100,9 @@ pub enum DockedAct {
         force: bool,
     },
     Menu(String),
+    /// From a launcher in the top bar: the tab, on this app.
+    Open(String),
+    BarMenu(String),
 }
 
 #[derive(Default)]
@@ -109,6 +112,12 @@ pub struct DockedView {
     pub desktop: Option<Arc<Mutex<Box<dyn Desktop>>>>,
     /// Which docked apps are running, by id, as last looked.
     pub running: std::collections::HashSet<String>,
+    /// Reads an application's icon as a picture's bytes, given its path: the system's in the
+    /// running app. None under test unless the test hands one in, and then a tile is its letter.
+    pub icon_reader: Option<IconReader>,
+    /// The icons read, by app id: each read once, off the main thread, and never by a view.
+    icons: std::collections::HashMap<String, Arc<gpui::Image>>,
+    icons_asked: std::collections::HashSet<String>,
     /// The area under the row in the window's own coordinates, as last drawn.
     area: Arc<Mutex<Option<Bounds<Pixels>>>>,
     /// A placement is under way; a change during it keeps one more pass.
@@ -117,7 +126,51 @@ pub struct DockedView {
     showing: bool,
 }
 
+pub type IconReader = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
+
+impl DockedView {
+    pub fn icon(&self, id: &str) -> Option<Arc<gpui::Image>> {
+        self.icons.get(id).cloned()
+    }
+}
+
 impl Shell {
+    /// Reads the icon of every docked app not asked for yet. An app with no readable icon is
+    /// not asked for again until the list is read anew by Refresh.
+    pub(crate) fn docked_icons(&mut self, cx: &mut Context<Self>) {
+        let Some(reader) = self.docked.icon_reader.clone() else { return };
+        let ids: std::collections::HashSet<String> = self.docked.settings.apps.iter().map(|app| app.id().to_string()).collect();
+        self.docked.icons.retain(|id, _| ids.contains(id));
+        self.docked.icons_asked.retain(|id| ids.contains(id));
+        let wanted: Vec<(String, String)> = self
+            .docked
+            .settings
+            .apps
+            .iter()
+            .filter(|app| !self.docked.icons_asked.contains(app.id()))
+            .map(|app| (app.id().to_string(), app.path.clone()))
+            .collect();
+        if wanted.is_empty() {
+            return;
+        }
+        self.docked.icons_asked.extend(wanted.iter().map(|(id, _)| id.clone()));
+        cx.spawn(async move |this, cx| {
+            let read = cx
+                .background_executor()
+                .spawn(async move { wanted.into_iter().filter_map(|(id, path)| Some((id, reader(&path)?))).collect::<Vec<_>>() })
+                .await;
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                for (id, bytes) in read {
+                    if let Some(format) = crate::pulls::picture_format(&bytes) {
+                        shell.docked.icons.insert(id, Arc::new(gpui::Image::from_bytes(format, bytes)));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn docked_change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Settings) + Send + 'static) {
         self.ask_then(
             cx,
@@ -128,6 +181,7 @@ impl Shell {
             |shell, settings, cx| {
                 shell.docked.settings = settings;
                 shell.docked.loaded = true;
+                shell.docked_icons(cx);
                 shell.docked_place(None, cx);
                 cx.notify();
             },
@@ -253,6 +307,7 @@ impl Shell {
                     |shell, (entry, settings), cx| {
                         shell.docked.settings = settings;
                         shell.docked.loaded = true;
+                        shell.docked_icons(cx);
                         if let Some(entry) = entry {
                             shell.docked_desktop(cx, move |desktop| desktop.show(&entry));
                         }
@@ -291,6 +346,31 @@ impl Shell {
                 if let Some(entry) = entry(self, &id) {
                     self.docked_desktop(cx, move |desktop| desktop.quit(&entry, force));
                 }
+            }
+            DockedAct::Open(id) => {
+                self.run(Act::ShowAll, window, cx);
+                self.run(Act::ShowMainView(baboon_core::window::MainView::DockedApps), window, cx);
+                self.run(Act::Docked(DockedAct::Pick(id)), window, cx);
+                return;
+            }
+            DockedAct::BarMenu(id) => {
+                let Some(app) = entry(self, &id) else { return };
+                let mut items = vec![MenuItem::action(format!("Open {}", app.name), Act::Docked(DockedAct::Open(id.clone())))];
+                if self.docked.running.contains(&id) {
+                    items.push(MenuItem::Separator);
+                    items.push(MenuItem::action(
+                        format!("Quit {}", app.name),
+                        Act::Docked(DockedAct::Quit { id: id.clone(), force: false }),
+                    ));
+                    items.push(MenuItem::action(
+                        format!("Force Quit {}", app.name),
+                        Act::Docked(DockedAct::Quit { id: id.clone(), force: true }),
+                    ));
+                }
+                items.push(MenuItem::Separator);
+                items.push(MenuItem::action("Remove from Top Bar", Act::Docked(DockedAct::TopBar { id, on: false })));
+                self.open_menu(window.mouse_position(), items, cx);
+                return;
             }
             DockedAct::Menu(id) => {
                 let settings = &self.docked.settings;
@@ -341,7 +421,20 @@ fn tile(shell: &Shell, app: &Entry, cx: &mut Context<Shell>) -> AnyElement {
     let showing = view.settings.showing().iter().any(|entry| entry.id() == id);
     let running = view.running.contains(&id);
     let (pick, menu) = (id.clone(), id.clone());
-    let letter: String = app.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+    let face = match view.icon(&id) {
+        // The app's own icon, with the accent around it while it shows.
+        Some(image) => div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(pt(34.0))
+            .rounded(pt(9.0))
+            .border_2()
+            .border_color(if showing { palette.accent } else { gpui::transparent_black() })
+            .hover(|style| style.opacity(0.85))
+            .child(gpui::img(image).flex_none().size(pt(28.0))),
+        None => letter_face(palette, &app.name, 30.0, showing),
+    };
     div()
         .id(SharedString::from(format!("docked-tile-{id}")))
         .flex()
@@ -351,20 +444,7 @@ fn tile(shell: &Shell, app: &Entry, cx: &mut Context<Shell>) -> AnyElement {
         .gap(pt(2.0))
         .px(pt(4.0))
         .cursor_pointer()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(pt(30.0))
-                .rounded(pt(8.0))
-                .bg(if showing { palette.accent.opacity(0.9) } else { palette.primary(0.12) })
-                .text_size(pt(14.0))
-                .font_weight(FontWeight::BOLD)
-                .text_color(if showing { palette.on_accent() } else { palette.text() })
-                .hover(|style| style.opacity(0.85))
-                .child(letter),
-        )
+        .child(face)
         .child(div().size(pt(4.0)).rounded_full().bg(if running { palette.secondary() } else { gpui::transparent_black() }))
         .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Docked(DockedAct::Pick(pick.clone())), window, cx)))
         .on_mouse_down(
@@ -372,6 +452,97 @@ fn tile(shell: &Shell, app: &Entry, cx: &mut Context<Shell>) -> AnyElement {
             cx.listener(move |this, _, window, cx| this.run(Act::Docked(DockedAct::Menu(menu.clone())), window, cx)),
         )
         .into_any_element()
+}
+
+/// An app drawn as its first letter: what a tile is until its icon has been read.
+fn letter_face(palette: &crate::theme::Palette, name: &str, size: f32, showing: bool) -> Div {
+    let letter: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(pt(size))
+        .rounded(pt(size * 0.27))
+        .bg(if showing { palette.accent.opacity(0.9) } else { palette.primary(0.12) })
+        .text_size(pt(size * 0.47))
+        .font_weight(FontWeight::BOLD)
+        .text_color(if showing { palette.on_accent() } else { palette.text() })
+        .hover(|style| style.opacity(0.85))
+        .child(letter)
+}
+
+/// The docked apps chosen for the top bar, after the Docked Apps tab: each its icon, the
+/// Dock's dot while it runs, a ring on the one showing. One click opens the tab on it.
+pub fn bar_apps(shell: &Shell, cx: &mut Context<Shell>) -> Option<Div> {
+    use baboon_core::window::MainView;
+    if !shell.selection.available.contains(&MainView::DockedApps) {
+        return None;
+    }
+    let palette = &shell.palette;
+    let view = &shell.docked;
+    let apps = view.settings.top_bar_apps();
+    if apps.is_empty() {
+        return None;
+    }
+    let on_page = shell.selection.workbench.is_none() && shell.selection.main_view == MainView::DockedApps;
+    let mut row = div().flex().flex_none().items_center().pl(pt(2.0));
+    for app in apps {
+        let id = app.id().to_string();
+        let showing = on_page && view.settings.showing().iter().any(|entry| entry.id() == id);
+        let running = view.running.contains(&id);
+        let face = match view.icon(&id) {
+            Some(image) => gpui::img(image).flex_none().size(pt(18.0)).into_any_element(),
+            None => letter_face(palette, &app.name, 18.0, false).into_any_element(),
+        };
+        let (open, menu) = (id.clone(), id.clone());
+        row = row.child(
+            div()
+                .id(SharedString::from(format!("docked-bar-{id}")))
+                .relative()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .w(pt(baboon_core::toolbar::BAR_APP))
+                .h(pt(26.0))
+                .cursor_pointer()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(pt(24.0))
+                        .rounded_full()
+                        .when(showing, |this| this.bg(palette.accent.opacity(if palette.dark { 0.3 } else { 0.2 })))
+                        .when(!showing, |this| this.hover(|style| style.bg(palette.primary(0.08))))
+                        .child(face),
+                )
+                // The Dock's dot, under the ring: it marks, it takes no click of its own.
+                .child(
+                    div()
+                        .absolute()
+                        .bottom(pt(-2.0))
+                        .left(pt(baboon_core::toolbar::BAR_APP / 2.0 - 1.5))
+                        .size(pt(3.0))
+                        .rounded_full()
+                        .bg(if running { palette.primary(0.6) } else { gpui::transparent_black() }),
+                )
+                .tip(
+                    palette,
+                    if running {
+                        format!("{} — running. Click to open it in Docked Apps.", app.name)
+                    } else {
+                        format!("{} — click to open it in Docked Apps", app.name)
+                    },
+                )
+                .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Docked(DockedAct::Open(open.clone())), window, cx)))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _, window, cx| this.run(Act::Docked(DockedAct::BarMenu(menu.clone())), window, cx)),
+                ),
+        );
+    }
+    Some(row)
 }
 
 pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {

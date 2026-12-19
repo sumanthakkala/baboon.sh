@@ -6,6 +6,8 @@
 //! a scan or the network.
 
 pub mod alerts;
+#[cfg(target_os = "macos")]
+pub mod app_icon_native;
 pub mod app_menu;
 pub mod awake_controls;
 pub mod backdrop;

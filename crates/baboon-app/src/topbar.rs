@@ -32,11 +32,19 @@ pub fn glyph(view: MainView) -> &'static str {
 /// What the bar holds right now, for `Layout` to measure.
 pub fn inventory(shell: &Shell) -> Inventory {
     let now = shell.pulse.now() as i64;
+    let bar_apps = if shell.selection.available.contains(&MainView::DockedApps) { shell.docked.settings.top_bar_apps().len() } else { 0 };
     Inventory {
         project_name: shell.snapshot.selected().map(|project| project.name.clone()).unwrap_or_else(|| "Baboon.sh".to_string()),
         clocks: crate::pulse::bar_faces(shell).iter().map(|face| crate::pulse::bar_clock_width(face, now)).collect(),
         stats: crate::pulse::bar_stats(shell).iter().map(|stat| crate::pulse::bar_stat_width(*stat)).collect(),
-        tab_titles: shell.selection.available.iter().map(|view| view.title().to_string()).collect(),
+        tab_titles: shell
+            .selection
+            .available
+            .iter()
+            .map(|view| if *view == MainView::DockedApps && bar_apps > 0 { String::new() } else { view.title().to_string() })
+            .collect(),
+        top_bar_apps: bar_apps,
+        tab_badge: Some(shell.pulls.board.unseen).filter(|unseen| *unseen > 0),
         has_filter: shell.selection.workbench.is_none() && shell.selection.main_view.has_filter(),
         has_terminal: shell.snapshot.selected().is_some(),
         has_activity: !shell.operations.list().is_empty(),
@@ -165,6 +173,8 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
         }));
 
     // The pages.
+    let bar_apps = crate::docked::bar_apps(shell, cx);
+    let has_bar_apps = bar_apps.is_some();
     let mut switcher = segmented_well(palette);
     for view in shell.selection.available.iter().copied() {
         let one = Segment {
@@ -175,6 +185,8 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
         };
         // Git Ops carries the review watch's count: requests standing and not looked at yet.
         let waiting = if view == MainView::GitOps { shell.pulls.board.unseen } else { 0 };
+        // Docked Apps is its glyph alone while its apps stand beside it in the bar.
+        let folds = folds || (view == MainView::DockedApps && has_bar_apps);
         let help = switcher_help(view, waiting, shell.docked.settings.locked, folds);
         let mut tab = segment(palette, &one, folds, 26.0);
         if waiting > 0 {
@@ -443,7 +455,7 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
                 .child(project)
                 .when(clocks > 0, |this| this.child(crate::pulse::bar_clocks(shell, &faces[..clocks], cx))),
         )
-        .child(switcher)
+        .child(div().flex().flex_none().items_center().gap(pt(2.0)).child(switcher).children(bar_apps))
         .child(div().flex().flex_1().min_w_0().items_center().justify_end().child(actions))
 }
 

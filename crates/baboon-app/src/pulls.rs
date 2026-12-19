@@ -148,7 +148,7 @@ impl Faces {
 
 /// What kind of picture the bytes are, by how they begin: GitHub answers `.png` with whatever
 /// the account uploaded.
-fn picture_format(bytes: &[u8]) -> Option<gpui::ImageFormat> {
+pub(crate) fn picture_format(bytes: &[u8]) -> Option<gpui::ImageFormat> {
     use gpui::ImageFormat;
     match bytes {
         [0x89, b'P', b'N', b'G', ..] => Some(ImageFormat::Png),
