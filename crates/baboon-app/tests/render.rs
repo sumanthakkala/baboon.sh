@@ -3721,8 +3721,29 @@ fn a_review_starts_an_agent_in_the_pull_requests_worktree_and_keeps_reviewing_un
     window.run(baboon_app::Act::Review(ReviewAct::PickSkill));
     assert_eq!(window.read(|shell| shell.menu.as_ref().map(|menu| menu.items.len())), Some(1));
     window.run(baboon_app::Act::DismissMenu);
-    let run = window.read(|shell| shell.review.as_ref().unwrap().run());
+    let run = window.update(|shell, cx| shell.review.as_ref().unwrap().run(cx));
     assert_eq!((run.agent, run.announce, run.keep_going, run.delete_pod_when_done), (Some(Provider::Codex), false, true, false));
+    // No skill: only the standing instruction on by default is said. Unticked, a session that waits.
+    let verdict = baboon_core::review_settings::AddOn::verdict();
+    assert_eq!((run.prompt.as_deref(), run.pod_name.as_deref()), (Some(verdict.text.as_str()), None));
+    assert_eq!(window.read(|shell| shell.review.as_ref().unwrap().offer.add_ons.len()), 1);
+    window.run(baboon_app::Act::Review(ReviewAct::AddOn("verdict".into())));
+    assert_eq!(window.update(|shell, cx| shell.review.as_ref().unwrap().run(cx)).prompt.as_deref(), Some(""));
+    // What is typed is the first message, and the instruction ticked again follows it.
+    window.update(|shell, cx| {
+        let prompt = shell.review.as_ref().unwrap().prompt.clone().unwrap();
+        prompt.update(cx, |input, cx| input.set_text("Mind the migrations", cx));
+    });
+    window.run(baboon_app::Act::Review(ReviewAct::AddOn("verdict".into())));
+    assert_eq!(
+        window.update(|shell, cx| shell.review.as_ref().unwrap().run(cx)).prompt,
+        Some(format!("Mind the migrations\n\n{}", verdict.text))
+    );
+    window.run(baboon_app::Act::Review(ReviewAct::AddOn("verdict".into())));
+    window.update(|shell, cx| {
+        let prompt = shell.review.as_ref().unwrap().prompt.clone().unwrap();
+        prompt.update(cx, |input, cx| input.set_text("", cx));
+    });
     window.picture("review-sheet");
 
     // Started: the sheet goes, the window is in the worktree's tab on the agent's terminal, a loop is kept.

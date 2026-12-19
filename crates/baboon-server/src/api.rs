@@ -155,6 +155,10 @@ pub struct ReviewOffer {
     pub reviewer: baboon_core::reviews::ReviewerAction,
     pub keep_going: bool,
     pub delete_pod_when_done: bool,
+    /// The standing instructions a review's first message can end with.
+    pub add_ons: Vec<baboon_core::review_settings::AddOn>,
+    /// What a new review pod is called unless the sheet names it.
+    pub pod_name: String,
 }
 
 /// The Pull Requests page, as a value.
@@ -1326,6 +1330,8 @@ impl Api {
             reviewer: settings.reviewer_action,
             keep_going: settings.loop_by_default,
             delete_pod_when_done: settings.delete_pod_when_done,
+            add_ons: settings.add_ons.clone(),
+            pod_name: baboon_core::Engine::review_pod_name(&entry),
             entry,
         })
     }

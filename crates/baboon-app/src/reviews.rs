@@ -8,17 +8,18 @@
 
 use crate::controls::pill_button;
 use crate::icons::icon;
+use crate::input::TextInput;
 use crate::menu::MenuItem;
-use crate::sheets::{card, choice, foot, label};
+use crate::sheets::{boxed, card, choice, foot, label};
 use crate::shell::{Act, Shell};
 use crate::theme::pt;
 use baboon_core::board::PlaceKind;
 use baboon_core::panes::Page;
 use baboon_core::process::Provider;
-use baboon_core::review_settings::Run;
+use baboon_core::review_settings::{AddOn, Run};
 use baboon_core::reviews::ReviewerAction;
 use baboon_server::api::ReviewOffer;
-use gpui::{div, prelude::*, AnyElement, Context, FontWeight, SharedString, Window};
+use gpui::{div, prelude::*, AnyElement, Context, Entity, FontWeight, SharedString, Window};
 use uuid::Uuid;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -35,6 +36,8 @@ pub enum ReviewAct {
     Announce,
     KeepGoing,
     DeletePod,
+    /// Ticks a standing instruction, or takes it off this review.
+    AddOn(String),
     Start,
     /// Ends the loop reviewing a pull request; its pod and what was written stay.
     StopLoop(String),
@@ -50,6 +53,13 @@ pub struct ReviewSheet {
     pub delete_pod: bool,
     pub starting: bool,
     pub problem: Option<String>,
+    /// The agent's first message, the skill's own until it is typed over.
+    pub prompt: Option<Entity<TextInput>>,
+    /// What a new review pod is called.
+    pub pod_name: Option<Entity<TextInput>>,
+    /// The standing instructions ticked for this review.
+    pub add_ons: std::collections::HashSet<String>,
+    _subscriptions: Vec<gpui::Subscription>,
 }
 
 impl ReviewSheet {
@@ -76,6 +86,10 @@ impl ReviewSheet {
             delete_pod: offer.delete_pod_when_done,
             starting: false,
             problem: None,
+            prompt: None,
+            pod_name: None,
+            add_ons: Default::default(),
+            _subscriptions: Vec::new(),
             offer,
         }
     }
@@ -84,15 +98,37 @@ impl ReviewSheet {
         self.offer.skills.iter().filter(|skill| Some(skill.provider) == self.agent)
     }
 
+    /// The skill's first message for this pull request, before anything is typed over it.
+    pub fn skill_prompt(&self) -> String {
+        let path = self.offer.place.as_ref().map(|(path, _)| path.as_str()).unwrap_or_default();
+        self.agent
+            .and(self.skill.as_ref())
+            .and_then(|id| self.offer.skills.iter().find(|skill| skill.id == *id))
+            .map(|skill| baboon_core::Engine::review_prompt(skill, &self.offer.entry, path))
+            .unwrap_or_default()
+    }
+
+    /// Another skill, another first message: what was typed over the last one goes with it.
+    fn fill_prompt(&mut self, cx: &mut Context<Shell>) {
+        let text = self.skill_prompt();
+        if let Some(input) = &self.prompt {
+            input.update(cx, |input, cx| input.set_text(&text, cx));
+        }
+    }
+
     /// The run as the sheet stands.
-    pub fn run(&self) -> Run {
+    pub fn run(&self, cx: &gpui::App) -> Run {
         let own = matches!(self.offer.place, Some((_, PlaceKind::OwnWorktree)));
+        // The message is final here: what the field holds, then the instructions ticked.
+        let chosen: Vec<AddOn> = self.offer.add_ons.iter().filter(|add_on| self.add_ons.contains(&add_on.id)).cloned().collect();
+        let message = self.prompt.as_ref().map(|input| input.read(cx).text().to_string()).unwrap_or_else(|| self.skill_prompt());
+        let name = self.pod_name.as_ref().map(|input| input.read(cx).text().trim().to_string()).filter(|name| !name.is_empty());
         Run {
             agent: self.agent,
             skill: self.agent.and(self.skill.as_ref()).and_then(|id| self.offer.skills.iter().find(|skill| skill.id == *id).cloned()),
-            prompt: None,
+            prompt: self.agent.map(|_| AddOn::appending(&chosen, &message)),
             reviewer: self.reviewer,
-            pod_name: None,
+            pod_name: name.filter(|_| matches!(self.offer.place, Some((_, PlaceKind::NewPod)))),
             announce: self.announce && self.agent.is_some(),
             keep_going: self.keep_going && self.agent.is_some(),
             // Somebody's own worktree is never the app's to remove.
@@ -138,6 +174,31 @@ impl Shell {
                     move |api| api.review_offer(&id, &places),
                     |shell, offer, cx| {
                         shell.review = offer.map(ReviewSheet::new);
+                        shell.skills_sheet = None;
+                        let (hint, caret, selection) = (shell.palette.tertiary(), shell.palette.accent, shell.palette.accent.opacity(0.3));
+                        let field = |placeholder: &'static str, text: String, cx: &mut Context<Shell>| {
+                            let input = cx.new(|cx| {
+                                let mut input = TextInput::new(placeholder, cx);
+                                input.colors(hint, caret, selection);
+                                input.set_text(&text, cx);
+                                input
+                            });
+                            let subscription = cx.subscribe(&input, |_, _, _: &crate::input::InputEvent, cx| cx.notify());
+                            (input, subscription)
+                        };
+                        if let Some(sheet) = &shell.review {
+                            let (prompt, on_prompt) =
+                                field("First message: empty is a session that waits for you", sheet.skill_prompt(), cx);
+                            let (name, on_name) = field("Pod name", sheet.offer.pod_name.clone(), cx);
+                            let ticked =
+                                sheet.offer.add_ons.iter().filter(|add_on| add_on.on_by_default).map(|add_on| add_on.id.clone()).collect();
+                            if let Some(sheet) = &mut shell.review {
+                                sheet.prompt = Some(prompt);
+                                sheet.pod_name = Some(name);
+                                sheet.add_ons = ticked;
+                                sheet._subscriptions = vec![on_prompt, on_name];
+                            }
+                        }
                         cx.notify();
                     },
                 );
@@ -188,8 +249,17 @@ impl Shell {
                         sheet.agent = agent;
                         let first = sheet.skills().next().map(|skill| skill.id.clone());
                         sheet.skill = first;
+                        sheet.fill_prompt(cx);
                     }
-                    ReviewAct::Skill(skill) => sheet.skill = skill,
+                    ReviewAct::Skill(skill) => {
+                        sheet.skill = skill;
+                        sheet.fill_prompt(cx);
+                    }
+                    ReviewAct::AddOn(id) => {
+                        if !sheet.add_ons.remove(&id) {
+                            sheet.add_ons.insert(id);
+                        }
+                    }
                     ReviewAct::Reviewer(action) => sheet.reviewer = action,
                     ReviewAct::Announce => sheet.announce = !sheet.announce,
                     ReviewAct::KeepGoing => sheet.keep_going = !sheet.keep_going,
@@ -208,7 +278,7 @@ impl Shell {
         }
         sheet.starting = true;
         sheet.problem = None;
-        let (id, run) = (sheet.offer.entry.id(), sheet.run());
+        let (id, run) = (sheet.offer.entry.id(), sheet.run(cx));
         let places = self.routines.places.clone();
         self.ask_then(
             cx,
@@ -296,6 +366,10 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
                 }),
             ),
         );
+    // A new pod is named here; one that exists keeps its name.
+    if let (None, Some((_, PlaceKind::NewPod)), Some(name)) = (&sheet.offer.unavailable, &sheet.offer.place, &sheet.pod_name) {
+        body = body.child(div().flex().child(boxed(palette, name)));
+    }
     // Who reviews.
     let mut agents = div().flex().flex_wrap().gap(pt(6.0));
     for agent in [Provider::ClaudeCode, Provider::Codex, Provider::Droid, Provider::Crush].map(Some).into_iter().chain([None]) {
@@ -339,8 +413,47 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
                 None if sheet.skills().next().is_none() => format!("No {} skills on this Mac: a plain session", agent.title()),
                 None => "No skill: a plain session".into(),
             };
+            let mut first = div().flex().flex_col().gap(pt(6.0)).child(label(palette, "First message"));
+            if let Some(prompt) = &sheet.prompt {
+                first = first.child(div().flex().child(boxed(palette, prompt)));
+            }
+            if sheet.offer.add_ons.is_empty() {
+                first = first.child(
+                    div()
+                        .text_size(pt(11.0))
+                        .text_color(palette.secondary())
+                        .child("No standing instructions. Add some in Settings → Reviews."),
+                );
+            }
+            for (index, add_on) in sheet.offer.add_ons.iter().enumerate() {
+                first = first.child(
+                    choice(
+                        palette,
+                        &format!("review-add-on-{index}"),
+                        sheet.add_ons.contains(&add_on.id),
+                        true,
+                        &add_on.title,
+                        &add_on.text,
+                    )
+                    .on_click(act(cx, ReviewAct::AddOn(add_on.id.clone()))),
+                );
+            }
+            first = first.child(
+                div()
+                    .id("review-edit-add-ons")
+                    .text_size(pt(11.5))
+                    .text_color(palette.accent)
+                    .cursor_pointer()
+                    .child("Edit Standing Instructions…")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.review = None;
+                        let reviews = baboon_core::settings_catalog::Tab::Reviews;
+                        this.run(Act::Settings(crate::settings::SettingsAct::Open(Some(reviews))), window, cx)
+                    })),
+            );
             body = body
                 .child(div().flex().flex_col().gap(pt(6.0)).child(label(palette, "Skill")).child(picker("review-skill", words).on_click(act(cx, ReviewAct::PickSkill))))
+                .child(first)
                 .child(
                     div()
                         .flex()
