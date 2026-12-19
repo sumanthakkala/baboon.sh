@@ -45,6 +45,8 @@ extern "C" {
     fn bbn_view_window_order(view: *mut c_void, mode: c_int, relative: c_int);
     fn bbn_ax_ask_trust() -> c_int;
     fn bbn_ax_dock_window(pid: c_int) -> *mut c_void;
+    fn bbn_view_window_screen_frame(view: *mut c_void, out: *mut f64) -> c_int;
+    fn bbn_view_window_pass_through(view: *mut c_void);
 }
 
 /// One Accessibility element, kept alive for as long as this is.
@@ -333,6 +335,24 @@ pub unsafe fn order_view_window(view: *mut c_void, order: Order) {
         Order::FrontRegardless => (2, 0),
     };
     unsafe { bbn_view_window_order(view, mode, relative) }
+}
+
+/// The frame of the window holding an AppKit view, in Accessibility coordinates. Main thread.
+///
+/// # Safety
+/// `view` is a live `NSView`.
+pub unsafe fn view_window_screen_frame(view: *mut c_void) -> Option<Rect> {
+    let mut out = [0f64; 4];
+    (unsafe { bbn_view_window_screen_frame(view, out.as_mut_ptr()) } == 1).then(|| Rect::new(out[0], out[1], out[2], out[3]))
+}
+
+/// Makes the window holding an AppKit view draw over everything and let every click through.
+/// Main thread.
+///
+/// # Safety
+/// `view` is a live `NSView`.
+pub unsafe fn pass_through(view: *mut c_void) {
+    unsafe { bbn_view_window_pass_through(view) }
 }
 
 /// Asks for the Accessibility permission with the system's own prompt (once per launch at most,

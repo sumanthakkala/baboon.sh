@@ -17,7 +17,8 @@ use crate::tip::Tipped;
 use baboon_core::docked::{Drop, Edge, Entry, Layout, Path, Preset, Settings, PANE_GAP};
 use baboon_core::windows::Rect;
 use gpui::{
-    canvas, div, prelude::*, AnyElement, Bounds, Context, Div, Entity, FontWeight, MouseButton, Pixels, SharedString, Subscription, Window,
+    canvas, div, prelude::*, px, AnyElement, Bounds, Context, Div, Entity, FontWeight, MouseButton, Pixels, SharedString, Subscription,
+    Window,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -253,6 +254,10 @@ pub struct DockedView {
     pub(crate) bounds_seen: Option<Bounds<Pixels>>,
     pub(crate) area_seen: Option<Bounds<Pixels>>,
     pub(crate) fullscreen: bool,
+    /// The panel drawn over the docked windows while a tile is dragged.
+    pub(crate) overlay: Option<gpui::WindowHandle<crate::docked_overlay::Overlay>>,
+    pub(crate) overlay_opening: bool,
+    pub(crate) overlay_closing: bool,
     /// The area under the row in the window's own coordinates, as last drawn.
     area: Arc<Mutex<Option<Bounds<Pixels>>>>,
     /// A placement is under way; a change during it keeps one more pass.
@@ -333,7 +338,10 @@ impl Shell {
     /// this window goes over them or back under.
     pub(crate) fn docked_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let bounds = window.bounds();
-        self.docked.origin = Some(bounds.origin);
+        // Where the window is in the coordinates the docked windows are placed in: AppKit's
+        // answer where there is one (GPUI's bounds are its display's, off on a second display).
+        let frame = self.docked.windowing.as_ref().and_then(|windowing| windowing.screen_frame(window));
+        self.docked.origin = Some(frame.map_or(bounds.origin, |frame| gpui::point(px(frame.x as f32), px(frame.y as f32))));
         let area = self.docked_area_bounds();
         if self.docked.bounds_seen != Some(bounds) || self.docked.area_seen != area {
             self.docked.bounds_seen = Some(bounds);
@@ -341,6 +349,10 @@ impl Shell {
             if self.docked.showing {
                 self.docked_place(false, cx);
             }
+        }
+        // A drag given up anywhere ends with no drop: the overlay goes with it.
+        if (self.docked.overlay.is_some() || self.docked.overlay_opening) && !cx.has_active_drag() {
+            self.docked_overlay_close(cx);
         }
         let obstructed = self.sheet.is_some() || self.jump.is_some() || self.menu.is_some() || self.docked.naming.is_some();
         if self.docked.showing || self.docked.obstructed {
@@ -428,7 +440,7 @@ impl Shell {
     }
 
     /// The slot a tile let go at `point` takes, from where the tiles were last drawn.
-    fn docked_slot(&self, id: &str, point: gpui::Point<Pixels>) -> Option<usize> {
+    pub(crate) fn docked_slot(&self, id: &str, point: gpui::Point<Pixels>) -> Option<usize> {
         let tiles = self.docked.tiles.lock().ok()?;
         let rect = |bounds: &Bounds<Pixels>| {
             Rect::new(
@@ -1232,11 +1244,13 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         .border_color(palette.primary(0.08))
         .child(tiles)
         .child(controls)
-        .on_drag_move::<DraggedApp>(cx.listener(|this, event: &gpui::DragMoveEvent<DraggedApp>, _, cx| {
-            let id = event.drag(cx).id.clone();
-            this.docked_drag_in_row(&id, event.event.position, cx);
+        .on_drag_move::<DraggedApp>(cx.listener(|this, event: &gpui::DragMoveEvent<DraggedApp>, window, cx| {
+            let dragged = event.drag(cx).clone();
+            this.docked_drag_in_row(&dragged.id, event.event.position, cx);
+            this.docked_overlay_follow(&dragged, event.event.position, window, cx);
         }))
         .on_drop::<DraggedApp>(cx.listener(|this, dragged: &DraggedApp, window, cx| {
+            this.docked_overlay_close(cx);
             match this.docked_slot(&dragged.id, window.mouse_position()) {
                 Some(index) => this.run(Act::Docked(DockedAct::Reorder { id: dragged.id.clone(), index }), window, cx),
                 None => this.docked.row_preview = None,
@@ -1266,12 +1280,19 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         .min_h_0()
         .w_full()
         .child(probe)
-        .on_drag_move::<DraggedApp>(cx.listener(|this, event: &gpui::DragMoveEvent<DraggedApp>, _, cx| {
+        .on_drag_move::<DraggedApp>(cx.listener(|this, event: &gpui::DragMoveEvent<DraggedApp>, window, cx| {
             this.docked_drag_in_area(event.event.position, cx);
+            let dragged = event.drag(cx).clone();
+            this.docked_overlay_follow(&dragged, event.event.position, window, cx);
         }))
-        .on_drop::<DraggedApp>(cx.listener(|this, dragged: &DraggedApp, window, cx| match this.docked.drop_zone.take() {
-            Some(zone) => this.run(Act::Docked(DockedAct::Place { id: dragged.id.clone(), path: zone.path, edge: zone.edge }), window, cx),
-            None => cx.notify(),
+        .on_drop::<DraggedApp>(cx.listener(|this, dragged: &DraggedApp, window, cx| {
+            this.docked_overlay_close(cx);
+            match this.docked.drop_zone.take() {
+                Some(zone) => {
+                    this.run(Act::Docked(DockedAct::Place { id: dragged.id.clone(), path: zone.path, edge: zone.edge }), window, cx)
+                }
+                None => cx.notify(),
+            }
         }));
     if settings.apps.is_empty() {
         area = area.child(empty_state(

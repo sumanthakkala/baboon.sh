@@ -40,6 +40,11 @@ pub trait Windowing {
     /// Brings another app forward.
     fn activate(&self, pid: i32);
     fn app_active(&self, pid: i32) -> bool;
+    /// The window's frame in Accessibility coordinates (the top left of the primary display),
+    /// which the docked windows are placed in; none where only GPUI's own are known.
+    fn screen_frame(&self, window: &Window) -> Option<Rect>;
+    /// Makes a window draw over every app's and let every click through: the drag's overlay.
+    fn pass_through(&self, window: &Window);
 }
 
 /// AppKit's answers for the window GPUI draws into.
@@ -84,6 +89,18 @@ impl Windowing for NativeWindowing {
 
     fn app_active(&self, pid: i32) -> bool {
         baboon_core::ax::app_active(pid)
+    }
+
+    fn screen_frame(&self, window: &Window) -> Option<Rect> {
+        // SAFETY: as above.
+        ns_view(window).and_then(|view| unsafe { baboon_core::ax::view_window_screen_frame(view) })
+    }
+
+    fn pass_through(&self, window: &Window) {
+        if let Some(view) = ns_view(window) {
+            // SAFETY: as above.
+            unsafe { baboon_core::ax::pass_through(view) }
+        }
     }
 }
 

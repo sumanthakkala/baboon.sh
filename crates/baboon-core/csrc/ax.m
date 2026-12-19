@@ -437,3 +437,28 @@ void *bbn_ax_dock_window(int pid) {
     CFRelease(app);
     return found;
 }
+
+// The frame of the window holding `view` in Accessibility coordinates (top left of the primary
+// display, y down), into out[4]; 0 without a window. Main thread.
+int bbn_view_window_screen_frame(void *view, double *out) {
+    NSWindow *window = [(__bridge NSView *)view window];
+    NSScreen *primary = [NSScreen screens].firstObject;
+    if (!window || !primary) return 0;
+    NSRect frame = window.frame;
+    out[0] = frame.origin.x;
+    out[1] = primary.frame.size.height - (frame.origin.y + frame.size.height);
+    out[2] = frame.size.width;
+    out[3] = frame.size.height;
+    return 1;
+}
+
+// A window that draws over everything and lets every click through to what is under it.
+void bbn_view_window_pass_through(void *view) {
+    NSWindow *window = [(__bridge NSView *)view window];
+    if (!window) return;
+    window.ignoresMouseEvents = YES;
+    window.hasShadow = NO;
+    window.opaque = NO;
+    window.backgroundColor = [NSColor clearColor];
+    window.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorTransient | NSWindowCollectionBehaviorIgnoresCycle;
+}

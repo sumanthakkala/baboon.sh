@@ -5359,6 +5359,12 @@ impl baboon_app::docked_control::Windowing for WrittenWindowing {
     fn app_active(&self, _: i32) -> bool {
         true
     }
+    fn screen_frame(&self, _: &gpui::Window) -> Option<baboon_core::windows::Rect> {
+        None
+    }
+    fn pass_through(&self, _: &gpui::Window) {
+        self.asked.lock().unwrap().push("pass through".into());
+    }
 }
 
 /// An application bundle with nothing in it but its name.
@@ -5588,8 +5594,22 @@ fn docked_apps_are_laid_out_from_the_row_reordered_by_drag_and_kept_as_presets()
     let mail = tile(&mut window, "Mail");
     let (mx, my) = (f32::from(mail.center().x), f32::from(mail.center().y));
     let right = (ax + aw * 0.95, ay + ah / 2.0);
-    window.drag((mx, my), &[(mx, my + 20.0), (ax + aw * 0.8, ay + ah / 2.0), right]);
+    // Above the docked windows a panel of its own draws the panes, the zone and the caption,
+    // letting every click through; it goes when the tile is let go.
+    let passed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let windowing = WrittenWindowing { asked: passed.clone(), active: Default::default() };
+    window.update(move |shell, _| shell.docked.windowing = Some(std::rc::Rc::new(windowing)));
+    window.hold((mx, my), &[(mx, my + 20.0), (ax + aw * 0.8, ay + ah / 2.0), right]);
+    window.until("the overlay", |shell| shell.docked_overlay_window().is_some());
+    let (caption, zone) = window.update(|shell, cx| shell.docked_overlay_state(cx).unwrap());
+    assert_eq!(caption, "Mail on the right");
+    assert_eq!(zone.map(|zone| zone.edge), Some(Some(Edge::Right)));
+    assert!(passed.lock().unwrap().iter().any(|said| said == "pass through"), "the overlay lets clicks through");
+    let overlay = window.read(|shell| shell.docked_overlay_window().unwrap());
+    window.cx.capture_screenshot(overlay).unwrap().save(out("docked-drag-overlay")).unwrap();
+    window.release(right);
     window.until("Mail in a pane", |shell| shell.docked.settings.layout.contains("test.mail"));
+    window.until("the overlay gone", |shell| !shell.docked_overlay_up());
     assert_eq!(leaves(&mut window), ["test.slack", "test.notes", "test.mail"]);
     window.picture("docked-layout");
 
