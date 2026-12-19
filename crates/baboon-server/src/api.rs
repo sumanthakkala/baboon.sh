@@ -875,6 +875,46 @@ impl Api {
         notices
     }
 
+    // MARK: Back up and restore
+
+    /// What there is to back up. `real_machine` asks this Mac for its tools and its Postgres;
+    /// without it nothing outside the two folders of `places` is looked at.
+    pub fn backup_catalog(&self, places: &baboon_core::backup::Places, real_machine: bool) -> baboon_core::backup::Catalog {
+        use baboon_core::backup::run::Machine;
+        let machine = if real_machine { Machine::real(&places.home) } else { Machine::bare() };
+        self.engine.backup_catalog(places, &machine)
+    }
+
+    pub fn run_backup(
+        &mut self,
+        choice: &baboon_core::backup::BackupChoice,
+        catalog: &baboon_core::backup::Catalog,
+        places: &baboon_core::backup::Places,
+        real_machine: bool,
+    ) -> baboon_core::backup::run::Report {
+        use baboon_core::backup::{archive::Cancel, run::Machine};
+        let machine = if real_machine { Machine::real(&places.home) } else { Machine::bare() };
+        self.engine.run_backup(choice, catalog, places, self.secrets.as_ref(), &machine, &Cancel::new(), None)
+    }
+
+    /// Puts the chosen parts of a backup back; the engine rescans, as after any operation.
+    pub fn run_restore(
+        &mut self,
+        file: &std::path::Path,
+        passphrase: &str,
+        manifest: &baboon_core::backup::Manifest,
+        choice: &baboon_core::backup::RestoreChoice,
+        places: &baboon_core::backup::Places,
+        real_machine: bool,
+    ) -> baboon_core::backup::run::Report {
+        use baboon_core::backup::{archive::Cancel, run, run::Machine};
+        let machine = if real_machine { Machine::real(&places.home) } else { Machine::bare() };
+        let report = run::run_restore(file, passphrase, manifest, choice, places, self.secrets.as_ref(), &machine, &Cancel::new(), None);
+        self.engine.refresh();
+        self.scanned = None;
+        report
+    }
+
     // MARK: Reviews
 
     /// A pull request of the board by its id ("owner/name#7", lower-cased), in any project.

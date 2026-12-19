@@ -2002,6 +2002,93 @@ fn a_repository_is_made_or_cloned_from_its_sheet_and_ends_in_a_pod() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+#[test]
+fn a_backup_is_written_to_one_file_and_read_back_by_the_restore_sheet() {
+    use baboon_app::backup_sheets::{BackupAct, Kind, Setup};
+    use baboon_core::backup::{Places, Section};
+    let (api, base) = live_project("backup");
+    // A home of this test's own, with a session, a setting and a shell file in it.
+    let home = base.join("user");
+    std::fs::create_dir_all(home.join(".claude/projects/-p-api")).unwrap();
+    std::fs::write(home.join(".claude/projects/-p-api/s1.jsonl"), "{\"type\":\"summary\"}\n").unwrap();
+    std::fs::write(home.join(".claude/settings.json"), "{}").unwrap();
+    std::fs::write(home.join(".zshrc"), "export EDITOR=vi\n").unwrap();
+    let mut window = Driven::open_live(1400.0, 1000.0, api);
+    let places = Places { home: home.clone(), data: base.join("home") };
+    window.update(move |shell, _| shell.backup_setup = Some(Setup { places, real_machine: false }));
+
+    // Back up: what is on this Mac is listed; what is not cannot be chosen.
+    window.run(baboon_app::Act::Backup(BackupAct::OpenBackup));
+    window.until(
+        "the catalog",
+        |shell| matches!(&shell.backup_sheet.as_ref().unwrap().kind, Kind::Backup(backup) if backup.catalog.is_some()),
+    );
+    let chosen = window.read(|shell| match &shell.backup_sheet.as_ref().unwrap().kind {
+        Kind::Backup(backup) => {
+            let mut sections: Vec<Section> = backup.sections.iter().copied().collect();
+            sections.sort();
+            sections
+        }
+        Kind::Restore(_) => Vec::new(),
+    });
+    assert_eq!(chosen, [Section::Baboon, Section::Claude, Section::Dotfiles, Section::Repos]);
+    window.run(baboon_app::Act::Backup(BackupAct::Run));
+    assert_eq!(
+        window.read(|shell| shell.backup_sheet.as_ref().unwrap().problem.clone()).as_deref(),
+        Some("Choose where to save the backup.")
+    );
+    let file = base.join("out.baboonbackup");
+    window.run(baboon_app::Act::Backup(BackupAct::File(file.clone())));
+    // Keys without a passphrase are refused; with one, the file is encrypted.
+    window.run(baboon_app::Act::Backup(BackupAct::Section(Section::Secrets)));
+    window.run(baboon_app::Act::Backup(BackupAct::Run));
+    assert!(window.read(|shell| shell.backup_sheet.as_ref().unwrap().problem.clone()).unwrap().contains("passphrase"));
+    window.update(|shell, cx| {
+        shell.backup_sheet.as_ref().unwrap().passphrase.clone().update(cx, |input, cx| input.set_text("correct horse", cx))
+    });
+    window.picture("backup-sheet");
+    window.run(baboon_app::Act::Backup(BackupAct::Run));
+    window.until("the backup", |shell| shell.backup_sheet.as_ref().unwrap().report.is_some());
+    let report = window.read(|shell| shell.backup_sheet.as_ref().unwrap().report.clone().unwrap());
+    assert!(!report.has_failures(), "{}", report.transcript());
+    assert!(file.exists());
+    window.picture("backup-done");
+    window.run(baboon_app::Act::Backup(BackupAct::Cancel));
+    assert!(window.read(|shell| shell.backup_sheet.is_none()));
+
+    // Restore: the file says it needs its passphrase, then what it holds.
+    std::fs::remove_file(home.join(".zshrc")).unwrap();
+    window.run(baboon_app::Act::Backup(BackupAct::OpenRestore));
+    window.run(baboon_app::Act::Backup(BackupAct::File(file.clone())));
+    window.until("the refusal", |shell| shell.backup_sheet.as_ref().unwrap().problem.is_some());
+    assert_eq!(
+        window.read(|shell| shell.backup_sheet.as_ref().unwrap().problem.clone()).as_deref(),
+        Some("This backup is encrypted; enter its passphrase.")
+    );
+    window.update(|shell, cx| {
+        shell.backup_sheet.as_ref().unwrap().passphrase.clone().update(cx, |input, cx| input.set_text("correct horse", cx))
+    });
+    window.run(baboon_app::Act::Backup(BackupAct::Read));
+    window.until(
+        "what it holds",
+        |shell| matches!(&shell.backup_sheet.as_ref().unwrap().kind, Kind::Restore(restore) if restore.manifest.is_some()),
+    );
+    let (held, on) = window.read(|shell| match &shell.backup_sheet.as_ref().unwrap().kind {
+        Kind::Restore(restore) => (restore.manifest.as_ref().unwrap().sections.len(), restore.sections.contains(&Section::Secrets)),
+        Kind::Backup(_) => (0, true),
+    });
+    assert_eq!((held, on), (5, false), "the keys are in the file and are not put back unasked");
+    window.picture("restore-sheet");
+    window.run(baboon_app::Act::Backup(BackupAct::Run));
+    window.until("the restore", |shell| shell.backup_sheet.as_ref().unwrap().report.is_some());
+    let report = window.read(|shell| shell.backup_sheet.as_ref().unwrap().report.clone().unwrap());
+    assert!(!report.has_failures(), "{}", report.transcript());
+    assert_eq!(std::fs::read_to_string(home.join(".zshrc")).unwrap(), "export EDITOR=vi\n", "the deleted file is back");
+    assert!(base.join("home/Pending Restore").exists(), "the app's own data waits for the next launch");
+    assert_eq!(report.finish, Some(baboon_core::backup::run::Finish::Relaunch));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A desktop that moves nothing: it writes down what it was asked.
 struct WrittenDesktop {
     asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,

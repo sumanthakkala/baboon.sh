@@ -81,6 +81,9 @@ pub enum InputEvent {
     Cancelled,
 }
 
+/// What a masked field draws for each character.
+const DOT: &str = "•";
+
 pub struct TextInput {
     focus: FocusHandle,
     content: SharedString,
@@ -94,6 +97,8 @@ pub struct TextInput {
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     selecting: bool,
+    /// A passphrase: every character is drawn as a dot. The text itself is unchanged.
+    pub masked: bool,
 }
 
 impl EventEmitter<InputEvent> for TextInput {}
@@ -113,7 +118,25 @@ impl TextInput {
             last_layout: None,
             last_bounds: None,
             selecting: false,
+            masked: false,
         }
+    }
+
+    /// Where a place in the text is in the line as drawn: the same place, unless the field
+    /// is masked — then every character is one three-byte dot.
+    fn shown(&self, index: usize) -> usize {
+        if !self.masked {
+            return index;
+        }
+        self.content[..index.min(self.content.len())].chars().count() * DOT.len()
+    }
+
+    /// The other way: a place in the drawn line, back in the text.
+    fn unshown(&self, index: usize) -> usize {
+        if !self.masked {
+            return index;
+        }
+        self.content.char_indices().nth(index / DOT.len()).map_or(self.content.len(), |(at, _)| at)
     }
 
     pub fn text(&self) -> &str {
@@ -313,7 +336,7 @@ impl TextInput {
             return 0;
         }
         let (Some(bounds), Some(line)) = (self.last_bounds.as_ref(), self.last_layout.as_ref()) else { return 0 };
-        line.closest_index_for_x(position.x - bounds.left())
+        self.unshown(line.closest_index_for_x(position.x - bounds.left()))
     }
 
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -451,15 +474,15 @@ impl EntityInputHandler for TextInput {
         let layout = self.last_layout.as_ref()?;
         let range = self.range_from_utf16(&range_utf16);
         Some(Bounds::from_corners(
-            point(bounds.left() + layout.x_for_index(range.start), bounds.top()),
-            point(bounds.left() + layout.x_for_index(range.end), bounds.bottom()),
+            point(bounds.left() + layout.x_for_index(self.shown(range.start)), bounds.top()),
+            point(bounds.left() + layout.x_for_index(self.shown(range.end)), bounds.bottom()),
         ))
     }
 
     fn character_index_for_point(&mut self, point: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
         let line_point = self.last_bounds?.localize(&point)?;
         let layout = self.last_layout.as_ref()?;
-        Some(self.offset_to_utf16(layout.closest_index_for_x(line_point.x)))
+        Some(self.offset_to_utf16(self.unshown(layout.closest_index_for_x(line_point.x))))
     }
 }
 
@@ -512,10 +535,18 @@ impl Element for TextElement {
         let selected = input.selected.clone();
         let cursor = input.cursor();
         let style = window.text_style();
-        let (display, color) =
-            if content.is_empty() { (input.placeholder.clone(), input.placeholder_color) } else { (content, style.color) };
+        let masked = input.masked && !content.is_empty();
+        let (display, color) = if content.is_empty() {
+            (input.placeholder.clone(), input.placeholder_color)
+        } else if masked {
+            (SharedString::from(DOT.repeat(content.chars().count())), style.color)
+        } else {
+            (content, style.color)
+        };
+        // In the line as drawn: a masked field's places are counted in dots.
+        let (selected, cursor) = (input.shown(selected.start)..input.shown(selected.end), input.shown(cursor));
         let run = TextRun { len: display.len(), font: style.font(), color, background_color: None, underline: None, strikethrough: None };
-        let runs: Vec<TextRun> = match input.marked.as_ref().filter(|_| !input.content.is_empty()) {
+        let runs: Vec<TextRun> = match input.marked.as_ref().filter(|_| !input.content.is_empty() && !masked) {
             Some(marked) => vec![
                 TextRun { len: marked.start, ..run.clone() },
                 TextRun {

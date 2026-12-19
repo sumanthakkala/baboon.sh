@@ -23,6 +23,8 @@ fn main() {
     // over once each, recorded in the file.
     engine.hand_over_theme_default();
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+    // A backup reads these two folders and a restore writes into them.
+    let (backup_home, backup_data) = (home.clone(), dir.clone());
     let scanner = baboon_core::sessions::Scanner::new(home, Some(dir.join("session-ties.json")));
     let mut api = Api::with_scanner(engine, scanner)
         .with_secrets(Box::new(baboon_core::secrets::Keychain::login(baboon_core::secrets::SERVICE)))
@@ -68,6 +70,10 @@ fn main() {
                 let mut shell = Shell::new(first, selection, Some(store.clone()), window, cx);
                 shell.burn.limits_api = Some(baboon_core::claude_limits::API.to_string());
                 shell.routines.places = baboon_core::skills::Places::real();
+                shell.backup_setup = Some(baboon_app::backup_sheets::Setup {
+                    places: baboon_core::backup::Places { home: backup_home.clone(), data: backup_data.clone() },
+                    real_machine: true,
+                });
                 shell.docked.desktop = Some(std::sync::Arc::new(std::sync::Mutex::new(Box::new(baboon_app::docked::Mac))));
                 shell.pulse.reader = Some(Box::new(|| Box::new(baboon_core::system::Reader::default())));
                 shell.pulse.awake_driver = Some(Box::new(baboon_core::system::PowerAssertions::default()));

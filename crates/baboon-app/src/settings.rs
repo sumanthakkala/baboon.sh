@@ -84,6 +84,10 @@ fn rows(tab: Tab, view: &SettingsView) -> Vec<Row> {
             Row::Head("Data"),
             Row::Note(format!("Everything Baboon.sh keeps is in {}", view.data_folder)),
             Row::Button { title: "Reveal Data Folder", act: Act::RevealInFinder(view.data_folder.clone()) },
+            Row::Head("Back up and restore"),
+            Row::Note("One file with the app's data, the agents' sessions and settings, your repositories' unpushed work and your databases.".into()),
+            Row::Button { title: "Back Up Baboon…", act: Act::Backup(crate::backup_sheets::BackupAct::OpenBackup) },
+            Row::Button { title: "Restore from a Backup…", act: Act::Backup(crate::backup_sheets::BackupAct::OpenRestore) },
         ],
         Tab::Notifications => vec![
             Row::Head("When an agent finishes or stops"),
