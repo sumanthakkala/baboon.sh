@@ -93,6 +93,24 @@ pub enum Item {
         level: usize,
         directory: bool,
     },
+    /// What the repository can run: only when a scan found a `package.json` with scripts.
+    ScriptsHead {
+        worktree: Worktree,
+        count: usize,
+        /// The one runner of every package; none when they disagree, and each package says.
+        runner: Option<baboon_core::scripts::Runner>,
+        open: bool,
+    },
+    /// A package of a worktree that holds several.
+    ScriptPackage {
+        package: baboon_core::scripts::Package,
+        open: bool,
+    },
+    Script {
+        package: baboon_core::scripts::Package,
+        script: baboon_core::scripts::Script,
+        indented: bool,
+    },
     PastHead {
         worktree: Worktree,
         count: usize,
@@ -146,6 +164,42 @@ pub fn items(shell: &Shell, worktrees: &[Worktree]) -> Vec<Item> {
         out.push(Item::FilesHead { worktree: worktree.clone(), open });
         if open {
             file_rows(shell, worktree, &mut out);
+        }
+        // The scripts the repository already has: folded by default, and no row at all in a
+        // worktree with no package.json.
+        let packages = shell.scripts.get(path).map(|found| found.as_slice()).unwrap_or(&[]);
+        let scripts: usize = packages.iter().map(|package| package.scripts.len()).sum();
+        let open = shell.folds.contains(&fold_key("scripts", path));
+        if scripts > 0 {
+            let first = packages[0].runner;
+            let runner = packages.iter().all(|package| package.runner == first).then_some(first);
+            out.push(Item::ScriptsHead { worktree: worktree.clone(), count: scripts, runner, open });
+            if open {
+                for package in packages {
+                    // One package: the head is that package, and its scripts sit straight under it.
+                    if packages.len() == 1 {
+                        out.extend(package.scripts.iter().map(|script| Item::Script {
+                            package: package.clone(),
+                            script: script.clone(),
+                            indented: false,
+                        }));
+                        continue;
+                    }
+                    let unfolded = shell.folds.contains(&fold_key("script-package", &package.directory));
+                    out.push(Item::ScriptPackage { package: package.clone(), open: unfolded });
+                    if unfolded {
+                        out.extend(package.scripts.iter().map(|script| Item::Script {
+                            package: package.clone(),
+                            script: script.clone(),
+                            indented: true,
+                        }));
+                    }
+                }
+            }
+        } else if open {
+            // Opened, read again, nothing left: said once rather than a dead head.
+            out.push(Item::ScriptsHead { worktree: worktree.clone(), count: 0, runner: None, open: true });
+            out.push(Item::ChangeNote("No package.json with scripts in this worktree".into()));
         }
         // Past sessions, folded by default; no sessions, no row.
         if let Some(past) = snapshot.past.get(path) {
@@ -923,6 +977,149 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                     }),
                 )
                 .into_any_element()
+        }
+        Item::ScriptsHead { worktree, count: scripts, runner, open } => {
+            let path = worktree.path.clone();
+            let help = if scripts > 0 {
+                format!(
+                    "{scripts} script{} from this worktree's package.json files — a click runs one in a terminal here",
+                    if scripts == 1 { "" } else { "s" }
+                )
+            } else {
+                "No package.json with scripts was found in this worktree".to_string()
+            };
+            let body = div()
+                .flex()
+                .items_center()
+                .gap(pt(6.0))
+                .min_w_0()
+                .child(one_line(palette, "Scripts", false))
+                .children(runner.map(|runner| div().flex_none().text_size(pt(10.5)).text_color(palette.tertiary()).child(runner.title())))
+                .into_any_element();
+            row(
+                palette,
+                id,
+                m::ONE_LINE_ROW,
+                1,
+                Some(open),
+                icon("play").size(pt(12.0)).text_color(palette.green()).into_any_element(),
+                body,
+                (scripts > 0).then(|| count(palette, scripts)),
+                false,
+            )
+            .tip(palette, help)
+            .on_click(toggle(fold_key("scripts", &worktree.path), cx))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| {
+                    let items = vec![MenuItem::action("Read the package.json Files Again", Act::ReadScripts { path: path.clone() })];
+                    this.open_menu(window.mouse_position(), items, cx);
+                }),
+            )
+            .into_any_element()
+        }
+        Item::ScriptPackage { package, open } => {
+            let manifest = format!("{}/package.json", package.directory);
+            let folder = package.directory.clone();
+            let help = format!(
+                "{}{}\n{} script{}, run with {}",
+                package.name.as_ref().map(|name| format!("{name} — ")).unwrap_or_default(),
+                package.directory,
+                package.scripts.len(),
+                if package.scripts.len() == 1 { "" } else { "s" },
+                package.runner.title()
+            );
+            let body = div()
+                .flex()
+                .items_center()
+                .gap(pt(6.0))
+                .min_w_0()
+                .child(one_line(palette, package.label().to_string(), false))
+                .child(div().flex_none().text_size(pt(10.5)).text_color(palette.tertiary()).child(package.runner.title()))
+                .into_any_element();
+            row(
+                palette,
+                id,
+                m::ONE_LINE_ROW,
+                2,
+                Some(open),
+                icon("box").size(pt(11.0)).text_color(palette.secondary()).into_any_element(),
+                body,
+                Some(count(palette, package.scripts.len())),
+                false,
+            )
+            .tip(palette, help)
+            .on_click(toggle(fold_key("script-package", &package.directory), cx))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| {
+                    let items = vec![
+                        MenuItem::action("Reveal package.json in Finder", Act::RevealInFinder(manifest.clone())),
+                        MenuItem::action("Reveal Folder in Finder", Act::RevealInFinder(folder.clone())),
+                        MenuItem::action("Copy Path", Act::CopyText(folder.clone())),
+                    ];
+                    this.open_menu(window.mouse_position(), items, cx);
+                }),
+            )
+            .into_any_element()
+        }
+        Item::Script { package, script, indented } => {
+            // Exactly the line a developer would type, in the folder its package.json is in.
+            let command = package.runner.command(&script.name);
+            let run = Act::RunScript {
+                directory: package.directory.clone(),
+                command: command.clone(),
+                title: format!("{} · {}", script.name, package.label()),
+            };
+            let help =
+                format!("Run `{command}` in {} — it opens a terminal here, yours to read or stop\n\n{}", package.label(), script.body);
+            let (menu_run, menu_command) = (run.clone(), command.clone());
+            let (manifest, folder) = (format!("{}/package.json", package.directory), package.directory.clone());
+            let body = div()
+                .flex()
+                .items_center()
+                .gap(pt(7.0))
+                .min_w_0()
+                .child(div().flex_none().text_color(palette.text()).child(script.name.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family("Menlo")
+                        .text_size(pt(11.0))
+                        .text_color(palette.tertiary())
+                        .child(script.body.clone()),
+                )
+                .into_any_element();
+            row(
+                palette,
+                id,
+                m::ONE_LINE_ROW,
+                if indented { 3 } else { 2 },
+                None,
+                icon("play").size(pt(9.0)).text_color(palette.secondary()).into_any_element(),
+                body,
+                None,
+                false,
+            )
+            .tip(palette, help)
+            .on_click(cx.listener(move |this, _, window, cx| this.run(run.clone(), window, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| {
+                    let items = vec![
+                        MenuItem::action("Run in a Terminal Here", menu_run.clone()),
+                        MenuItem::action(format!("Copy “{menu_command}”"), Act::CopyText(menu_command.clone())),
+                        MenuItem::Separator,
+                        MenuItem::action("Reveal package.json in Finder", Act::RevealInFinder(manifest.clone())),
+                        MenuItem::action("Reveal Folder in Finder", Act::RevealInFinder(folder.clone())),
+                        MenuItem::action("Copy Path", Act::CopyText(folder.clone())),
+                    ];
+                    this.open_menu(window.mouse_position(), items, cx);
+                }),
+            )
+            .into_any_element()
         }
         Item::PastHead { worktree, count: sessions, open } => row(
             palette,

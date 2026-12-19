@@ -396,6 +396,22 @@ impl Engine {
         Ok(())
     }
 
+    /// Reads one worktree's status again — a change on disk was heard there — without a scan
+    /// of anything else. True when it differs from what was known.
+    pub fn refresh_status(&mut self, worktree_path: &str) -> bool {
+        // Only a worktree already known: a path nobody scanned is not this engine's to add.
+        if !self.statuses.contains_key(worktree_path) {
+            return false;
+        }
+        match git::status(worktree_path) {
+            Some(status) if self.statuses.get(worktree_path) != Some(&status) => {
+                self.statuses.insert(worktree_path.to_string(), status);
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn status(&self, worktree_path: &str) -> Option<&WorktreeStatus> {
         self.statuses.get(worktree_path)
     }

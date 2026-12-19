@@ -60,6 +60,7 @@ pub mod theme;
 pub mod tickets_pane;
 pub mod tip;
 pub mod topbar;
+pub mod watching;
 pub mod workbench;
 
 pub use shell::{Act, Shell};

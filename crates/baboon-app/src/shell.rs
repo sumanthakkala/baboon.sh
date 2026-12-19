@@ -202,6 +202,16 @@ pub enum Act {
         path: String,
         file: baboon_core::changes::ChangedFile,
     },
+    /// Reads a worktree's `package.json` files again.
+    ReadScripts {
+        path: String,
+    },
+    /// Runs a package's script in a hosted terminal, in the folder its `package.json` is in.
+    RunScript {
+        directory: String,
+        command: String,
+        title: String,
+    },
     /// Asks an installed agent CLI to write the commit message from the diff.
     WriteCommitMessage {
         path: String,
@@ -363,6 +373,12 @@ pub struct Shell {
     pub folds: HashSet<String>,
     /// A screen per hosted terminal, kept while the terminal lives.
     pub screens: std::collections::HashMap<String, gpui::Entity<crate::terminal::TerminalView>>,
+    /// The disk's own word of what changed, once the app has asked to hear it.
+    pub(crate) watching: Option<crate::watching::Watching>,
+    /// The `package.json` scripts of each worktree a sidebar has shown, read off the window.
+    pub scripts: std::collections::HashMap<String, Arc<Vec<baboon_core::scripts::Package>>>,
+    /// The worktrees whose scripts are being read.
+    scripts_reading: HashSet<String>,
     /// The agent CLIs installed on this Mac that can write a commit message. None until
     /// looked for, and never looked for under test: a test hands in a stand-in.
     pub commit_agents: Option<std::sync::Arc<baboon_core::commit_message::Agents>>,
@@ -488,6 +504,9 @@ impl Shell {
             folds: HashSet::new(),
             screens: Default::default(),
             commit_agents: None,
+            watching: None,
+            scripts: Default::default(),
+            scripts_reading: Default::default(),
             focus_terminal: None,
             divider_drag: None,
             column_drag: None,
@@ -562,6 +581,7 @@ impl Shell {
         }
         self.selection.available = snapshot.available.clone();
         self.snapshot = Arc::new(snapshot);
+        self.sync_watching();
         self.repaint();
         self.tint_fields(cx);
         cx.notify();
@@ -616,6 +636,41 @@ impl Shell {
             .collect()
     }
 
+    /// What each repository of the tab showing can run, read once when its sidebar first shows:
+    /// the Scripts head needs its count before anyone opens it. A lookup per worktree here; the
+    /// walk itself is off the window.
+    fn sync_scripts(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.selection.workbench.as_ref() else { return };
+        let unread: Vec<String> = crate::workbench::worktrees(&self.snapshot, target)
+            .into_iter()
+            .map(|worktree| worktree.path)
+            .filter(|path| !self.scripts.contains_key(path) && !self.scripts_reading.contains(path))
+            .collect();
+        for path in unread {
+            self.read_scripts(&path, cx);
+        }
+    }
+
+    /// Reads every `package.json` with scripts in a worktree; published only when it differs.
+    pub fn read_scripts(&mut self, path: &str, cx: &mut Context<Self>) {
+        if !self.scripts_reading.insert(path.to_string()) {
+            return;
+        }
+        let at = path.to_string();
+        cx.spawn(async move |this, cx| {
+            let folder = at.clone();
+            let found = cx.background_executor().spawn(async move { baboon_core::scripts::scan(&folder) }).await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.scripts_reading.remove(&at);
+                if shell.scripts.get(&at).map(|known| known.as_slice()) != Some(found.as_slice()) {
+                    shell.scripts.insert(at, Arc::new(found));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// The worktrees of the tab showing whose file tree is open.
     fn open_trees(&self) -> Vec<String> {
         let Some(target) = self.selection.workbench.as_ref() else { return Vec::new() };
@@ -627,7 +682,7 @@ impl Shell {
     }
 
     /// The files the panes show, and every file that has a tab.
-    fn files_in_panes(&self) -> (Vec<String>, std::collections::HashSet<String>) {
+    pub(crate) fn files_in_panes(&self) -> (Vec<String>, std::collections::HashSet<String>) {
         if self.selection.workbench.is_none() {
             return Default::default();
         }
@@ -924,6 +979,12 @@ impl Shell {
             }
             Act::Commit { path } => self.commit(&path, cx),
             Act::WriteCommitMessage { path } => self.write_commit_message(&path, cx),
+            Act::ReadScripts { path } => self.read_scripts(&path, cx),
+            Act::RunScript { directory, command, title } => self.ask_for_page(move |api| {
+                let terminal = api.hosting.open(&directory, Some(&command), Some(&title), None, None, false).ok()?;
+                api.refresh_activity(true);
+                Uuid::parse_str(&terminal.id).ok().map(|id| Page::Terminal { id })
+            }),
             Act::ToggleFiles { path } => {
                 let key = crate::workbench::sidebar::fold_key("files", &path);
                 if !self.folds.remove(&key) {
@@ -1111,6 +1172,7 @@ impl Shell {
             Act::ToggleStep { session, step } => self.toggle_step(&session, &step),
             Act::ToggleSteps { session, turn } => self.toggle_steps(&session, &turn),
             Act::Tick => {
+                self.sync_watching();
                 self.look(window.is_window_active());
                 self.read_talks(cx);
                 self.read_graphs(cx);
@@ -1363,6 +1425,7 @@ impl Render for Shell {
         if std::mem::take(&mut self.theme_changed) {
             self.tint_fields(cx);
         }
+        self.sync_scripts(cx);
         if let Some(view) = self.focus_terminal.take().and_then(|id| self.screens.get(&id).cloned()) {
             let handle = view.read(cx).focus.clone();
             window.focus(&handle, cx);

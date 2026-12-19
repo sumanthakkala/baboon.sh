@@ -2329,6 +2329,131 @@ fn the_commit_message_is_several_lines_and_an_installed_agent_writes_it_from_the
 }
 
 #[test]
+fn the_sidebar_lists_package_scripts_and_a_click_runs_one_in_a_terminal_where_its_package_is() {
+    use baboon_app::workbench::sidebar::{fold_key, items, Item};
+    let (mut api, base) = live_project("scripts");
+    // No script is run here: the terminal is a bare shell that says it is up.
+    api.hosting = baboon_core::hosting::Hosting::starting(|terminal| {
+        let mut env = baboon_core::hosted::environment(std::iter::empty());
+        env.insert("PATH".into(), "/usr/bin:/bin".into());
+        terminal.start_with("/bin/sh", &["-c".into(), "printf 'up\\n'; cat".into()], env)
+    });
+    let folder = base.join("proj/api");
+    std::fs::write(folder.join("package.json"), r#"{"name":"api","scripts":{"dev":"vite --port 4000","test":"vitest run"}}"#).unwrap();
+    std::fs::write(folder.join("pnpm-lock.yaml"), "").unwrap();
+    std::fs::create_dir_all(folder.join("packages/web")).unwrap();
+    std::fs::write(folder.join("packages/web/package.json"), r#"{"name":"web","scripts":{"build":"next build"}}"#).unwrap();
+    // A dependency's own scripts are nobody's to run.
+    std::fs::create_dir_all(folder.join("node_modules/left-pad")).unwrap();
+    std::fs::write(folder.join("node_modules/left-pad/package.json"), r#"{"scripts":{"test":"tape"}}"#).unwrap();
+    let path = folder.to_str().unwrap().to_string();
+
+    let mut window = Driven::open_live(1400.0, 880.0, api);
+    window.run(baboon_app::Act::OpenWorktree { path: path.clone() });
+    let at = path.clone();
+    window.until("the scripts read", move |shell| shell.scripts.contains_key(&at));
+    let rows = |window: &mut Driven| {
+        window.update(|shell, _| {
+            let worktrees = baboon_app::workbench::worktrees(&shell.snapshot, shell.selection.workbench.as_ref().unwrap());
+            items(shell, &worktrees)
+                .into_iter()
+                .filter_map(|item| match item {
+                    Item::ScriptsHead { count, runner, open, .. } => {
+                        Some(format!("head {count} {} {open}", runner.map_or("mixed", |runner| runner.title())))
+                    }
+                    Item::ScriptPackage { package, open } => Some(format!("package {} {open}", package.label())),
+                    Item::Script { package, script, indented } => {
+                        Some(format!("script {} = {} [{}] {indented}", script.name, script.body, package.runner.command(&script.name)))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    // Folded by default: the head alone, with how many and what runs them.
+    assert_eq!(rows(&mut window), ["head 3 pnpm false"]);
+    window.run(baboon_app::Act::ToggleFoldKey(fold_key("scripts", &path)));
+    assert_eq!(rows(&mut window), ["head 3 pnpm true", "package api false", "package packages/web false"]);
+    window.run(baboon_app::Act::ToggleFoldKey(fold_key("script-package", &path)));
+    assert_eq!(
+        rows(&mut window),
+        [
+            "head 3 pnpm true",
+            "package api true",
+            "script dev = vite --port 4000 [pnpm run dev] true",
+            "script test = vitest run [pnpm run test] true",
+            "package packages/web false"
+        ]
+    );
+    window.picture("sidebar-scripts");
+
+    // A click on a script: a hosted terminal in the package's folder, with the typed line.
+    let web = format!("{path}/packages/web");
+    window.run(baboon_app::Act::RunScript {
+        directory: web.clone(),
+        command: "pnpm run build".into(),
+        title: "build · packages/web".into(),
+    });
+    window.engine_until("the terminal", |api| !api.hosting.store.terminals().is_empty());
+    let (cwd, command, title) = window.ask(|api| {
+        let terminal = &api.hosting.store.terminals()[0];
+        (terminal.cwd.clone(), terminal.command.clone(), terminal.title())
+    });
+    assert_eq!((cwd, command.as_deref(), title.as_str()), (web, Some("pnpm run build"), "build · packages/web"));
+
+    // Read again after the file changed: the list follows.
+    std::fs::remove_file(folder.join("packages/web/package.json")).unwrap();
+    window.run(baboon_app::Act::ReadScripts { path: path.clone() });
+    let at = path.clone();
+    window.until("the scripts read again", move |shell| shell.scripts[&at].len() == 1);
+    // One package: its scripts sit straight under the head.
+    assert_eq!(
+        rows(&mut window),
+        ["head 2 pnpm true", "script dev = vite --port 4000 [pnpm run dev] false", "script test = vitest run [pnpm run test] false"]
+    );
+    window.ask(|api| api.hosting.store.close_all());
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn a_change_made_on_disk_by_anyone_reaches_the_window_without_a_refresh() {
+    let (api, base) = live_project("watching");
+    let folder = base.join("proj/api");
+    let path = folder.to_str().unwrap().to_string();
+    let mut window = Driven::open_live(1400.0, 880.0, api);
+    window.run(baboon_app::Act::OpenWorktree { path: path.clone() });
+    window.run(baboon_app::Act::ToggleChanges { path: path.clone() });
+    window.run(baboon_app::Act::ToggleFiles { path: path.clone() });
+    let at = path.clone();
+    window.until("a clean list and the tree", move |shell| {
+        shell.changes.get(&at).is_some_and(|state| state.list.as_ref().is_some_and(|list| list.files.is_empty()))
+            && shell.files.listings.contains_key(&at)
+    });
+    // Nothing ticks in a window under test: from here on only the disk can say so.
+    window.update(|shell, cx| shell.start_watching(cx));
+    // The stream takes a moment to be up; a write before that is nobody's to hear.
+    std::thread::sleep(std::time::Duration::from_millis(600));
+
+    // Somebody else — an agent, an editor — writes a file.
+    std::fs::write(folder.join("notes.md"), "written from outside\n").unwrap();
+    let at = path.clone();
+    window.until("the new file in the list and the tree", move |shell| {
+        shell.changes[&at].list.as_ref().is_some_and(|list| list.files.iter().any(|file| file.path == "notes.md"))
+            && shell.files.listings[&at].iter().any(|entry| entry.name == "notes.md")
+    });
+
+    // And commits it from a terminal: the index and HEAD moved, the list empties.
+    git(&folder, &["add", "-A"]);
+    git(&folder, &["commit", "-q", "-m", "notes"]);
+    let at = path.clone();
+    window.until("the commit heard", move |shell| shell.changes[&at].list.as_ref().is_some_and(|list| list.files.is_empty()));
+
+    // A tab closed is no longer watched: nothing of it is read again.
+    window.run(baboon_app::Act::ShowAll);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
 fn a_pod_is_made_from_the_sheet_opened_and_deleted_again() {
     use baboon_app::sheets::{DeleteChoice, Sheet, SheetAct};
     let (api, base) = live_project("sheets");
