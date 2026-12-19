@@ -7012,6 +7012,58 @@ fn a_sidebar_divider_drags_between_its_limits_and_the_width_is_kept() {
     assert_eq!(Split::Grotto.clamped(100.0, f32::INFINITY), 220.0);
 }
 
+/// Markdown read as source wraps at the pane's edge, as an editor does for prose: a long
+/// paragraph takes several rows, the number only beside the first, and the down key walks
+/// through its rows before it leaves the line. Code does not wrap.
+#[test]
+fn markdown_source_wraps_and_the_caret_walks_its_rows() {
+    let folder = repository("wrap");
+    let paragraph = "Retries stop after three tries, and every one of them waits twice as long as the one before it, so that a server that is \
+                     struggling is given room to come back rather than being asked again and again while it is already down. The limit is \
+                     kept in one place, beside the client, so that the tests and the code can never disagree about it.";
+    std::fs::write(folder.join("notes.md"), format!("# Notes\n\n{paragraph}\n\nThe end.\n")).unwrap();
+    std::fs::write(folder.join("long.rs"), format!("// {paragraph}\nfn main() {{}}\n")).unwrap();
+    let (snapshot, target, path) = on_repository("cursor-dark", &folder);
+    let mut window = Driven::open(1200.0, 800.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+    let notes = format!("{path}/notes.md");
+    window.run(baboon_app::Act::OpenFile { path: notes.clone(), beside: false, keep: true });
+    window.run(baboon_app::Act::ShowMarkdownSource { path: notes.clone(), source: true });
+    let at = notes.clone();
+    window.until("the editor", move |shell| shell.files.editors.contains_key(&at));
+    window.settle();
+    window.click(900.0, 400.0);
+    window.keys("cmd-up");
+    let at = notes.clone();
+    let place = move |window: &mut Driven| {
+        let at = at.clone();
+        window.update(move |shell, cx| {
+            let editor = shell.files.editors[&at].read(cx);
+            (editor.cursor_line(), editor.caret())
+        })
+    };
+    let start = "# Notes\n\n".len();
+    window.keys("down down");
+    assert_eq!(place(&mut window), (3, start));
+    // Down again stays in the paragraph, on its second row, at the same column.
+    window.keys("down");
+    let (line, caret) = place(&mut window);
+    assert_eq!(line, 3);
+    assert!(caret > start + 40 && caret < start + paragraph.len(), "{caret}");
+    // Up comes back to where it began.
+    window.keys("up");
+    assert_eq!(place(&mut window), (3, start));
+    window.picture("markdown-source-wrapped");
+
+    // Code runs on past the edge.
+    let code = format!("{path}/long.rs");
+    window.run(baboon_app::Act::OpenFile { path: code.clone(), beside: false, keep: true });
+    let at = code.clone();
+    window.until("the code", move |shell| shell.files.editors.contains_key(&at));
+    let at = code.clone();
+    assert!(!window.update(move |shell, cx| shell.files.editors[&at].read(cx).wrap));
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 /// A picture file in a pane is decoded behind the window and no longer than 2048 pixels on its
 /// longer side, its shape kept: a large scan is not handed whole to the window.
 #[test]

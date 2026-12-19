@@ -7,6 +7,7 @@
 //! changed. What "unsaved" means, and saving, are the page's and the shell's.
 
 mod buffer;
+pub mod wrap;
 
 pub use buffer::Buffer;
 
@@ -204,6 +205,19 @@ fn cut(line: &str) -> &str {
     &line[..end]
 }
 
+/// The coloured stretches of a line that fall within part of it, counted from that part's start.
+fn spans_within(spans: &[Span], within: Range<usize>) -> Vec<Span> {
+    spans
+        .iter()
+        .filter(|span| span.end > within.start && span.start < within.end)
+        .map(|span| Span {
+            start: span.start.max(within.start) - within.start,
+            end: span.end.min(within.end) - within.start,
+            kind: span.kind,
+        })
+        .collect()
+}
+
 /// A line's coloured stretches as runs over the line as drawn (tabs widened), plain text between.
 fn colored_runs(line: &str, spans: &[Span], font: &Font, base: Hsla, colors: &[Hsla; KINDS]) -> Vec<TextRun> {
     let run =
@@ -263,6 +277,15 @@ pub struct Editor {
     finding: Option<Finding>,
     /// The Go to Line field, while it is open.
     going: Option<Entity<TextInput>>,
+    /// Long lines wrap at the pane's edge instead of running past it (Markdown read as source,
+    /// under its budget). Off, the text scrolls sideways.
+    pub wrap: bool,
+    /// Where the lines break, for the width and the text of the last frame; rebuilt when either
+    /// changes, dropped when the file is read again.
+    layout: Option<wrap::Layout>,
+    /// The column a run of up and down keys keeps aiming for through wrapped rows, with the
+    /// place the caret was left at: any other move leaves the caret elsewhere and ends the run.
+    goal: Option<(usize, usize)>,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
@@ -354,6 +377,9 @@ impl Editor {
             states: Vec::new(),
             finding: None,
             going: None,
+            wrap: false,
+            layout: None,
+            goal: None,
         }
     }
 
@@ -771,6 +797,7 @@ impl Editor {
         self.buffer.reset(text);
         self.marked = None;
         self.widest = px(0.0);
+        self.layout = None;
         cx.notify();
     }
 
@@ -785,6 +812,83 @@ impl Editor {
         self.buffer.move_to(self.buffer.line_start(line), false);
         self.reveal = true;
         cx.notify();
+    }
+
+    // MARK: Rows
+
+    fn line_range(&self, line: usize) -> Range<usize> {
+        self.buffer.line_start(line)..self.buffer.line_end(line)
+    }
+
+    /// The wrap layout, when the text wraps and the layout is of this text.
+    fn wrapped(&self) -> Option<&wrap::Layout> {
+        self.layout.as_ref().filter(|layout| self.wrap && layout.edits == self.buffer.edits)
+    }
+
+    /// Builds the wrap layout for this many columns, unless the one there is already it.
+    fn lay_out(&mut self, columns: usize) {
+        if !self.wrap {
+            self.layout = None;
+            return;
+        }
+        if self.wrapped().is_some_and(|layout| layout.columns == columns) {
+            return;
+        }
+        let lines: Vec<(usize, usize)> =
+            (0..self.buffer.line_count()).map(|line| (self.buffer.line_start(line), self.buffer.line_end(line))).collect();
+        self.layout = Some(wrap::Layout::new(lines.into_iter(), self.buffer.text(), columns, self.buffer.edits));
+    }
+
+    /// How many rows the text takes on screen.
+    fn row_count(&self) -> usize {
+        self.wrapped().map_or(self.buffer.line_count(), wrap::Layout::rows)
+    }
+
+    /// A row on screen: a line, or a part of one when the text wraps.
+    fn row(&self, row: usize) -> wrap::Row {
+        match self.wrapped() {
+            Some(layout) => layout.row(row, |line| self.line_range(line)),
+            None => wrap::Row { line: row, range: self.line_range(row), first: true, last: true },
+        }
+    }
+
+    /// The row the caret at `offset` is drawn on.
+    fn row_of(&self, offset: usize) -> usize {
+        let line = self.buffer.line_of(offset);
+        self.wrapped().map_or(line, |layout| layout.row_of(line, offset - self.buffer.line_start(line)))
+    }
+
+    /// Up or down by rows on screen: by lines, or through a wrapped line's rows one at a time,
+    /// keeping to the column the run began in.
+    fn vertical(&mut self, rows: isize, extend: bool) {
+        if self.wrapped().is_none() {
+            self.buffer.vertical(rows, extend);
+            return;
+        }
+        let head = self.buffer.head;
+        let current = self.row_of(head);
+        let here = self.row(current);
+        let column = match self.goal {
+            Some((at, column)) if at == head => column,
+            _ => self.buffer.text()[here.range.start..head].chars().count(),
+        };
+        let target = current as isize + rows;
+        let to = if target < 0 {
+            0
+        } else if target as usize >= self.row_count() {
+            self.buffer.text().len()
+        } else {
+            let row = self.row(target as usize);
+            let text = &self.buffer.text()[row.range.clone()];
+            let mut at = text.char_indices().nth(column).map_or(text.len(), |(at, _)| at);
+            // The end of a row that goes on is drawn at the start of the next: stop short of it.
+            if !row.last && at == text.len() {
+                at = text.char_indices().last().map_or(0, |(at, _)| at);
+            }
+            row.range.start + at
+        };
+        self.buffer.move_to(to, extend);
+        self.goal = Some((self.buffer.head, column));
     }
 
     fn moved(&mut self, cx: &mut Context<Self>) {
@@ -833,30 +937,30 @@ impl Editor {
         self.moved(cx);
     }
     fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
-        self.buffer.vertical(-1, false);
+        self.vertical(-1, false);
         self.moved(cx);
     }
     fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
-        self.buffer.vertical(1, false);
+        self.vertical(1, false);
         self.moved(cx);
     }
     fn select_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
-        self.buffer.vertical(-1, true);
+        self.vertical(-1, true);
         self.moved(cx);
     }
     fn select_down(&mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>) {
-        self.buffer.vertical(1, true);
+        self.vertical(1, true);
         self.moved(cx);
     }
     fn page(&self) -> isize {
         self.metrics.as_ref().map_or(20, |metrics| ((metrics.bounds.size.height / metrics.line_height) as isize - 1).max(1))
     }
     fn page_up(&mut self, _: &PageUp, _: &mut Window, cx: &mut Context<Self>) {
-        self.buffer.vertical(-self.page(), false);
+        self.vertical(-self.page(), false);
         self.moved(cx);
     }
     fn page_down(&mut self, _: &PageDown, _: &mut Window, cx: &mut Context<Self>) {
-        self.buffer.vertical(self.page(), false);
+        self.vertical(self.page(), false);
         self.moved(cx);
     }
     fn word_left(&mut self, _: &WordLeft, _: &mut Window, cx: &mut Context<Self>) {
@@ -971,13 +1075,17 @@ impl Editor {
             return 0;
         }
         let row = row as usize;
-        if row >= self.buffer.line_count() {
+        if row >= self.row_count() {
             return self.buffer.text().len();
         }
-        let line = self.buffer.line(row);
+        let row = self.row(row);
+        let text = &self.buffer.text()[row.range.clone()];
         let x = position.x - metrics.bounds.left() - metrics.gutter + self.scroll.x;
-        let shaped = shape(window, &metrics.font, metrics.font_size, display(line), gpui::black(), None);
-        self.buffer.line_start(row) + unshown(line, shaped.closest_index_for_x(x.max(px(0.0))))
+        let shaped = shape(window, &metrics.font, metrics.font_size, display(text), gpui::black(), None);
+        let at = unshown(text, shaped.closest_index_for_x(x.max(px(0.0))));
+        // Past the end of a row that goes on is its last character, not the next row's start.
+        let at = if !row.last && at == text.len() { text.char_indices().last().map_or(0, |(at, _)| at) } else { at };
+        row.range.start + at
     }
 
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1197,17 +1305,22 @@ impl Element for EditorElement {
         let line_height = pt(ROW).to_pixels(window.rem_size());
         let advance = shape(window, &font, font_size, "0".into(), color, None).width;
 
-        // The caret's line is shaped first: where it is decides how far the text is scrolled.
-        let (count, caret_row, caret_x, colors) = {
-            let editor = self.editor.read(cx);
-            let row = editor.buffer.line_of(editor.buffer.head);
-            let (line, index) = (editor.buffer.line(row).to_string(), editor.buffer.head - editor.buffer.line_start(row));
-            let shaped = shape(window, &font, font_size, display(&line), color, None);
-            (editor.buffer.line_count(), row, shaped.x_for_index(shown(&line, index)), editor.colors)
-        };
-        let digits = count.to_string().len().max(3) as f32;
+        let lines = self.editor.read(cx).buffer.line_count();
+        let digits = lines.to_string().len().max(3) as f32;
         let gutter = advance * (digits + 3.5);
         let (width, height) = ((bounds.size.width - gutter).max(advance), bounds.size.height);
+        // Wrapped, a row holds as many columns as the text's width, less a little air at the edge.
+        let columns = ((width - advance * 2.0) / advance).floor().max(8.0) as usize;
+
+        // The caret's row is shaped first: where it is decides how far the text is scrolled.
+        let (count, caret_row, caret_text, caret_index, colors, wrapping) = self.editor.update(cx, |editor, _| {
+            editor.lay_out(columns);
+            let caret_row = editor.row_of(editor.buffer.head);
+            let row = editor.row(caret_row);
+            let text = editor.buffer.text()[row.range.clone()].to_string();
+            (editor.row_count(), caret_row, text, editor.buffer.head - row.range.start, editor.colors, editor.wrapped().is_some())
+        });
+        let caret_x = shape(window, &font, font_size, display(&caret_text), color, None).x_for_index(shown(&caret_text, caret_index));
         let scroll = self.editor.update(cx, |editor, _| {
             if std::mem::take(&mut editor.reveal) {
                 let top = line_height * caret_row as f32;
@@ -1216,13 +1329,17 @@ impl Element for EditorElement {
                 } else if top + line_height > editor.scroll.y + height {
                     editor.scroll.y = top + line_height - height;
                 }
-                if caret_x < editor.scroll.x {
+                // Wrapped, nothing is off to the side.
+                if !wrapping && caret_x < editor.scroll.x {
                     editor.scroll.x = (caret_x - advance * 4.0).max(px(0.0));
-                } else if caret_x > editor.scroll.x + width - advance * 2.0 {
+                } else if !wrapping && caret_x > editor.scroll.x + width - advance * 2.0 {
                     editor.scroll.x = caret_x - width + advance * 6.0;
                 }
             }
-            // Never past the last line, less a few so the end of a file has air under it.
+            if wrapping {
+                editor.scroll.x = px(0.0);
+            }
+            // Never past the last row, less a few so the end of a file has air under it.
             let most = (line_height * (count as f32 + 3.0) - height).max(px(0.0));
             editor.scroll.y = editor.scroll.y.clamp(px(0.0), most);
             editor.scroll
@@ -1230,20 +1347,27 @@ impl Element for EditorElement {
 
         let first = (scroll.y / line_height).floor() as usize;
         let last = (first + (height / line_height).ceil() as usize + 1).min(count);
+        let rows: Vec<wrap::Row> = {
+            let editor = self.editor.read(cx);
+            (first..last).map(|row| editor.row(row)).collect()
+        };
+        // The lines those rows are parts of.
+        let (first_line, last_line) = match (rows.first(), rows.last()) {
+            (Some(top), Some(bottom)) => (top.line, bottom.line + 1),
+            _ => (0, 0),
+        };
         // What each line on screen is coloured as: read here, once a frame, for those lines only.
         let spans: Vec<Vec<Span>> = self.editor.update(cx, |editor, _| {
-            let Some((language, states)) = editor.states_through(last) else { return Vec::new() };
-            let states = states[first.min(states.len())..].to_vec();
-            (first..last).zip(states).map(|(row, state)| language.line(cut(editor.buffer.line(row)), state).0).collect()
+            let Some((language, states)) = editor.states_through(last_line) else { return Vec::new() };
+            let states = states[first_line.min(states.len())..].to_vec();
+            (first_line..last_line).zip(states).map(|(line, state)| language.line(cut(editor.buffer.line(line)), state).0).collect()
         });
-        // Where the words being looked for are, among the lines on screen.
+        // Where the words being looked for are, among the rows on screen.
         let found: Vec<Range<usize>> = self.editor.update(cx, |editor, _| {
             editor.refresh_places();
             let Some(finding) = editor.finding.as_ref() else { return Vec::new() };
-            if first >= last {
-                return Vec::new();
-            }
-            let (from, to) = (editor.buffer.line_start(first), editor.buffer.line_end(last - 1));
+            let (Some(top), Some(bottom)) = (rows.first(), rows.last()) else { return Vec::new() };
+            let (from, to) = (top.range.start, bottom.range.end);
             let low = finding.places.partition_point(|place| place.end <= from);
             let high = finding.places.partition_point(|place| place.start < to);
             finding.places[low..high.max(low)].to_vec()
@@ -1251,8 +1375,12 @@ impl Element for EditorElement {
         let editor = self.editor.read(cx);
         let selection = editor.buffer.selection();
         let (head, marked, focused) = (editor.buffer.head, editor.marked.clone(), editor.focus.is_focused(window));
-        let rows: Vec<(usize, usize, String)> =
-            (first..last).map(|row| (row, editor.buffer.line_start(row), editor.buffer.line(row).to_string())).collect();
+        let caret_line = editor.buffer.line_of(head);
+        // Each row with its text and how far into its line it begins.
+        let texts: Vec<(String, usize)> = rows
+            .iter()
+            .map(|row| (editor.buffer.text()[row.range.clone()].to_string(), row.range.start - editor.buffer.line_start(row.line)))
+            .collect();
         // The bracket at the caret and its partner, when nothing is selected.
         let pair = (selection.is_empty() && focused)
             .then(|| baboon_core::find::bracket_pair(editor.buffer.text(), head, baboon_core::find::BRACKET_REACH))
@@ -1271,58 +1399,58 @@ impl Element for EditorElement {
         let mut scroll_x = scroll.x;
         let shaped: Vec<ShapedLine> = rows
             .iter()
-            .enumerate()
-            .map(|(index, (_, start, line))| {
-                let composing = marked.as_ref().filter(|marked| marked.start >= *start && marked.end <= start + line.len());
-                let underlined = composing.map(|marked| shown(line, marked.start - start)..shown(line, marked.end - start));
-                // A line being composed into is drawn plain, under its underline.
-                match spans.get(index).filter(|spans| !spans.is_empty() && underlined.is_none()) {
+            .zip(&texts)
+            .map(|(row, (text, into))| {
+                let start = row.range.start;
+                let composing = marked.as_ref().filter(|marked| marked.start >= start && marked.end <= start + text.len());
+                let underlined = composing.map(|marked| shown(text, marked.start - start)..shown(text, marked.end - start));
+                // A row being composed into is drawn plain, under its underline.
+                match spans.get(row.line - first_line).filter(|spans| !spans.is_empty() && underlined.is_none()) {
                     Some(spans) => {
-                        let line = cut(line);
-                        let runs = colored_runs(line, spans, &font, color, &colors.syntax);
-                        window.text_system().shape_line(SharedString::from(display(line)), font_size, &runs, None)
+                        let text = cut(text);
+                        let spans = spans_within(spans, *into..into + text.len());
+                        let runs = colored_runs(text, &spans, &font, color, &colors.syntax);
+                        window.text_system().shape_line(SharedString::from(display(text)), font_size, &runs, None)
                     }
-                    None => shape(window, &font, font_size, display(line), color, underlined),
+                    None => shape(window, &font, font_size, display(text), color, underlined),
                 }
             })
             .collect();
         for line in &shaped {
             widest = widest.max(line.width);
         }
-        let widest = self.editor.update(cx, |editor, _| {
+        self.editor.update(cx, |editor, _| {
             editor.widest = editor.widest.max(widest);
-            let most = (editor.widest + advance * 6.0 - width).max(px(0.0));
+            let most = if wrapping { px(0.0) } else { (editor.widest + advance * 6.0 - width).max(px(0.0)) };
             editor.scroll.x = editor.scroll.x.clamp(px(0.0), most);
             scroll_x = editor.scroll.x;
             editor.metrics = Some(Metrics { bounds, gutter, line_height, font: font.clone(), font_size });
-            editor.widest
         });
-        let _ = widest;
 
-        for ((row, start, line), shaped) in rows.iter().zip(shaped) {
-            let top = bounds.top() + line_height * *row as f32 - scroll.y;
-            let end = start + line.len();
-            // The line the caret is on, when nothing is selected.
-            if selection.is_empty() && (*start..=end).contains(&head) && focused {
+        for ((visual, (row, (line, _))), shaped) in (first..).zip(rows.iter().zip(&texts)).zip(shaped) {
+            let top = bounds.top() + line_height * visual as f32 - scroll.y;
+            let (start, end) = (row.range.start, row.range.end);
+            // The line the caret is on, when nothing is selected: every row of it.
+            if selection.is_empty() && row.line == caret_line && focused {
                 frame
                     .backgrounds
                     .push(fill(Bounds::new(point(bounds.left(), top), size(bounds.size.width, line_height)), colors.current_line));
             }
             // The bracket at the caret, and the one it belongs with.
-            for bracket in pair.iter().flat_map(|(open, close)| [*open, *close]).filter(|bracket| (*start..end).contains(bracket)) {
+            for bracket in pair.iter().flat_map(|(open, close)| [*open, *close]).filter(|bracket| (start..end).contains(bracket)) {
                 let from = shaped.x_for_index(shown(line, bracket - start));
                 let to = shaped.x_for_index(shown(line, bracket + 1 - start));
                 frame
                     .backgrounds
                     .push(fill(Bounds::new(point(text_left + from - scroll_x, top), size(to - from, line_height)), colors.line));
             }
-            // Every place the words occur on this line; the one selected wears the selection.
-            let low = found.partition_point(|place| place.end <= *start);
+            // Every place the words occur on this row; the one selected wears the selection.
+            let low = found.partition_point(|place| place.end <= start);
             for place in found[low..].iter().take_while(|place| place.start < end) {
                 if *place == selection {
                     continue;
                 }
-                let from = shaped.x_for_index(shown(line, place.start.max(*start) - start));
+                let from = shaped.x_for_index(shown(line, place.start.max(start) - start));
                 let to = shaped.x_for_index(shown(line, place.end.min(end) - start));
                 if to > from {
                     frame
@@ -1330,26 +1458,33 @@ impl Element for EditorElement {
                         .push(fill(Bounds::new(point(text_left + from - scroll_x, top), size(to - from, line_height)), colors.found));
                 }
             }
-            if !selection.is_empty() && selection.start <= end && selection.end >= *start {
-                let from = if selection.start > *start { shaped.x_for_index(shown(line, selection.start - start)) } else { px(0.0) };
-                // A selection that goes on past the line takes its line break too.
-                let to =
-                    if selection.end > end { shaped.width + advance * 0.6 } else { shaped.x_for_index(shown(line, selection.end - start)) };
+            if !selection.is_empty() && selection.start <= end && selection.end >= start {
+                let from = if selection.start > start { shaped.x_for_index(shown(line, selection.start - start)) } else { px(0.0) };
+                // A selection that goes on past the line takes its line break too; past a row
+                // that goes on, it reaches the row's end.
+                let to = if selection.end > end {
+                    shaped.width + if row.last { advance * 0.6 } else { px(0.0) }
+                } else {
+                    shaped.x_for_index(shown(line, selection.end - start))
+                };
                 if to > from {
                     frame
                         .backgrounds
                         .push(fill(Bounds::new(point(text_left + from - scroll_x, top), size(to - from, line_height)), colors.selection));
                 }
             }
-            if (*start..=end).contains(&head) {
+            if row.holds_caret(head) {
                 let x = shaped.x_for_index(shown(line, head - start));
                 frame.caret = Some(fill(
                     Bounds::new(point(text_left + x - scroll_x, top + px(1.0)), size(px(1.5), line_height - px(2.0))),
                     colors.caret,
                 ));
             }
-            let number = shape(window, &font, font_size, (row + 1).to_string(), colors.numbers, None);
-            frame.numbers.push((point(bounds.left() + gutter - advance * 2.0 - number.width, top), number));
+            // The number beside a line's first row only.
+            if row.first {
+                let number = shape(window, &font, font_size, (row.line + 1).to_string(), colors.numbers, None);
+                frame.numbers.push((point(bounds.left() + gutter - advance * 2.0 - number.width, top), number));
+            }
             frame.lines.push((point(text_left - scroll_x, top), shaped));
         }
         frame

@@ -399,10 +399,19 @@ impl Shell {
         // A saved buffer goes once the reader has read the same text back.
         self.files.edits.drop_if_saved(path, &preview.text);
         let held = self.files.edits.text(path).map(str::to_string);
+        // Markdown read as source wraps at the pane's edge while it is within its budget; over
+        // it, as code does, it runs on and scrolls sideways.
+        let wraps = preview.kind == PreviewKind::Markdown && preview.allows_markdown_preview;
         if let Some(editor) = self.files.editors.get(path) {
-            if held.is_none() {
-                editor.update(cx, |editor, cx| editor.set_text(&preview.text, cx));
-            }
+            editor.update(cx, |editor, cx| {
+                if held.is_none() {
+                    editor.set_text(&preview.text, cx);
+                }
+                if editor.wrap != wraps {
+                    editor.wrap = wraps;
+                    cx.notify();
+                }
+            });
             return;
         }
         let text = held.unwrap_or_else(|| preview.text.clone());
@@ -411,6 +420,7 @@ impl Shell {
             // Text the app could not write back unchanged, or could not lay out, is only read.
             editor.read_only = !preview.is_valid_utf8 || editor.too_wide();
             editor.language = baboon_core::syntax::Language::of(path);
+            editor.wrap = wraps;
             editor
         });
         if let Some(line) = self.files.reveals.remove(path) {
