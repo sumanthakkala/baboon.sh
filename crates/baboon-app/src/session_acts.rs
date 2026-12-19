@@ -46,16 +46,26 @@ pub fn menu(session: &Session) -> Vec<MenuItem> {
         Some(Host::External { .. }) if live => {
             items.push(MenuItem::action("Bring Its Window to Front", Act::Session(SessionAct::BringToFront(key.clone()))));
             items.push(MenuItem::action("Continue Here…", Act::Session(SessionAct::AskContinueHere(key.clone()))));
+            items.push(MenuItem::Separator);
         }
-        Some(Host::Baboon { .. }) => {
-            items.push(MenuItem::action("Move to Terminal App", Act::Session(SessionAct::PopOut(key.clone()))));
+        // In a terminal here: its row already opens the terminal.
+        Some(Host::Baboon { .. }) => {}
+        // Ended: resumed in a terminal inside the app, with no question to ask.
+        _ if !live => {
+            items.push(MenuItem::action("Continue in Baboon.sh", Act::Session(SessionAct::ContinueHere(key.clone()))));
+            items.push(MenuItem::Separator);
         }
-        _ => {
-            items.push(MenuItem::action("Open in Terminal App", Act::Session(SessionAct::PopOut(key.clone()))));
-        }
+        _ => {}
     }
     // One that runs elsewhere cannot be moved: greyed, rather than hidden.
-    items.push(MenuItem::action("Continue in Cursor", Act::Session(SessionAct::ContinueInCursor(key.clone()))).enabled(!live || hosted));
+    let movable = !live || hosted;
+    let move_title = match (movable, hosted) {
+        (false, _) => "Running elsewhere: cannot move",
+        (true, true) => "Move to Terminal App",
+        (true, false) => "Open in Terminal App",
+    };
+    items.push(MenuItem::action(move_title, Act::Session(SessionAct::PopOut(key.clone()))).enabled(movable));
+    items.push(MenuItem::action("Continue in Cursor", Act::Session(SessionAct::ContinueInCursor(key.clone()))).enabled(movable));
     items.push(MenuItem::action("Copy Resume Command", Act::CopyText(session.resume_command())));
     items.push(MenuItem::Separator);
     items.push(MenuItem::action("Reveal Working Folder in Finder", Act::RevealInFinder(session.cwd.clone())));
@@ -63,17 +73,18 @@ pub fn menu(session: &Session) -> Vec<MenuItem> {
         let file = file.to_string_lossy().into_owned();
         items.push(MenuItem::action("Reveal Transcript in Finder", Act::RevealInFinder(file.clone())));
         items.push(MenuItem::action("Copy Transcript Path", Act::CopyText(file)));
+        // The end of the session: its log and what the CLI wrote beside it, so only a session
+        // that has a log. Never while it runs: the CLI holds the log open and would write on
+        // into nothing, so the entry says why rather than going away.
+        items.push(MenuItem::Separator);
+        items.push(
+            MenuItem::action(
+                if live { "Running: its transcript cannot be deleted" } else { "Delete Session…" },
+                Act::Session(SessionAct::AskDelete(key)),
+            )
+            .enabled(!live),
+        );
     }
-    // The end of the session. Never while it runs: the CLI holds its log open and would write
-    // on into nothing, so the entry says why rather than going away.
-    items.push(MenuItem::Separator);
-    items.push(
-        MenuItem::action(
-            if live { "Running: its transcript cannot be deleted" } else { "Delete Session…" },
-            Act::Session(SessionAct::AskDelete(key)),
-        )
-        .enabled(!live),
-    );
     items
 }
 
@@ -271,5 +282,48 @@ impl Shell {
         let running = self.snapshot.running.values().flatten().filter_map(|item| item.session.as_ref());
         let past = self.snapshot.past.values().flatten();
         running.chain(past).find(|session| session.id() == key).cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use baboon_core::process::Provider;
+    use baboon_core::sessions::State;
+
+    fn titles(session: &Session) -> Vec<String> {
+        menu(session).iter().map(|item| item.title().to_string()).collect()
+    }
+
+    /// A session's menu offers the real ways to continue it, and no delete for one with no log.
+    #[test]
+    fn a_sessions_menu_offers_the_real_ways_to_continue() {
+        let mut ended = Session::bare(Provider::ClaudeCode, "abc", "/w");
+        ended.state = State::Ended;
+        let offered = titles(&ended);
+        for wanted in ["Continue in Baboon.sh", "Open in Terminal App", "Continue in Cursor", "Copy Resume Command"] {
+            assert!(offered.iter().any(|title| title == wanted), "{wanted}");
+        }
+        assert!(!offered.iter().any(|title| title == "Delete Session…"), "nothing to delete without a log");
+        ended.transcript = Some("/home/logs/abc.jsonl".into());
+        assert_eq!(titles(&ended).last().map(String::as_str), Some("Delete Session…"));
+
+        // Running in another window: shown there, never started twice, never moved or deleted.
+        let mut elsewhere = ended.clone();
+        elsewhere.state = State::Working;
+        elsewhere.host = Some(Host::External { pid: 99 });
+        let offered = titles(&elsewhere);
+        assert_eq!(&offered[..2], ["Bring Its Window to Front", "Continue Here…"]);
+        assert!(!offered.iter().any(|title| title == "Continue in Baboon.sh"));
+        let items = menu(&elsewhere);
+        let greyed: Vec<&str> =
+            items.iter().filter(|item| !item.is_enabled() && !item.title().is_empty()).map(|item| item.title()).collect();
+        assert_eq!(greyed, ["Running elsewhere: cannot move", "Continue in Cursor", "Running: its transcript cannot be deleted"]);
+
+        // In a terminal here: it can be handed to the terminal app.
+        let mut hosted = ended.clone();
+        hosted.state = State::Waiting;
+        hosted.host = Some(Host::Baboon { terminal_id: "t".into(), pid: 7 });
+        assert_eq!(titles(&hosted)[0], "Move to Terminal App");
     }
 }

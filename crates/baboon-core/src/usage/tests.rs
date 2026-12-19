@@ -475,6 +475,17 @@ fn a_billion_tokens_in_a_day_and_the_streaks_of_them() {
 }
 
 #[test]
+fn a_sessions_tokens_are_read_on_one_ladder() {
+    assert_eq!(
+        [842, 1_200, 9_949, 9_950, 319_340, 1_500_000, 104_000_000, 999_499_999, 999_500_000, 1_463_815_676, 1_200_000_000_000]
+            .map(format::short),
+        ["842", "1.2k", "9.9k", "10k", "319k", "1.5M", "104M", "999M", "1.0B", "1.5B", "1.2T"]
+    );
+    assert_eq!(format::detailed(999), "999");
+    assert_eq!(format::detailed(1_463_815_676), "1.5B (1,463,815,676)");
+}
+
+#[test]
 fn numbers_are_written_the_way_the_tab_shows_them() {
     assert_eq!(
         [999, 1_500, 12_400_000, 1_000_000_000, 2_350_000_000, 3_000_000_000_000].map(format::tokens),

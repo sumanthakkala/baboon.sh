@@ -860,6 +860,39 @@ pub mod format {
         }
     }
 
+    /// One rung of the ladder a session's and a pod's token figures are read on: `842`, `1.2k`,
+    /// `319k`, `1.5M`, `104M`, `1.5B`, `1.2T`. A decimal below ten of a unit and none above
+    /// it, so a figure is three or four characters and the unit carries the magnitude.
+    pub fn short(value: i64) -> String {
+        if value < 1_000 {
+            return value.to_string();
+        }
+        let n = value as f64;
+        // The largest unit the count still fills, judged on what will be printed: 999,500,000
+        // rounds to 1000M, which is a billion, so it takes the B rung.
+        let mut rung = (1e3, "k");
+        for candidate in [(1e3, "k"), (1e6, "M"), (1e9, "B"), (1e12, "T")] {
+            if n / candidate.0 >= 0.9995 {
+                rung = candidate;
+            }
+        }
+        let scaled = n / rung.0;
+        if scaled < 9.95 {
+            format!("{scaled:.1}{}", rung.1)
+        } else {
+            format!("{scaled:.0}{}", rung.1)
+        }
+    }
+
+    /// The rung with the exact count after it, where there is room to read: `1.5B (1,463,815,676)`.
+    pub fn detailed(value: i64) -> String {
+        if value < 1_000 {
+            exact(value)
+        } else {
+            format!("{} ({})", short(value), exact(value))
+        }
+    }
+
     /// The full number with thousands separators, for tooltips and the places that want it exact.
     pub fn exact(value: i64) -> String {
         let digits = value.unsigned_abs().to_string();

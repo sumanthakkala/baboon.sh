@@ -3689,6 +3689,10 @@ fn settings_keep_the_commit_instruction_and_say_how_to_hook_the_command_up() {
     };
     window.until("the state file", |shell| shell.settings.values["commitMessagePrompt"] == json!("Write it in one line."));
     window.settle();
+    // The Changes page's button follows the choice: the agent named is the one chosen here.
+    window.until("the window to know the choice", |shell| {
+        shell.snapshot.commit.tool == Some(Tool::ClaudeCode) && shell.snapshot.commit.offered
+    });
     let settings = kept(&base)["settings"].clone();
     assert_eq!(
         (settings["commitMessagePrompt"].clone(), settings["commitMessageTool"].clone()),
@@ -5339,6 +5343,8 @@ fn a_session_is_deleted_after_a_question_and_moved_to_the_terminal_app_from_its_
     assert_eq!(
         titles,
         [
+            "Continue in Baboon.sh",
+            "",
             "Open in Terminal App",
             "Continue in Cursor",
             "Copy Resume Command",

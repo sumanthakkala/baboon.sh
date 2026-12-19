@@ -1567,13 +1567,13 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
         )
         .on_click(toggle(fold_key("history", &worktree.path), cx))
         .into_any_element(),
-        Item::PastSession(worktree, session) => {
+        Item::PastSession(_, session) => {
             let page = Page::agent(&session.id());
             let selected = *showing == page;
             let detail = format!("{} · {}", session.provider.title(), baboon_core::live::relative(session.last_activity, now));
             let title = if session.title.is_empty() { "Untitled session".to_string() } else { session.title.clone() };
-            let (path, key) = (worktree.path.clone(), session.id());
-            let (menu_path, menu_key) = (path.clone(), key.clone());
+            let key = session.id();
+            let menu_session = session.clone();
             let menu_page = page.clone();
             row(
                 palette,
@@ -1596,15 +1596,13 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, _, window, cx| {
-                    let items = vec![
+                    // The same menu a session has anywhere, under the two ways to read it.
+                    let mut items = vec![
                         MenuItem::action("Open Conversation", Act::Open { page: menu_page.clone(), beside: false }),
                         MenuItem::action("Open to the Side", Act::Open { page: menu_page.clone(), beside: true }),
                         MenuItem::Separator,
-                        MenuItem::action("Resume in a Terminal", Act::Resume { path: menu_path.clone(), session: menu_key.clone() }),
-                        MenuItem::action("Open in Terminal App", Act::Session(crate::session_acts::SessionAct::PopOut(menu_key.clone()))),
-                        MenuItem::Separator,
-                        MenuItem::action("Delete Session…", Act::Session(crate::session_acts::SessionAct::AskDelete(menu_key.clone()))),
                     ];
+                    items.extend(crate::session_acts::menu(&menu_session));
                     this.open_menu(window.mouse_position(), items, cx);
                 }),
             )

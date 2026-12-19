@@ -28,6 +28,8 @@ pub struct Snapshot {
     pub prefs: baboon_core::window::WindowPrefs,
     /// Who lives in the window, and how.
     pub pets: baboon_core::pets::Settings,
+    /// Whether a commit message is offered to be written, and by which agent.
+    pub commit: baboon_core::commit_message::Settings,
     pub scope: ProjectScope,
     pub kind: PodKind,
     pub sort: PodSort,
@@ -148,6 +150,7 @@ impl Snapshot {
             zoom: engine.ui_zoom(),
             prefs: engine.window_prefs(),
             pets: engine.pet_settings(),
+            commit: engine.commit_message_settings(),
             scope: engine.project_scope(),
             kind: engine.pods_kind(),
             sort: engine.pods_sort(),

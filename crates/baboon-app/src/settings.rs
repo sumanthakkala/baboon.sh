@@ -224,24 +224,6 @@ fn rows(tab: Tab, view: &SettingsView) -> Vec<Row> {
     }
 }
 
-/// Every key the window answers to.
-const SHORTCUTS: [(&str, &str); 14] = [
-    ("⌘1 … ⌘7", "Show a main page"),
-    ("⌘F", "Filter the page"),
-    ("⌘R", "Refresh"),
-    ("⌘,", "Settings"),
-    ("⌘⇧]", "Next tab"),
-    ("⌘⇧[", "Previous tab"),
-    ("⌘⇧W", "Close the tab showing"),
-    ("⌘W", "Close the pane's tab"),
-    ("⌘\\", "Split the pane"),
-    ("⌘⇧T", "Next favourite theme"),
-    ("⌘=", "Zoom in"),
-    ("⌘-", "Zoom out"),
-    ("⌘0", "Actual size"),
-    ("Esc", "Close a sheet, a menu or the filter"),
-];
-
 fn at<'a>(values: &'a Value, path: &[&str]) -> Option<&'a Value> {
     path.iter().try_fold(values, |value, key| value.get(*key))
 }
@@ -701,31 +683,50 @@ fn appearance(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     .child(zoom)
 }
 
+/// Settings → Shortcuts: the catalog as a list, keys on the left.
 fn shortcuts(palette: &Palette) -> Div {
-    let mut list = card(palette, 12.0).flex().flex_col().w_full().py(pt(4.0));
-    for (keys, what) in SHORTCUTS {
-        list = list.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(pt(12.0))
-                .min_h(pt(32.0))
-                .px(pt(14.0))
-                .text_size(pt(13.0))
-                .child(div().flex_1().child(what))
-                .child(
+    let mut page = div().flex().flex_col().w_full().gap(pt(20.0)).child(
+        div()
+            .text_size(pt(12.5))
+            .text_color(palette.secondary())
+            .child("Every key the app answers to. The palette (⌘P) shows a command’s key beside it as well."),
+    );
+    for group in baboon_core::shortcuts::GROUPS {
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .gap(pt(8.0))
+            .child(div().text_size(pt(14.0)).font_weight(FontWeight::SEMIBOLD).child(group.title));
+        for shortcut in group.shortcuts {
+            list =
+                list.child(
                     div()
-                        .px(pt(7.0))
-                        .py(pt(2.0))
-                        .rounded(pt(5.0))
-                        .bg(palette.primary(0.08))
-                        .font_family("Menlo")
-                        .text_size(pt(12.0))
-                        .child(keys),
-                ),
-        );
+                        .flex()
+                        .items_start()
+                        .gap(pt(12.0))
+                        .w_full()
+                        .text_size(pt(13.0))
+                        .child(
+                            div().flex().flex_none().w(pt(96.0)).child(
+                                div()
+                                    .px(pt(7.0))
+                                    .py(pt(2.0))
+                                    .rounded(pt(5.0))
+                                    .bg(palette.primary(0.08))
+                                    .font_family("Menlo")
+                                    .text_size(pt(12.0))
+                                    .child(shortcut.keys),
+                            ),
+                        )
+                        .child(div().flex().flex_col().flex_1().min_w_0().gap(pt(2.0)).child(shortcut.title).children(
+                            shortcut.detail.map(|detail| div().text_size(pt(11.5)).text_color(palette.secondary()).child(detail)),
+                        )),
+                );
+        }
+        page = page.child(list);
     }
-    list
+    page
 }
 
 pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {

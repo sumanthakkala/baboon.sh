@@ -642,6 +642,11 @@ pub(crate) fn parse_lines(provider: Provider, data: &[u8], base: usize, snapshot
 pub fn read(provider: Provider, file: &Path, snapshot: &mut Snapshot) {
     let Ok(mut handle) = std::fs::File::open(file) else { return };
     let Ok(size) = handle.seek(SeekFrom::End(0)) else { return };
+    // A file that shrank was rewritten: start over rather than read on from the middle of
+    // something else.
+    if size < snapshot.offset as u64 {
+        *snapshot = Snapshot::default();
+    }
     if size <= snapshot.offset as u64 || handle.seek(SeekFrom::Start(snapshot.offset as u64)).is_err() {
         return;
     }
@@ -886,6 +891,42 @@ mod tests {
         );
         assert_eq!(kinds(&droid), ["user", "assistant", "call"]);
         assert_eq!((droid.title.as_deref(), droid.turns, droid.turn_in_progress), (None, 1, false));
+    }
+
+    /// A two-megabyte record written sixty-four kilobytes at a time arrives once, whole, and a
+    /// log that was rewritten shorter is read again from its start.
+    #[test]
+    fn a_long_record_written_in_pieces_arrives_whole_and_a_shrunk_log_starts_over() {
+        let path = std::env::temp_dir().join(format!("baboon-transcript-pieces-{}.jsonl", std::process::id()));
+        let long = "y".repeat(2 * 1024 * 1024);
+        let whole = [
+            r#"{"type":"user","message":{"content":"the first prompt"}}"#.to_string(),
+            format!(r#"{{"type":"assistant","message":{{"stop_reason":"end_turn","content":[{{"type":"text","text":"{long}"}}]}}}}"#),
+            r#"{"type":"user","message":{"content":"the last prompt"}}"#.to_string(),
+        ]
+        .join("\n")
+            + "\n";
+        std::fs::write(&path, &whole).unwrap();
+        let mut reference = Snapshot::default();
+        read(Provider::ClaudeCode, &path, &mut reference);
+        assert_eq!(reference.entries.len(), 3);
+
+        std::fs::write(&path, b"").unwrap();
+        let mut followed = Snapshot::default();
+        for piece in whole.as_bytes().chunks(64 * 1024) {
+            std::fs::OpenOptions::new().append(true).open(&path).and_then(|mut f| std::io::Write::write_all(&mut f, piece)).unwrap();
+            read(Provider::ClaudeCode, &path, &mut followed);
+        }
+        assert_eq!(followed.entries.len(), reference.entries.len(), "every record written arrived, once");
+        assert_eq!(followed.offset, whole.len());
+        assert_eq!(followed.turns, reference.turns);
+
+        // Rewritten shorter: what was read is let go, and the new file is read from its start.
+        std::fs::write(&path, "{\"type\":\"user\",\"message\":{\"content\":\"a new start\"}}\n").unwrap();
+        read(Provider::ClaudeCode, &path, &mut followed);
+        assert_eq!(followed.entries.len(), 1);
+        assert_eq!(followed.entries[0].text, "a new start");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

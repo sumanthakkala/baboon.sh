@@ -82,7 +82,6 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-shift-[", PreviousTab, Some(CONTEXT)),
         KeyBinding::new("cmd-shift-w", CloseCurrentTab, Some(CONTEXT)),
         KeyBinding::new("cmd-s", SaveFile, Some(CONTEXT)),
-        KeyBinding::new("cmd-shift-t", NextTheme, Some(CONTEXT)),
         KeyBinding::new("alt-cmd-k", KeepAwake, Some(CONTEXT)),
         KeyBinding::new("cmd-1", Page1, Some(CONTEXT)),
         KeyBinding::new("cmd-2", Page2, Some(CONTEXT)),

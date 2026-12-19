@@ -15,7 +15,7 @@ use baboon_core::panes::Target;
 use baboon_core::process::Provider;
 use baboon_core::sessions::Session;
 use baboon_core::spend::{PodSpend, SessionSpend};
-use baboon_core::usage::format::{exact, money, tokens as short};
+use baboon_core::usage::format::{detailed, exact, money, short};
 use baboon_core::usage::TokenRank;
 use gpui::{anchored, deferred, div, prelude::*, AnyElement, Context, Div, FontWeight, Hsla, Pixels, Point, SharedString, Stateful};
 
@@ -95,7 +95,7 @@ pub fn spend_summary(session: &Session) -> String {
         }
         return line;
     }
-    let mut line = format!("{} tokens in {} since this session began{across}", exact(total.tokens.total()), calls(total.requests));
+    let mut line = format!("{} tokens in {} since this session began{across}", detailed(total.tokens.total()), calls(total.requests));
     if !spend.subagents.is_empty() {
         line += &format!("; {} of it in subagents", short(spend.subagents.tokens.total()));
     }
@@ -795,7 +795,7 @@ mod tests {
         session.compactions = 2;
         assert_eq!(
             spend_summary(&session),
-            "320,000 tokens in 13 calls since this session began, across 2 compactions; 1K of it in subagents"
+            "320k (320,000) tokens in 13 calls since this session began, across 2 compactions; 1.0k of it in subagents"
         );
         // Past a billion the rank is named first.
         session.spend.own = spent(1_500_000_000, 1);
@@ -821,11 +821,11 @@ mod tests {
         assert_eq!(pod_unrecorded_cost(&pod), 2.0);
         assert_eq!(
             pod_summary("Fix login", &pod),
-            "2,500,000 tokens in 10 calls across 3 sessions in Fix login\nCodex 500K · Claude Code 2M · Crush $2.00"
+            "2,500,000 tokens in 10 calls across 3 sessions in Fix login\nCodex 500k · Claude Code 2.0M · Crush $2.00"
         );
         assert_eq!(figure(pod_tokens(&pod), 2.0), Some(("pie", "2.5M".to_string())));
         assert_eq!(figure(0, 2.0), Some(("coin", "$2.00".to_string())));
-        assert_eq!(figure(2_000_000_000, 0.0), Some(("crown", "2B".to_string())));
+        assert_eq!(figure(2_000_000_000, 0.0), Some(("crown", "2.0B".to_string())));
         assert_eq!(figure(0, 0.0), None);
     }
 
@@ -839,7 +839,7 @@ mod tests {
         session.last_compaction = Some(1_000.0);
         assert_eq!(
             context_summary(&session, 1_000.0 + 300.0),
-            "Compacted once, last 5m ago\nContext ≈42% full: 84K of 200K tokens on the last call (the window is assumed from the model; Claude Code does not record it)"
+            "Compacted once, last 5m ago\nContext ≈42% full: 84k of 200k tokens on the last call (the window is assumed from the model; Claude Code does not record it)"
         );
         assert_eq!(percent(0.416, false), "42%");
         assert_eq!((share(1, 10_000), share(0, 5), share(1, 4)), ("<0.1%".into(), "0%".into(), "25%".into()));

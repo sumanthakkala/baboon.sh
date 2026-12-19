@@ -68,6 +68,7 @@ pub mod secrets;
 pub mod sessions;
 pub mod settings_catalog;
 pub mod shell;
+pub mod shortcuts;
 pub mod skills;
 pub mod spaces;
 pub mod spend;

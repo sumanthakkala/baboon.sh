@@ -377,6 +377,12 @@ pub struct Settings {
     pub instruction: String,
 }
 
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings { offered: true, tool: None, instruction: String::new() }
+    }
+}
+
 impl Engine {
     pub fn commit_message_settings(&self) -> Settings {
         let settings = self.state.extra.get("settings");

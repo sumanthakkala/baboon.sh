@@ -893,8 +893,10 @@ pub fn page(shell: &Shell, path: &str, width: f32, cx: &mut Context<Shell>) -> A
             (staged, unstaged) => format!("{staged} staged · {unstaged} not staged"),
         };
         let (commit_at, stage_at, unstage_at, write_at, dismiss_at) = (at.clone(), at.clone(), at.clone(), at.clone(), at.clone());
-        // The agent that would write the message: none installed, no button.
-        let tool = shell.commit_agents.as_ref().and_then(|agents| agents.preferred(None));
+        // The agent that would write the message: the one chosen in Settings when it is
+        // installed, else the best there is. None installed, or the offer switched off: no button.
+        let offer = &shell.snapshot.commit;
+        let tool = shell.commit_agents.as_ref().filter(|_| offer.offered).and_then(|agents| agents.preferred(offer.tool));
         let mut field = div()
             .flex()
             .items_start()
