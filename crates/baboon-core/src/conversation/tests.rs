@@ -518,3 +518,29 @@ fn a_failure_a_small_diff_a_plan_and_the_step_at_work_open_unasked() {
     assert!(!large.opens_unasked(false));
     assert_eq!(step(StepStatus::Done, read("/p/a")).diff_text(), None);
 }
+
+#[test]
+fn the_counts_start_again_after_a_compaction() {
+    assert_eq!(counts_since_compaction(&[]), None);
+    let mut entries = vec![
+        user("u1", "First", 0),
+        call("c1", "Bash", "ls", 1, Some("t1"), None),
+        result("r1", false, "a", 2, Some("t1"), None),
+        entry("a1", Kind::Assistant, "Done.", 3),
+    ];
+    let whole = counts_since_compaction(&fold(&entries, false)).unwrap();
+    assert_eq!(whole, (false, "1 prompt, 1 reply, 1 tool call (Bash 1).".to_string()));
+    entries.extend([
+        entry("s1", Kind::System, "Context compacted: the summary", 4),
+        user("u2", "Second", 5),
+        entry("t2", Kind::Thinking, "hm", 6),
+        call("c2", "Read", "a", 7, Some("t2"), None),
+        call("c3", "Edit", "a", 8, Some("t3"), None),
+        call("c4", "Read", "b", 9, Some("t4"), None),
+        entry("a2", Kind::Assistant, "One.", 10),
+        user("u3", "Third", 11),
+        entry("a3", Kind::Assistant, "Two.", 12),
+    ]);
+    let since = counts_since_compaction(&fold(&entries, false)).unwrap();
+    assert_eq!(since, (true, "2 prompts, 2 replies, 1 thinking, 3 tool calls (Read 2, Edit 1).".to_string()));
+}

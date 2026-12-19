@@ -554,7 +554,7 @@ fn spend_account(palette: &Palette, spend: &SessionSpend, session: Option<&Sessi
     })
 }
 
-fn context_account(palette: &Palette, session: &Session, now: f64) -> Div {
+fn context_account(palette: &Palette, session: &Session, turns: Option<&[baboon_core::conversation::Turn]>, now: f64) -> Div {
     let provider = session.provider;
     let mut out = div().flex().flex_col().gap(pt(14.0)).child(
         div()
@@ -726,7 +726,20 @@ fn context_account(palette: &Palette, session: &Session, now: f64) -> Div {
             }
         }
     }
-    out.child(folded)
+    out = out.child(folded);
+    // What the conversation holds, when its page has been read: since the last compaction,
+    // or in all of it.
+    if let Some((after, sentence)) = turns.and_then(baboon_core::conversation::counts_since_compaction) {
+        out = out.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(pt(4.0))
+                .child(section(palette, if after { "Since the last compaction" } else { "In this conversation" }))
+                .child(div().text_size(pt(12.0)).child(sentence)),
+        );
+    }
+    out
 }
 
 /// A session by its id, wherever in the window's picture it is: running or ended.
@@ -746,7 +759,10 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
     let palette = &shell.palette;
     let now = shell.snapshot.minute as f64 * 60.0;
     let body = match &popover.about {
-        About::Context { session } => context_account(palette, session_named(shell, session)?, now),
+        About::Context { session } => {
+            let turns = shell.talks.get(session).map(|talk| talk.read.turns.as_slice());
+            context_account(palette, session_named(shell, session)?, turns, now)
+        }
         About::Spend { session } => {
             let session = session_named(shell, session)?;
             spend_account(palette, &session.spend, Some(session), None)

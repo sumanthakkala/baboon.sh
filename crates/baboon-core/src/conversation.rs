@@ -884,5 +884,48 @@ pub fn fold(entries: &[Entry], in_progress: bool) -> Vec<Turn> {
 mod words;
 pub use words::{diff_text, SMALL_DIFF};
 
+/// What has happened in a conversation since its context was last folded, or in all of it
+/// when it never was: whether a compaction came before, and the sentence that counts the
+/// prompts, the replies, the thinking and the tool calls, with the four tools used most.
+pub fn counts_since_compaction(turns: &[Turn]) -> Option<(bool, String)> {
+    if turns.iter().all(|turn| turn.prompt.is_none() && turn.items.is_empty()) {
+        return None;
+    }
+    let (mut after, mut prompts, mut replies, mut thinking) = (false, 0usize, 0usize, 0usize);
+    let mut tools: HashMap<&str, usize> = HashMap::new();
+    for turn in turns {
+        if turn.prompt.is_some() {
+            prompts += 1;
+        }
+        for item in &turn.items {
+            match item {
+                Item::Note(entry) if entry.text.starts_with("Context compacted") => {
+                    after = true;
+                    (prompts, replies, thinking) = (0, 0, 0);
+                    tools.clear();
+                }
+                Item::Reply(_) => replies += 1,
+                Item::Thinking(_) => thinking += 1,
+                Item::Step(step) => *tools.entry(step.name()).or_default() += 1,
+                Item::Note(_) | Item::Queued(_) => {}
+            }
+        }
+    }
+    let calls: usize = tools.values().sum();
+    let mut most: Vec<(&str, usize)> = tools.into_iter().collect();
+    most.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let top = most.iter().take(4).map(|(name, count)| format!("{name} {count}")).collect::<Vec<_>>().join(", ");
+    let mut sentence =
+        format!("{prompts} prompt{}, {replies} repl{}", if prompts == 1 { "" } else { "s" }, if replies == 1 { "y" } else { "ies" });
+    if thinking > 0 {
+        sentence += &format!(", {thinking} thinking");
+    }
+    sentence += &format!(", {calls} tool call{}", if calls == 1 { "" } else { "s" });
+    if calls > 0 {
+        sentence += &format!(" ({top})");
+    }
+    Some((after, sentence + "."))
+}
+
 #[cfg(test)]
 mod tests;
