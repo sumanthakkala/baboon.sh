@@ -53,11 +53,26 @@ pub fn menu(shell: &Shell) -> Vec<MenuItem> {
 pub fn button(shell: &Shell, id: impl Into<SharedString>, size: f32, in_panel: bool, cx: &mut Context<Shell>) -> Stateful<Div> {
     let palette = &shell.palette;
     let awake = &shell.pulse.awake;
-    let (glyph, tint) = match (awake.is_active, awake.requested) {
-        (true, _) => ("cup-full", palette.accent),
-        (false, true) => ("cup", palette.orange()),
-        (false, false) => ("cup", palette.secondary()),
+    let tint = match (awake.is_active, awake.requested) {
+        (true, _) => palette.accent,
+        (false, true) => palette.orange(),
+        (false, false) => palette.secondary(),
     };
+    // The cup's solid silhouette fills upward from its foot when it is switched on.
+    let fill = shell.motion.cup_fill(awake.is_active) as f32;
+    let cup = div().relative().size(pt(size)).child(icon("cup").size(pt(size)).text_color(tint)).when(fill > 0.0, |this| {
+        this.child(
+            div()
+                .absolute()
+                .left_0()
+                .bottom_0()
+                .w(pt(size))
+                // The glyph's ink runs from 7 to 22 of its 24: the fill rises over that.
+                .h(pt(size * (2.0 + 15.0 * fill) / 24.0))
+                .overflow_hidden()
+                .child(div().absolute().left_0().bottom_0().child(icon("cup-full").size(pt(size)).text_color(tint))),
+        )
+    });
     div()
         .id(id.into())
         .flex()
@@ -68,7 +83,7 @@ pub fn button(shell: &Shell, id: impl Into<SharedString>, size: f32, in_panel: b
         .rounded_full()
         .cursor_pointer()
         .hover(|style| style.bg(palette.primary(0.1)))
-        .child(icon(glyph).size(pt(size)).text_color(tint))
+        .child(cup)
         .tip(palette, help(shell))
         .on_click(cx.listener(|this, _, window, cx| this.run(Act::Pulse(PulseAct::ToggleAwake), window, cx)))
         .on_mouse_down(

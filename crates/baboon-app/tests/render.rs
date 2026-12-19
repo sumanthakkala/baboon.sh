@@ -4217,8 +4217,8 @@ fn tabs_in_a_pod_of_two_say_their_repository() {
 #[test]
 fn a_deploy_on_its_way_ticks_its_clock_every_second() {
     use baboon_core::deployments::{Env, EnvDeploy, Health, RepoDeployState, Target};
-    let (api, base) = live_project("deploy-clock");
-    let mut window = Driven::open_live(1200.0, 700.0, api);
+    // A window with no engine behind it: nothing reads the board over what the test puts there.
+    let mut window = Driven::open(1200.0, 700.0, with_repositories(badged("cursor-dark")), |_| {});
     let state = |status: Health| {
         let mut int = EnvDeploy::new("api", Env::Int, "Deploy", 1);
         int.latest_status = status;
@@ -4253,7 +4253,6 @@ fn a_deploy_on_its_way_ticks_its_clock_every_second() {
     assert_eq!(window.read(|shell| shell.motion_fps()), Some(baboon_app::motion::CLOCK_FPS), "back on the page");
     set(&mut window, Health::Success);
     assert_eq!(window.read(|shell| shell.motion_fps()), None, "nothing deploying");
-    let _ = std::fs::remove_dir_all(&base);
 }
 
 #[test]
@@ -6317,6 +6316,30 @@ fn the_cup_keeps_the_mac_awake_from_the_top_bar_and_the_panel_with_the_tab_off()
     assert!(window.read(|shell| shell.pulse.awake.requested));
     window.keys("alt-cmd-k");
     assert!(window.read(|shell| !shell.pulse.awake.requested));
+    // Switched on, the cup fills from its foot: a tenth of a second in it is two thirds full.
+    window.update(|shell, cx| {
+        shell.motion.frozen = Some(48.0);
+        // In the panel, where the cup always shows (the bar folds it at this width).
+        shell.menu_bar.alone = true;
+        cx.notify();
+    });
+    // The cup's fill follows what was drawn: frames of it emptying and empty, then one as it is
+    // switched on.
+    window.picture("awake-cup-emptying");
+    window.update(|shell, cx| {
+        shell.motion.frozen = Some(50.0);
+        cx.notify();
+    });
+    window.picture("awake-cup-empty");
+    window.run(baboon_app::Act::Pulse(PulseAct::AwakeStart(120)));
+    window.picture("awake-cup-switched");
+    window.update(|shell, cx| {
+        shell.motion.frozen = Some(50.1);
+        cx.notify();
+    });
+    let fill = window.read(|shell| shell.motion.cup_fill(true));
+    assert!((fill - 0.64).abs() < 0.01, "{fill}");
+    window.picture("awake-cup-filling");
 }
 
 #[test]

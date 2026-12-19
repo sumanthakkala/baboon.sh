@@ -144,6 +144,8 @@ pub struct Motion {
     /// When the brush was last pressed: it dips and springs back.
     pub dipped: Option<f64>,
     slides: std::cell::RefCell<std::collections::HashMap<&'static str, std::rc::Rc<std::cell::RefCell<Slide>>>>,
+    /// The Keep Awake cup's fill: whether it is full, where it set off from and when.
+    cup: std::cell::Cell<Option<(bool, f64, f64)>>,
 }
 
 impl Default for Motion {
@@ -160,8 +162,14 @@ impl Default for Motion {
             splash: None,
             dipped: None,
             slides: Default::default(),
+            cup: Default::default(),
         }
     }
+}
+
+fn ease_out(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(2)
 }
 
 fn ease_in_out(t: f64) -> f64 {
@@ -198,6 +206,41 @@ impl Motion {
     pub fn sliding(&self) -> bool {
         let now = self.now();
         self.slides.borrow().values().any(|slide| slide.borrow().in_flight(now))
+    }
+
+    /// Seconds the Keep Awake cup takes to fill or empty.
+    pub const CUP_TIME: f64 = 0.25;
+
+    /// How full the Keep Awake cup is drawn (0…1) when it is to be `full`: rising from its foot
+    /// over a quarter of a second, eased out, after it is switched; at once where nothing moves
+    /// and the first time it is drawn.
+    pub fn cup_fill(&self, full: bool) -> f64 {
+        let target = if full { 1.0 } else { 0.0 };
+        let now = self.now();
+        let (from, started) = match self.cup.get() {
+            None => {
+                self.cup.set(Some((full, target, now - Self::CUP_TIME)));
+                return target;
+            }
+            Some((was, from, started)) if was == full => (from, started),
+            Some((was, from, started)) => {
+                // Switched: set off from wherever the fill is now.
+                let t = ((now - started) / Self::CUP_TIME).clamp(0.0, 1.0);
+                let at = if was { from + (1.0 - from) * ease_out(t) } else { from * (1.0 - ease_out(t)) };
+                self.cup.set(Some((full, at, now)));
+                (at, now)
+            }
+        };
+        if !self.moving() {
+            return target;
+        }
+        let t = ((now - started) / Self::CUP_TIME).clamp(0.0, 1.0);
+        from + (target - from) * ease_out(t)
+    }
+
+    /// Whether the cup is filling or emptying.
+    pub fn cup_moving(&self) -> bool {
+        self.moving() && self.cup.get().is_some_and(|(_, _, started)| self.now() - started < Self::CUP_TIME)
     }
 
     /// A breath of `half` seconds each way: 1 at full, 0 at the trough, eased; 1 when still.
@@ -328,7 +371,7 @@ impl Shell {
         if !motion.moving() {
             return clock;
         }
-        if motion.flourish().is_some() || motion.sliding() || motion.dip().is_some() {
+        if motion.flourish().is_some() || motion.sliding() || motion.dip().is_some() || motion.cup_moving() {
             return Some(FPS);
         }
         let on_page = |view: MainView| {
@@ -573,5 +616,40 @@ mod tests {
         let (_, wash) = splash.state(5.0 + Splash::SWAP_AT + Splash::CLEARING).unwrap();
         assert!(wash < 0.01);
         assert_eq!(splash.state(5.0 + 1.0), None);
+    }
+}
+
+#[cfg(test)]
+mod cup_tests {
+    use super::Motion;
+
+    #[test]
+    fn the_cup_fills_from_its_foot_in_a_quarter_second_and_at_once_when_nothing_moves() {
+        let mut motion = Motion::frozen_at(0.0);
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        // The first sight is drawn as it stands.
+        assert_eq!(motion.cup_fill(false), 0.0);
+        motion.frozen = Some(1.0);
+        assert!(!motion.cup_moving());
+        // Switched on: it rises, eased out, and is full a quarter second later.
+        assert_eq!(motion.cup_fill(true), 0.0);
+        assert!(motion.cup_moving());
+        motion.frozen = Some(1.125);
+        assert!(close(motion.cup_fill(true), 0.75), "{}", motion.cup_fill(true));
+        motion.frozen = Some(1.3);
+        assert_eq!(motion.cup_fill(true), 1.0);
+        assert!(!motion.cup_moving());
+        // Switched off halfway through filling again: it empties from where it was.
+        motion.frozen = Some(2.0);
+        assert_eq!(motion.cup_fill(false), 1.0);
+        motion.frozen = Some(2.125);
+        assert!(close(motion.cup_fill(false), 0.25));
+        assert!(close(motion.cup_fill(true), 0.25), "turned back at a quarter full");
+        motion.frozen = Some(2.25);
+        assert!(close(motion.cup_fill(true), 0.25 + 0.75 * 0.75));
+        // Reduce Motion: the cup is simply full or empty.
+        motion.reduce = true;
+        assert_eq!(motion.cup_fill(false), 0.0);
+        assert_eq!(motion.cup_fill(true), 1.0);
     }
 }
