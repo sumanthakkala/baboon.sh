@@ -1044,7 +1044,10 @@ mod tests {
         assert_eq!(statuses(&outcome), [("Pull request #7", "done"), ("Your worktree", "done"), ("Codex", "done")]);
         assert_eq!(outcome.steps[0].log, [format!("feature is checked out in {mine}; it is reviewed as it is there.")]);
         assert_eq!(outcome.steps[1].log, ["It has uncommitted changes; the review sees them too."]);
-        assert_eq!(f.saved()["pods"], json!([]), "no review pod is recorded for somebody's own worktree");
+        // The worktree is a pod the scan found (it has the record every found pod has), but
+        // nothing marks it as a review pod.
+        let pods = f.saved()["pods"].as_array().cloned().unwrap_or_default();
+        assert!(pods.iter().all(|pod| pod.get("review").is_none()), "no review pod is recorded for somebody's own worktree: {pods:?}");
         assert_eq!(std::fs::read_to_string(Path::new(&mine).join("a.txt")).unwrap(), "local");
         let kept = f.engine.review_loop(&entry).expect("a loop began");
         assert_eq!((kept.status, kept.delete_pod_when_done, kept.last_terminal.as_deref()), (LoopStatus::Running, Some(false), Some("T1")));

@@ -350,6 +350,24 @@ impl Shell {
                     self.sync_agents_pane(cx);
                 }
             }
+            SettingsAct::Set { path, value } if path == ["launchAtLogin"] && self.login_item.is_some() => {
+                // The system first: the setting says what the system holds, so it is kept only
+                // once the login item was registered (or taken off).
+                let Some(item) = self.login_item.clone() else { return };
+                let enabled = value.as_bool().unwrap_or(false);
+                cx.spawn_in(window, async move |this, cx| {
+                    let done = cx.background_executor().spawn(async move { item(enabled) }).await;
+                    let _ = this.update_in(cx, |shell, window, cx| match done {
+                        Ok(()) => {
+                            let login_item = shell.login_item.take();
+                            shell.settings_act(SettingsAct::Set { path, value }, window, cx);
+                            shell.login_item = login_item;
+                        }
+                        Err(why) => shell.say(format!("Could not update login item: {why}"), cx),
+                    });
+                })
+                .detach();
+            }
             SettingsAct::Set { path, value } => {
                 // Shown at once; the engine's copy follows.
                 let mut place = &mut self.settings.values;

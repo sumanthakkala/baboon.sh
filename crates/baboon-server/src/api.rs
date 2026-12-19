@@ -695,6 +695,7 @@ impl Api {
         let viewer = asked.viewer().map_err(|error| error.message)?;
         self.secrets.set(key, secrets::LINEAR_ACCOUNT)?;
         self.credentials = None;
+        self.reset_ticket_lookups();
         Ok(Some(viewer.name))
     }
 
@@ -720,6 +721,7 @@ impl Api {
         let viewer = Jira::new(config.clone(), Some(token.clone())).myself().map_err(|error| error.message)?;
         self.secrets.set(&token, secrets::JIRA_ACCOUNT)?;
         self.credentials = None;
+        self.reset_ticket_lookups();
         let auth = if config.auth == JiraAuth::Server { "server" } else { "cloud" };
         self.engine.set_setting(&["jira"], json!({ "baseURL": config.base_url, "auth": auth, "email": config.email }));
         Ok(viewer.display_name)
@@ -929,6 +931,64 @@ impl Api {
             Err(error) => self.engine.reviews.queue_error = Some(self.github_failure(error)),
         }
         (announcement, self.engine.alert_settings().sound_name)
+    }
+
+    /// Refresh as the window's button and the `refresh` tool do it: every project in scope
+    /// rescanned, then the pods named like a ticket given that ticket.
+    pub fn refresh(&mut self) {
+        self.engine.refresh();
+        self.enrich_with_tickets();
+    }
+
+    /// Pods found with a ticket's identifier for a slug (`eng-12`) and no ticket get that
+    /// ticket, from Linear first, then Jira, whichever are connected; a pod still named by its
+    /// slug takes the ticket's title. Each pod is asked about at most every six hours
+    /// (`linearLookupAt`), so a slug no tracker knows costs nothing at the next Refresh.
+    pub fn enrich_with_tickets(&mut self) {
+        const AGAIN_AFTER: f64 = 6.0 * 3600.0;
+        if self.trackers().is_empty() {
+            return;
+        }
+        let scope: Vec<Uuid> = self.engine.projects_in_scope().iter().map(|project| project.id).collect();
+        let now = baboon_core::time::now_seconds();
+        let due: Vec<usize> = (0..self.engine.state.pods.len())
+            .filter(|&i| {
+                let record = &self.engine.state.pods[i];
+                let asked = record.extra.get("linearLookupAt").and_then(Value::as_str).and_then(baboon_core::time::parse_iso);
+                scope.contains(&record.project_id)
+                    && record.issues.is_empty()
+                    && naming::ticket_identifier(&record.slug).is_some()
+                    && asked.is_none_or(|asked| now - asked >= AGAIN_AFTER)
+            })
+            .collect();
+        if due.is_empty() {
+            return;
+        }
+        for i in due {
+            let slug = self.engine.state.pods[i].slug.clone();
+            self.engine.state.pods[i].extra.insert("linearLookupAt".into(), json!(baboon_core::time::now()));
+            if let (Some(issue), _) = self.ticket(&slug.to_uppercase()) {
+                let record = &mut self.engine.state.pods[i];
+                if record.name == slug {
+                    record.name = issue.title.clone();
+                }
+                record.issues = vec![issue];
+            }
+        }
+        let _ = self.engine.save();
+        self.engine.attach_records();
+    }
+
+    /// A tracker just connected can name pods the earlier lookups could not: the next Refresh
+    /// asks again about every pod still without a ticket.
+    fn reset_ticket_lookups(&mut self) {
+        let mut changed = false;
+        for record in self.engine.state.pods.iter_mut().filter(|record| record.issues.is_empty()) {
+            changed |= record.extra.remove("linearLookupAt").is_some();
+        }
+        if changed {
+            let _ = self.engine.save();
+        }
     }
 
     /// The ticket trackers that are connected, by the name `tickets` takes.
@@ -1829,7 +1889,7 @@ impl Api {
             "delete_pod" => self.delete_pod(args),
             "refresh" => {
                 self.engine.select_project_if_needed(text(args, "project"))?;
-                self.engine.refresh();
+                self.refresh();
                 // Refresh reconciles what changed outside: a key pasted since is read again.
                 self.credentials = None;
                 self.github_stored = None;

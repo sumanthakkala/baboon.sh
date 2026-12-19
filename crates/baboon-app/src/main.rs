@@ -55,20 +55,17 @@ fn main() {
     let first = Snapshot::of(&api);
     let api = Arc::new(Mutex::new(api));
 
-    // The socket the command line and agents talk to. Another Baboon answering on it keeps it;
-    // this window still works.
-    match Server::bind_shared(&baboon_ipc::socket_path(), Arc::clone(&api)) {
-        Ok(server) => {
-            server.start_routine_scheduler();
-            std::thread::spawn(move || server.run());
-        }
+    // The socket the command line and agents talk to, bound again whenever something else
+    // takes its file away. Another Baboon answering on it keeps it; this window still works.
+    match Server::keep_serving(&baboon_ipc::socket_path(), Arc::clone(&api), baboon_server::server::DISPLACED_CHECK) {
+        Ok(()) => baboon_server::server::start_routine_scheduler(Arc::clone(&api)),
         Err(error) => eprintln!("Baboon.sh: {error}"),
     }
 
     let (store, mut updates) = Store::start(api);
     // The first scan, off the interface's thread: the window is up before it is done.
     store.perform(|api| {
-        api.engine.refresh();
+        api.refresh();
         api.refresh_activity(true);
     });
 
@@ -123,6 +120,7 @@ fn main() {
                 shell.faces.base = Some("https://github.com".to_string());
                 shell.asks_accessibility = true;
                 shell.sets_menus = true;
+                shell.login_item = baboon_app::login_item_native::for_this_app();
                 // Reset & Grant Again: macOS forgets what it holds for this identifier (an
                 // older build's signature), then System Settings opens for the new grant.
                 shell.accessibility_reset = Some(std::sync::Arc::new(|| {

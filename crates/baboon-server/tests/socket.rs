@@ -30,3 +30,35 @@ fn a_client_gets_answers_and_errors_over_the_socket() {
     assert!(second.is_err_and(|e| e.0.contains("already answering")));
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn a_socket_file_taken_away_is_bound_again_and_a_stopped_server_returns() {
+    let home = std::path::PathBuf::from(format!("/tmp/bbn-rebind-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let socket = home.join("baboon.sock");
+    let api = std::sync::Arc::new(std::sync::Mutex::new(Api::new(Engine::open(&home).unwrap())));
+
+    // `stop` ends `run`, which otherwise waits for ever.
+    let server = std::sync::Arc::new(Server::bind_shared(&socket, api.clone()).unwrap());
+    let serving = server.clone();
+    let running = std::thread::spawn(move || serving.run());
+    assert!(!server.is_displaced());
+    server.stop();
+    running.join().unwrap();
+    drop(server);
+    std::fs::remove_file(&socket).unwrap();
+
+    Server::keep_serving(&socket, api, Duration::from_millis(50)).unwrap();
+    let ping = |socket: &std::path::Path| Client::new(socket.to_path_buf()).call("ping", json!({}), Duration::from_secs(5));
+    assert!(ping(&socket).is_ok());
+    // Something else removes the file (a stray test run, another copy starting): the
+    // listener could no longer be reached, so it is bound again.
+    std::fs::remove_file(&socket).unwrap();
+    let start = std::time::Instant::now();
+    while ping(&socket).is_err() {
+        assert!(start.elapsed() < Duration::from_secs(5), "bound again");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}

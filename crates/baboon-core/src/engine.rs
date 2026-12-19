@@ -333,11 +333,16 @@ impl Engine {
 
     // MARK: Scanning
 
-    /// Rescans the selected project: repositories newly cloned into its root join it, and its
-    /// pods are rebuilt from what git says. One click does all of it.
+    /// Rescans the projects in scope: repositories newly cloned into a root join its project,
+    /// and its pods are rebuilt from what git says. One click does all of it. The selected
+    /// project first, so what is in front is never behind the others; with "All projects" on,
+    /// every other project follows (a group would otherwise stay empty until it was selected).
     pub fn refresh(&mut self) {
         let _trace = crate::trace::span(c"Workspace refresh");
-        if let Some(id) = self.selected_project().map(|p| p.id) {
+        let Some(current) = self.selected_project().map(|p| p.id) else { return };
+        let others: Vec<Uuid> = self.projects_in_scope().iter().map(|p| p.id).filter(|id| *id != current).collect();
+        self.refresh_project(current);
+        for id in others {
             self.refresh_project(id);
         }
     }
@@ -353,7 +358,18 @@ impl Engine {
                 self.save_quietly();
             }
         }
-        let result = scan::scan(&self.state.projects[index], &self.state.pods);
+        let mut result = scan::scan(&self.state.projects[index], &self.state.pods);
+        // Every pod found gets a record, so it can be named and given a ticket.
+        let mut recorded = false;
+        for pod in result.pods.iter_mut().filter(|pod| pod.record.is_none()) {
+            let record = PodRecord::new(id, &pod.slug, &pod.slug, &pod.branch().unwrap_or_default(), Vec::new());
+            self.state.pods.push(record.clone());
+            pod.record = Some(record);
+            recorded = true;
+        }
+        if recorded {
+            self.save_quietly();
+        }
 
         let paths: Vec<String> = result.pods.iter().flat_map(|p| p.member_paths()).collect();
         let statuses: Vec<(String, Option<WorktreeStatus>)> = std::thread::scope(|scope| {
@@ -372,6 +388,16 @@ impl Engine {
             self.locks.insert(path.clone(), locks::read(path));
         }
         self.scans.insert(id, result);
+    }
+
+    /// Puts every scanned pod's record back from the state, after records changed outside a
+    /// scan (a ticket attached by Refresh).
+    pub fn attach_records(&mut self) {
+        for (project, scan) in self.scans.iter_mut() {
+            for pod in scan.pods.iter_mut() {
+                pod.record = self.state.pods.iter().find(|record| record.project_id == *project && record.slug == pod.slug).cloned();
+            }
+        }
     }
 
     pub fn scan(&self) -> Option<&ScanResult> {

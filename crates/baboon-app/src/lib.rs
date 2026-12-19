@@ -33,6 +33,8 @@ pub mod icons;
 pub mod indicators;
 pub mod input;
 pub mod jump;
+#[cfg(target_os = "macos")]
+pub mod login_item_native;
 pub mod markdown;
 pub mod menu;
 pub mod menubar;

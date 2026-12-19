@@ -757,6 +757,23 @@ fn tickets_come_from_the_connected_trackers_and_name_the_pod() {
     let made = f.call("create_pod", json!({ "ticket": "ZZ-404", "repos": ["api"] })).unwrap();
     assert_eq!(made["pod"]["slug"], "zz-404");
     assert_eq!(made["warnings"], json!(["ticket ZZ-404 not found in Linear or Jira; used the identifier as slug and branch"]));
+
+    // A worktree made by hand under a ticket's identifier is given the ticket at Refresh; one
+    // no tracker knows is asked about once, not at every Refresh.
+    let api = f.path("api");
+    git(&api, &["worktree", "add", "-q", "-b", "demo-99", f.path("api.worktrees/api.demo-99").to_str().unwrap()]);
+    git(&api, &["worktree", "add", "-q", "-b", "qq-5", f.path("api.worktrees/api.qq-5").to_str().unwrap()]);
+    f.call("refresh", json!({})).unwrap();
+    let pod = f.call("get_pod", json!({ "pod": "demo-99" })).unwrap();
+    assert_eq!((&pod["name"], &pod["issues"][0]["identifier"]), (&json!("Fix the login flow"), &json!("DEMO-12")));
+    let unknown = f.call("get_pod", json!({ "pod": "qq-5" })).unwrap();
+    assert_eq!((&unknown["name"], unknown["issues"].as_array().map(Vec::len)), (&json!("qq-5"), Some(0)));
+    let saved = f.saved();
+    let qq = saved["pods"].as_array().unwrap().iter().find(|pod| pod["slug"] == "qq-5").unwrap().clone();
+    assert!(qq["linearLookupAt"].is_string(), "the lookup is remembered: {qq}");
+    let (asked_linear, asked_jira) = (linear.asked().len(), jira.asked().len());
+    f.call("refresh", json!({})).unwrap();
+    assert_eq!((linear.asked().len(), jira.asked().len()), (asked_linear, asked_jira), "not asked again within six hours");
 }
 
 /// A stand-in for GitHub on this machine whose repositories are bare ones in the fixture's

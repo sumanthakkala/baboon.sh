@@ -3482,6 +3482,17 @@ fn the_grotto_keeps_a_stash_and_opens_folders_as_spaces() {
     window.run(baboon_app::Act::Grotto(GrottoAct::Delete(last)));
     window.until("two left", |shell| shell.grotto.board.messages.len() == 2);
     assert!(home.join("Stash").exists());
+    // Refresh on this page reads the stash from disk again: a message another hand wrote
+    // (a second copy of the app, a restore) shows.
+    assert_eq!(window.read(|shell| shell.refresh_help()), "Re-read the stash from disk and look at every space's folders again");
+    let mut outside = baboon_core::stash::Store::new(&home.join("Stash"));
+    outside.load(baboon_core::time::now_seconds()).unwrap();
+    outside.put(&baboon_core::stash::Message::new("written elsewhere", Vec::new(), baboon_core::time::now_seconds())).unwrap();
+    window.run(baboon_app::Act::Refresh);
+    window.until("the message from disk", |shell| shell.grotto.board.messages.iter().any(|message| message.text == "written elsewhere"));
+    window.run(baboon_app::Act::ShowMainView(MainView::GitOps));
+    assert!(window.read(|shell| shell.refresh_help()).starts_with("Ask GitHub again"));
+    window.run(baboon_app::Act::ShowMainView(MainView::Grotto));
     // A folder opens as a space: a tab of its own, with no project around it.
     let scratch = base.join("scratch");
     std::fs::create_dir_all(&scratch).unwrap();
@@ -4105,6 +4116,46 @@ fn settings_keep_the_commit_instruction_and_say_how_to_hook_the_command_up() {
     assert_eq!(window.read(|shell| shell.settings.setup.copied.clone()).as_deref(), Some("Codex CLI"));
     window.picture("settings-agents");
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn launch_at_login_is_kept_only_once_the_system_has_the_login_item() {
+    use baboon_app::settings::SettingsAct;
+    let (api, base) = live_project("login");
+    let mut window = Driven::open_live(1000.0, 700.0, api);
+    // A stand-in for the system's service manager: it refuses once, then registers.
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let heard = asked.clone();
+    window.update(move |shell, _| {
+        shell.login_item = Some(std::sync::Arc::new(move |enabled| {
+            let mut asked = heard.lock().unwrap();
+            asked.push(enabled);
+            if asked.len() == 1 {
+                Err("Operation not permitted".into())
+            } else {
+                Ok(())
+            }
+        }))
+    });
+    let set = |window: &mut Driven, on: bool| {
+        window.run(baboon_app::Act::Settings(SettingsAct::Set { path: vec!["launchAtLogin".into()], value: json!(on) }));
+    };
+    let kept = |shell: &Shell| shell.settings.values.get("launchAtLogin").and_then(|value| value.as_bool());
+
+    set(&mut window, true);
+    window.until("the refusal", |shell| matches!(&shell.sheet, Some(baboon_app::sheets::Sheet::Question(question)) if question.title == "Could not update login item: Operation not permitted"));
+    assert_eq!(window.read(kept), None, "a login item the system refused is not recorded as on");
+    window.run(baboon_app::Act::Sheet(baboon_app::sheets::SheetAct::Dismiss));
+
+    set(&mut window, true);
+    window.until("the setting", |shell| kept(shell) == Some(true));
+    assert_eq!(*asked.lock().unwrap(), [true, true]);
+    window.until("the state file", |_| {
+        std::fs::read(base.join("home/state.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .is_some_and(|state| state["settings"]["launchAtLogin"] == true)
+    });
 }
 
 #[test]

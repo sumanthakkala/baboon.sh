@@ -445,6 +445,9 @@ pub struct DividerDrag {
     pub shares: Vec<f64>,
 }
 
+/// Registers the app as a login item (true) or takes it off (false).
+pub type LoginItem = std::sync::Arc<dyn Fn(bool) -> Result<(), String> + Send + Sync>;
+
 pub struct Shell {
     pub snapshot: Arc<Snapshot>,
     /// The tab strip, the main page and the panes: what is showing.
@@ -538,6 +541,10 @@ pub struct Shell {
     /// this app's identifier, then System Settings. Real only in the app.
     pub accessibility_reset: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     pub resetting_accessibility: bool,
+    /// Registers the app as a login item, or takes it off; Launch at Login runs it off the
+    /// window's thread and keeps the setting only once it has worked. `None` (under test, a
+    /// bare binary) only keeps the setting.
+    pub login_item: Option<LoginItem>,
     /// The alerts taken, the latest last: what a test reads back.
     pub heard: Vec<baboon_core::attention::Alert>,
     pub(crate) looking: crate::alerts::Looking,
@@ -683,6 +690,7 @@ impl Shell {
             menu_state: crate::app_menu::MenuState::default(),
             accessibility_reset: None,
             resetting_accessibility: false,
+            login_item: None,
             heard: Vec::new(),
             looking: Default::default(),
             settings: crate::settings::SettingsView::default(),
@@ -780,8 +788,77 @@ impl Shell {
         }
     }
 
+    /// The toolbar's Refresh and ⌘R: whatever the page in front shows, re-read now, and only
+    /// that. Pods and Repositories rescan the projects in scope (and ask GitHub again for the
+    /// pull requests); Git Ops asks GitHub again for every pull request, the review queue and
+    /// the deploys of the repository showing; Silicon Burn reads the agents' logs and the plan's
+    /// limits again; the Grotto reads the stash from disk and every space's folders; Docked
+    /// Apps looks for its apps again; a pod's tab re-reads that pod. What every page draws
+    /// from still runs at its own pace, so nothing goes stale for not being in front.
+    pub(crate) fn refresh_page(&mut self, cx: &mut Context<Self>) {
+        // An app with no icon when it was first asked for may have one now.
+        self.app_icons.forget_missing();
+        if self.selection.workbench.is_some() {
+            self.refresh_engine();
+            // What runs, and what the agents in the open tabs made, looked at now rather
+            // than at the clock's next turn.
+            self.ask(|api| api.refresh_activity(true));
+            for path in self.changes.keys().cloned().collect::<Vec<_>>() {
+                self.load_changes(&path, cx);
+            }
+            for path in self.graphs.keys().cloned().collect::<Vec<_>>() {
+                self.load_graph(&path, cx);
+            }
+            for path in self.open_trees() {
+                self.read_tree(&path, cx);
+            }
+            for path in self.files_in_panes().0 {
+                self.load_file(&path, cx);
+            }
+            self.refresh_pulls(false, cx);
+            return;
+        }
+        match self.selection.main_view {
+            MainView::Pods | MainView::Repos | MainView::PulseDeck => {
+                self.refresh_engine();
+                self.ask(|api| api.refresh_activity(true));
+                self.refresh_pulls(true, cx);
+            }
+            MainView::GitOps => {
+                self.refresh_pulls(true, cx);
+                self.refresh_gitops(true, cx);
+            }
+            MainView::SiliconBurn => self.refresh_burn(true, cx),
+            MainView::Grotto => self.grotto_change(cx, |api| {
+                if let Some(stash) = api.engine.stash.as_mut() {
+                    stash.reload(baboon_core::time::now_seconds());
+                }
+                api.engine.refresh_space_folders();
+            }),
+            MainView::DockedApps => {
+                self.docked_icons(cx);
+                self.docked_change(cx, |_| {});
+            }
+        }
+    }
+
+    /// What Refresh re-reads on the page in front, for its tooltip.
+    pub fn refresh_help(&self) -> &'static str {
+        if self.selection.workbench.is_some() {
+            return "Re-read this pod: changes, files, history, what runs, pull requests";
+        }
+        match self.selection.main_view {
+            MainView::Pods | MainView::PulseDeck => "Re-scan the projects: worktrees, pods, newly cloned repositories, statuses",
+            MainView::Repos => "Re-scan the projects' repositories and worktrees",
+            MainView::GitOps => "Ask GitHub again for every pull request, the review queue and this repository's deploys",
+            MainView::SiliconBurn => "Re-read every provider's logs and the plan's limits",
+            MainView::Grotto => "Re-read the stash from disk and look at every space's folders again",
+            MainView::DockedApps => "Look for the docked apps again and put their windows back in their places",
+        }
+    }
+
     pub(crate) fn refresh_engine(&self) {
-        self.ask(|api| api.engine.refresh());
+        self.ask(|api| api.refresh());
     }
 
     /// The Changes pages on screen in the tab showing.
@@ -1679,7 +1756,7 @@ impl Shell {
                 self.keep_selection();
                 self.ask(move |api| {
                     if api.engine.select_project(id) {
-                        api.engine.refresh();
+                        api.refresh();
                     }
                 });
             }
@@ -1687,7 +1764,7 @@ impl Shell {
                 self.edit(|snapshot| snapshot.scope = scope);
                 self.ask(move |api| {
                     if api.engine.set_project_scope(scope) {
-                        api.engine.refresh();
+                        api.refresh();
                     }
                 });
             }
@@ -1724,27 +1801,7 @@ impl Shell {
                 cx.notify();
             }
             Act::SetTheme(id) => self.set_theme_now(id),
-            Act::Refresh => {
-                self.refresh_engine();
-                // An app with no icon when it was first asked for may have one now.
-                self.app_icons.forget_missing();
-                self.docked_icons(cx);
-                // What runs, and what the agents in the open tabs made, looked at now rather
-                // than at the clock's next turn.
-                self.ask(|api| api.refresh_activity(true));
-                for path in self.changes.keys().cloned().collect::<Vec<_>>() {
-                    self.load_changes(&path, cx);
-                }
-                for path in self.graphs.keys().cloned().collect::<Vec<_>>() {
-                    self.load_graph(&path, cx);
-                }
-                for path in self.open_trees() {
-                    self.read_tree(&path, cx);
-                }
-                for path in self.files_in_panes().0 {
-                    self.load_file(&path, cx);
-                }
-            }
+            Act::Refresh => self.refresh_page(cx),
             Act::ToggleFold(project) => {
                 if !self.unfolded.remove(&project) {
                     self.unfolded.insert(project);

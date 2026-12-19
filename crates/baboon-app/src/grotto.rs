@@ -200,7 +200,7 @@ fn board(api: &mut baboon_server::api::Api) -> GrottoBoard {
 
 impl Shell {
     /// Runs a change against the stash or the spaces, then draws what the engine holds.
-    fn grotto_change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut baboon_server::api::Api) + Send + 'static) {
+    pub(crate) fn grotto_change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut baboon_server::api::Api) + Send + 'static) {
         self.ask_then(
             cx,
             move |api| {

@@ -384,7 +384,7 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
     // Refresh is never folded: it is what the eye goes to after something changed outside.
     actions = actions.child(
         icon_button(palette, "refresh-button", "refresh", 15.0)
-            .tip(palette, "Refresh\nWorktrees, new repositories, pull requests, windows · ⌘R")
+            .tip(palette, format!("Refresh\n{} · ⌘R", shell.refresh_help()))
             .on_click(cx.listener(|this, _, window, cx| this.run(Act::Refresh, window, cx))),
     );
     if folds {

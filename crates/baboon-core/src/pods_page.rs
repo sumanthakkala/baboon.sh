@@ -506,6 +506,17 @@ mod tests {
     }
 
     #[test]
+    fn refresh_scans_every_project_in_scope() {
+        let (mut engine, _home) = crate::board::tests::engine("pods-scope", false);
+        let other = Uuid::parse_str(crate::board::tests::OTHER).unwrap();
+        engine.refresh();
+        assert!(!engine.scans.contains_key(&other), "the current project alone");
+        engine.set_project_scope(ProjectScope::All);
+        engine.refresh();
+        assert!(engine.scans.contains_key(&other), "with All projects on, the others are scanned too, not left as empty groups");
+    }
+
+    #[test]
     fn the_choices_are_remembered_and_an_older_file_reads() {
         let (mut engine, home) = crate::board::tests::engine("pods-page", true);
         assert_eq!(

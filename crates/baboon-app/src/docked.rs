@@ -127,7 +127,7 @@ impl Shell {
         self.want_app_icons(paths, cx);
     }
 
-    fn docked_change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Settings) + Send + 'static) {
+    pub(crate) fn docked_change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Settings) + Send + 'static) {
         self.ask_then(
             cx,
             move |api| {
