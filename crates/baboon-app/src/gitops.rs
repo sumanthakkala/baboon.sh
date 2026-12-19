@@ -8,11 +8,12 @@
 //! few seconds while a deploy is being listed, a quarter of a minute while one runs, a minute
 //! otherwise.
 
-use crate::controls::{card, empty_state, pill_button};
+use crate::controls::{card, empty_state, icon_button, pill_button};
 use crate::icons::icon;
 use crate::menu::MenuItem;
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
+use crate::tip::Tipped;
 use baboon_core::deployments::{self, CommitRow, Env, EnvDeploy, Health, Level, RepoDeployState, Target};
 use baboon_server::api::DeployBoard;
 use gpui::{div, prelude::*, AnyElement, Context, Div, FontWeight, Hsla, SharedString, Window};
@@ -34,6 +35,14 @@ pub enum GitOpsAct {
         env: Env,
     },
     DismissProblem,
+    /// Folds one of the sidebar's groups, or opens it again.
+    ToggleGroup(&'static str),
+    /// Pins a repository to the front of the tabs (and the top of the Repositories list), or
+    /// lets it sort with the others again.
+    Pin {
+        repo: String,
+        pinned: bool,
+    },
 }
 
 #[derive(Default)]
@@ -49,6 +58,8 @@ pub struct GitOpsView {
     asked: HashMap<String, f64>,
     /// A deploy GitHub refused, in its words.
     pub problem: Option<String>,
+    /// The sidebar's groups folded shut, by key.
+    pub collapsed: HashSet<&'static str>,
     /// The clock the ages are measured against; a test fixes it.
     pub now: Option<f64>,
 }
@@ -186,8 +197,56 @@ impl Shell {
                 );
             }
             GitOpsAct::DismissProblem => self.gitops.problem = None,
+            GitOpsAct::ToggleGroup(key) => {
+                if !self.gitops.collapsed.remove(key) {
+                    self.gitops.collapsed.insert(key);
+                }
+            }
+            GitOpsAct::Pin { repo, pinned } => {
+                let Some(project) = self.snapshot.selected_project else { return };
+                // The tabs are in the new order as soon as the pin is written.
+                self.ask_then(
+                    cx,
+                    move |api| {
+                        api.engine.set_repo_pinned(project, &repo, pinned);
+                        api.deploy_board()
+                    },
+                    |shell, board, cx| {
+                        shell.gitops.board = board;
+                        cx.notify();
+                    },
+                );
+            }
         }
         cx.notify();
+    }
+
+    /// Whether one of the selected project's repositories is pinned.
+    pub fn repo_is_pinned(&self, name: &str) -> bool {
+        self.snapshot.selected().is_some_and(|project| project.repos.iter().any(|repo| repo.name == name && repo.pinned))
+    }
+
+    /// A repository tab's right-click, the same in the window and the menu bar: pin or unpin
+    /// it, its pages on GitHub, and the copy of it on this Mac.
+    pub fn gitops_tab_menu(&self, name: &str, slug: &str) -> Vec<MenuItem> {
+        let pinned = self.repo_is_pinned(name);
+        let url = self.gitops.state(slug).map(|state| state.repo_url.clone()).unwrap_or_else(|| format!("https://github.com/{slug}"));
+        let mut items = vec![
+            MenuItem::action(
+                if pinned { "Unpin" } else { "Pin to Front" },
+                Act::GitOps(GitOpsAct::Pin { repo: name.to_string(), pinned: !pinned }),
+            ),
+            MenuItem::Separator,
+            MenuItem::action(format!("Open {slug} on GitHub"), Act::OpenUrl(url.clone())),
+            MenuItem::action("Open Actions on GitHub", Act::OpenUrl(format!("{url}/actions"))),
+        ];
+        if let Some(project) = self.snapshot.selected() {
+            let path = project.repo_path(name);
+            items.push(MenuItem::Separator);
+            items.push(MenuItem::action("Reveal the Checkout in Finder", Act::RevealInFinder(path.clone())));
+            items.push(MenuItem::action("Copy Path", Act::CopyText(path)));
+        }
+        items
     }
 }
 
@@ -593,12 +652,12 @@ fn banner(palette: &Palette, level: Level, message: &str, dismiss: Option<AnyEle
         .children(dismiss)
 }
 
-fn sidebar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
+fn sidebar(shell: &Shell, cx: &mut Context<Shell>) -> gpui::Stateful<Div> {
     let palette = &shell.palette;
     let view = &shell.gitops;
     let shown = view.shown().map(|(name, _)| name.clone()).filter(|_| !view.pulls);
     let pulls = &shell.pulls;
-    let scope_row = |id: &'static str, glyph: &'static str, title: &'static str, count: usize, selected: bool, strong: bool| {
+    let scope_row = |id: SharedString, glyph: &'static str, title: SharedString, count: usize, selected: bool, strong: bool| {
         div()
             .id(id)
             .flex()
@@ -628,8 +687,31 @@ fn sidebar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             })
     };
     let reviews = pulls.board.mode == baboon_core::review_settings::Mode::Review;
-    let show = |all: bool| Act::Pulls(crate::pulls::PullsAct::Show { all });
+    // A group's head: its glyph, its name, a count, and a chevron; the whole row folds it.
+    let group_head = |key: &'static str, glyph: &'static str, title: &'static str, count: Option<usize>, cx: &mut Context<Shell>| {
+        let open = !view.collapsed.contains(key);
+        div()
+            .id(SharedString::from(format!("gitops-group-{key}")))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(pt(6.0))
+            .w_full()
+            .h(pt(28.0))
+            .px(pt(8.0))
+            .rounded(pt(7.0))
+            .cursor_pointer()
+            .hover(|style| style.bg(palette.primary(0.05)))
+            .child(icon(glyph).size(pt(13.0)).text_color(palette.secondary()))
+            .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
+            .children(count.filter(|count| *count > 0).map(|count| {
+                div().flex_none().text_size(pt(10.5)).font_weight(FontWeight::BOLD).text_color(palette.secondary()).child(count.to_string())
+            }))
+            .child(icon(if open { "chevron-down" } else { "chevron-right" }).size(pt(10.0)).text_color(palette.tertiary()))
+            .on_click(cx.listener(move |this, _, window, cx| this.run(Act::GitOps(GitOpsAct::ToggleGroup(key)), window, cx)))
+    };
     let mut list = div()
+        .id("gitops-sidebar")
         .flex()
         .flex_col()
         .flex_none()
@@ -637,63 +719,90 @@ fn sidebar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         .w(pt(shell.split_width(crate::splits::Split::GitOps, f32::INFINITY)))
         .h_full()
         .p(pt(10.0))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(pt(6.0))
-                .px(pt(8.0))
-                .pb(pt(6.0))
-                .child(icon("pull-request").size(pt(13.0)).text_color(palette.secondary()))
-                .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Pull Requests")),
-        )
-        .child(
-            scope_row("gitops-pulls-here", "folder", "This project", pulls.board.open_here, view.pulls && !pulls.all && !reviews, false)
-                .on_click(cx.listener(move |this, _, window, cx| this.run(show(false), window, cx))),
-        )
-        .child(
-            scope_row("gitops-pulls-all", "grid", "All projects", pulls.board.open_all, view.pulls && pulls.all && !reviews, false)
-                .on_click(cx.listener(move |this, _, window, cx| this.run(show(true), window, cx))),
-        )
-        .child(
+        .overflow_y_scroll()
+        .child(group_head("pullRequests", "pull-request", "Pull Requests", Some(pulls.board.open_all), cx).tip(
+            palette,
+            "Every pull request your pods opened, whichever project it is in: what is open, who it waits for,\nand the pod, ticket and worktree behind it.",
+        ));
+    if !view.collapsed.contains("pullRequests") {
+        list = list.child(
             scope_row(
-                "gitops-review-requests",
+                "gitops-review-requests".into(),
                 "person",
-                "Review requests",
+                "Review requests".into(),
                 pulls.board.asks,
                 view.pulls && reviews,
                 pulls.board.unseen > 0,
             )
             .on_click(cx.listener(|this, _, window, cx| {
-                let all = this.pulls.all;
                 this.run(Act::Pulls(crate::pulls::PullsAct::Mode(baboon_core::review_settings::Mode::Review)), window, cx);
-                this.run(Act::Pulls(crate::pulls::PullsAct::Show { all }), window, cx);
+                this.run(Act::Pulls(crate::pulls::PullsAct::Show { all: true }), window, cx);
             })),
-        )
-        .child(div().h(pt(10.0)))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(pt(6.0))
-                .px(pt(8.0))
-                .pb(pt(6.0))
-                .child(icon("branch").size(pt(13.0)).text_color(palette.secondary()))
-                .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Deploys"))
-                .child(
-                    div()
-                        .id("gitops-refresh")
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(pt(22.0))
-                        .rounded(pt(5.0))
-                        .cursor_pointer()
-                        .hover(|style| style.bg(palette.primary(0.08)))
-                        .child(icon("refresh").size(pt(12.0)).text_color(palette.secondary()))
-                        .on_click(cx.listener(|this, _, window, cx| this.run(Act::GitOps(GitOpsAct::Refresh), window, cx))),
-                ),
         );
+        // Leaving the review queue for a scope goes back to what the account opened.
+        let leave = |this: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+            if this.pulls.board.mode == baboon_core::review_settings::Mode::Review {
+                this.run(Act::Pulls(crate::pulls::PullsAct::Mode(baboon_core::review_settings::Mode::Mine)), window, cx);
+            }
+        };
+        list = list.child(
+            scope_row(
+                "gitops-pulls-all".into(),
+                "grid",
+                "All projects".into(),
+                pulls.board.open_all,
+                view.pulls && pulls.all && !reviews,
+                false,
+            )
+            .tip(palette, "Every project's pull requests in one list")
+            .on_click(cx.listener(move |this, _, window, cx| {
+                leave(this, window, cx);
+                this.run(Act::Pulls(crate::pulls::PullsAct::Show { all: true }), window, cx)
+            })),
+        );
+        // One project alone needs no chooser: the list is the project.
+        if pulls.board.open_by_project.len() > 1 {
+            let showing = pulls.project.or(shell.snapshot.selected_project);
+            for (id, name, open) in &pulls.board.open_by_project {
+                let id = *id;
+                let selected = view.pulls && !pulls.all && !reviews && showing == Some(id);
+                list = list.child(
+                    scope_row(SharedString::from(format!("gitops-pulls-{id}")), "folder", name.clone().into(), *open, selected, false)
+                        .tip(palette, format!("Only {name}'s pull requests"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            leave(this, window, cx);
+                            this.run(Act::Pulls(crate::pulls::PullsAct::ShowProject(id)), window, cx)
+                        })),
+                );
+            }
+        }
+    }
+    list = list.child(div().flex_none().h(pt(10.0))).child(
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(pt(2.0))
+            .w_full()
+            .child(div().flex_1().min_w_0().child(group_head("deploys", "branch", "Deploys", None, cx)))
+            .child(
+                div()
+                    .id("gitops-refresh")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(pt(22.0))
+                    .rounded(pt(5.0))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(palette.primary(0.08)))
+                    .child(icon("refresh").size(pt(12.0)).text_color(palette.secondary()))
+                    .on_click(cx.listener(|this, _, window, cx| this.run(Act::GitOps(GitOpsAct::Refresh), window, cx))),
+            ),
+    );
+    if view.collapsed.contains("deploys") {
+        return list;
+    }
     if view.board.repos.is_empty() {
         list = list
             .child(div().px(pt(8.0)).text_size(pt(12.0)).text_color(palette.tertiary()).child("No repository here has a GitHub origin"));
@@ -724,8 +833,16 @@ fn sidebar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                 .when(!selected, |this| this.hover(|style| style.bg(palette.primary(0.06))))
                 .child(icon("box").size(pt(13.0)).text_color(if selected { palette.accent } else { palette.secondary() }))
                 .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                .children(shell.repo_is_pinned(name).then(|| icon("pin").size(pt(10.0)).text_color(palette.accent)))
                 .children(mark.map(|tint| div().flex_none().size(pt(7.0)).rounded_full().bg(tint)))
-                .on_click(cx.listener(move |this, _, window, cx| this.run(Act::GitOps(GitOpsAct::Show(chosen.clone())), window, cx))),
+                .on_click(cx.listener(move |this, _, window, cx| this.run(Act::GitOps(GitOpsAct::Show(chosen.clone())), window, cx)))
+                .on_mouse_down(gpui::MouseButton::Right, {
+                    let (name, slug) = (name.clone(), slug.clone());
+                    cx.listener(move |this, _, window, cx| {
+                        let items = this.gitops_tab_menu(&name, &slug);
+                        this.open_menu(window.mouse_position(), items, cx);
+                    })
+                }),
         );
     }
     list
@@ -764,6 +881,23 @@ fn pane(shell: &Shell, name: &str, slug: &str, cx: &mut Context<Shell>) -> Div {
                 .child(div().truncate().text_size(pt(11.0)).text_color(palette.secondary()).child(slug.to_string())),
         )
         .child(div().text_size(pt(11.0)).text_color(palette.tertiary()).child(freshness))
+        .child({
+            let pinned = shell.repo_is_pinned(name);
+            let repo = name.to_string();
+            icon_button(palette, "gitops-pin", "pin", 13.0)
+                .when(pinned, |this| this.text_color(palette.accent))
+                .tip(
+                    palette,
+                    if pinned {
+                        format!("Unpin {name}: sort its tab with the other repositories")
+                    } else {
+                        format!("Pin {name} to the front of the tabs (and the top of the Repositories list)")
+                    },
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.run(Act::GitOps(GitOpsAct::Pin { repo: repo.clone(), pinned: !pinned }), window, cx)
+                }))
+        })
         .child(
             pill_button(palette, "gitops-open-github", Some("globe"), "GitHub", false)
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenUrl(url.clone()), window, cx))),
@@ -823,9 +957,8 @@ fn pane(shell: &Shell, name: &str, slug: &str, cx: &mut Context<Shell>) -> Div {
 /// prod sit and how far behind they are, with the same Deploy action. The commit timeline
 /// needs room the panel does not have, and stays in the window.
 pub(crate) fn menu_bar_section(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
-    use crate::controls::{divider, icon_button};
+    use crate::controls::divider;
     use crate::menubar::{click, list, section_label};
-    use crate::tip::Tipped;
     let palette = &shell.palette;
     let view = &shell.gitops;
     let said = |text: String, tint: Hsla| div().p(pt(14.0)).text_size(pt(12.5)).text_color(tint).child(text).into_any_element();
@@ -858,8 +991,18 @@ pub(crate) fn menu_bar_section(shell: &Shell, cx: &mut Context<Shell>) -> AnyEle
         if view.state(repo_slug).is_some_and(|state| state.is_deploying()) {
             tab = tab.child(div().flex_none().size(pt(5.0)).rounded_full().bg(palette.orange()));
         }
-        tabs =
-            tabs.child(tab.tip(palette, format!("Deployments for {repo}")).on_click(click(Act::GitOps(GitOpsAct::Show(repo.clone())), cx)));
+        let (menu_name, menu_slug) = (repo.clone(), repo_slug.clone());
+        tabs = tabs.child(
+            tab.tip(palette, format!("Deployments for {repo}"))
+                .on_click(click(Act::GitOps(GitOpsAct::Show(repo.clone())), cx))
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(move |this, _, window, cx| {
+                        let items = this.gitops_tab_menu(&menu_name, &menu_slug);
+                        this.open_panel_menu(window, items, cx);
+                    }),
+                ),
+        );
     }
     let reload = if view.loading.contains(&slug) {
         div().flex_none().text_size(pt(11.0)).text_color(palette.tertiary()).child("Reading…").into_any_element()

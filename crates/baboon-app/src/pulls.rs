@@ -28,6 +28,8 @@ pub enum PullsAct {
     Show {
         all: bool,
     },
+    /// Shows the list for one project, whichever is selected.
+    ShowProject(uuid::Uuid),
     Mode(Mode),
     Author(Option<String>),
     Reviewer(Option<String>),
@@ -43,8 +45,11 @@ pub enum PullsAct {
 
 #[derive(Default)]
 pub struct PullsView {
-    /// Every project's pull requests rather than the selected one's.
+    /// Every project's pull requests rather than one project's.
     pub all: bool,
+    /// The one project whose pull requests show when not all: the sidebar's pick, else the
+    /// selected project.
+    pub project: Option<uuid::Uuid>,
     pub author: Option<String>,
     pub reviewer: Option<String>,
     pub board: PullBoard,
@@ -69,7 +74,9 @@ impl PullsView {
 
 impl Shell {
     fn pulls_scope(&self) -> Scope {
-        match self.snapshot.selected_project.filter(|_| !self.pulls.all) {
+        // A project picked and since removed is no scope: the selected one stands in.
+        let picked = self.pulls.project.filter(|id| self.snapshot.project(*id).is_some()).or(self.snapshot.selected_project);
+        match picked.filter(|_| !self.pulls.all) {
             Some(id) => Scope::Project(id),
             None => Scope::All,
         }
@@ -130,9 +137,19 @@ impl Shell {
 
     pub fn pulls_act(&mut self, act: PullsAct, window: &mut Window, cx: &mut Context<Self>) {
         match act {
+            PullsAct::ShowProject(id) => {
+                self.gitops.pulls = true;
+                self.pulls.all = false;
+                self.pulls.project = Some(id);
+                self.redraw_pulls(cx);
+                self.refresh_pulls(false, cx);
+            }
             PullsAct::Show { all } => {
                 self.gitops.pulls = true;
                 self.pulls.all = all;
+                if !all {
+                    self.pulls.project = None;
+                }
                 self.redraw_pulls(cx);
                 self.refresh_pulls(false, cx);
             }
@@ -755,9 +772,13 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                 .flex_1()
                 .child(div().text_size(pt(15.0)).font_weight(FontWeight::SEMIBOLD).child("Pull Requests"))
                 .child(div().text_size(pt(11.0)).text_color(palette.secondary()).child(if view.all {
-                    "Every project"
+                    "Every project".to_string()
                 } else {
-                    "This project"
+                    // The project picked in the sidebar, by name; else the selected one.
+                    view.project
+                        .or(shell.snapshot.selected_project)
+                        .and_then(|id| shell.snapshot.project(id))
+                        .map_or_else(|| "This project".to_string(), |project| project.name.clone())
                 })),
         )
         .child(div().text_size(pt(11.0)).text_color(palette.tertiary()).child(freshness));

@@ -2942,6 +2942,64 @@ fn deploys_stand_in() -> (baboon_core::http::standin::StandIn, std::sync::Arc<st
     (server, dispatched)
 }
 
+/// A pinned repository leads the Git Ops tabs; the pin is on the page's head and in a tab's
+/// right-click, with the repository's pages on GitHub and its checkout on this Mac.
+#[test]
+fn a_git_ops_repository_pins_to_the_front_from_its_head_or_its_menu() {
+    use baboon_app::gitops::GitOpsAct;
+    let (api, base) = live_project("gitops-pins");
+    git(&base.join("proj/api"), &["remote", "add", "origin", "https://github.com/acme/api.git"]);
+    git(&base.join("proj/web"), &["remote", "add", "origin", "https://github.com/acme/web.git"]);
+    let (server, _dispatched) = deploys_stand_in();
+    let mut api = api.with_secrets(Box::new(baboon_core::secrets::MemorySecrets::with(&[("github-token", "ghp_test")])));
+    api.github_api = server.url.clone();
+    // A second project, so that the sidebar has a scope row for each; the first stays selected.
+    let first = api.engine.selected_project().map(|project| project.id).unwrap();
+    let other = api.engine.add_project("Other", "/nowhere/other");
+    api.engine.select_project(first);
+    api.engine.refresh();
+    let mut window = Driven::open_live(1400.0, 900.0, api);
+    window.run(baboon_app::Act::ShowMainView(MainView::GitOps));
+    let names =
+        |window: &mut Driven| window.read(|shell| shell.gitops.board.repos.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>());
+    window.until("both repositories", |shell| shell.gitops.board.repos.len() == 2);
+    assert_eq!(names(&mut window), ["api", "web"]);
+    let titles = |window: &mut Driven| {
+        window.read(|shell| shell.gitops_tab_menu("web", "acme/web").iter().map(|item| item.title().to_string()).collect::<Vec<_>>())
+    };
+    assert_eq!(
+        titles(&mut window),
+        ["Pin to Front", "", "Open acme/web on GitHub", "Open Actions on GitHub", "", "Reveal the Checkout in Finder", "Copy Path"]
+    );
+    window.run(baboon_app::Act::GitOps(GitOpsAct::Pin { repo: "web".into(), pinned: true }));
+    window.until("the pinned one in front", |shell| shell.gitops.board.repos.first().is_some_and(|(name, _)| name == "web"));
+    window.until("the snapshot to say so", |shell| shell.repo_is_pinned("web"));
+    assert_eq!(titles(&mut window)[0], "Unpin");
+    assert!(!window.read(|shell| shell.repo_is_pinned("api")));
+    window.picture("gitops-pinned");
+    // The sidebar's groups fold: a folded Deploys group lists no repository.
+    window.run(baboon_app::Act::GitOps(GitOpsAct::ToggleGroup("deploys")));
+    window.run(baboon_app::Act::GitOps(GitOpsAct::ToggleGroup("pullRequests")));
+    assert!(window.read(|shell| shell.gitops.collapsed.contains("deploys") && shell.gitops.collapsed.contains("pullRequests")));
+    window.picture("gitops-folded");
+    window.run(baboon_app::Act::GitOps(GitOpsAct::ToggleGroup("deploys")));
+    window.run(baboon_app::Act::GitOps(GitOpsAct::ToggleGroup("pullRequests")));
+    assert!(window.read(|shell| shell.gitops.collapsed.is_empty()));
+    // One scope row for every project once there is more than one; a project picked there is
+    // the list's scope whichever project is selected.
+    window.run(baboon_app::Act::Pulls(baboon_app::pulls::PullsAct::Show { all: true }));
+    window.until("a row per project", |shell| shell.pulls.board.open_by_project.len() == 2);
+    window.run(baboon_app::Act::Pulls(baboon_app::pulls::PullsAct::ShowProject(other)));
+    assert!(window.read(move |shell| shell.gitops.pulls && !shell.pulls.all && shell.pulls.project == Some(other)));
+    window.picture("gitops-scopes");
+    window.run(baboon_app::Act::Pulls(baboon_app::pulls::PullsAct::Show { all: true }));
+    assert!(window.read(|shell| shell.pulls.all));
+    window.run(baboon_app::Act::GitOps(GitOpsAct::Show("web".into())));
+    window.run(baboon_app::Act::GitOps(GitOpsAct::Pin { repo: "web".into(), pinned: false }));
+    window.until("the old order", |shell| shell.gitops.board.repos.first().is_some_and(|(name, _)| name == "api"));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 #[test]
 fn git_ops_reads_a_repositorys_deploys_and_ships_one_after_asking() {
     use baboon_app::gitops::GitOpsAct;

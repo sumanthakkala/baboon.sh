@@ -175,6 +175,8 @@ pub struct PullBoard {
     pub unread: Vec<String>,
     pub open_here: usize,
     pub open_all: usize,
+    /// Every project, with how many of its pull requests are open: the sidebar's scope rows.
+    pub open_by_project: Vec<(uuid::Uuid, String, usize)>,
     pub asks: usize,
     pub unseen: usize,
     pub authors: Vec<String>,
@@ -820,6 +822,12 @@ impl Api {
             unread: engine.reviews.queue.as_ref().map(|queue| queue.unread_repos.clone()).unwrap_or_default(),
             open_here: selected.map_or(0, |id| engine.open_pull_request_count(Scope::Project(id))),
             open_all: engine.open_pull_request_count(Scope::All),
+            open_by_project: engine
+                .state
+                .projects
+                .iter()
+                .map(|project| (project.id, project.name.clone(), engine.open_pull_request_count(Scope::Project(project.id))))
+                .collect(),
             asks,
             unseen,
             authors: names(&|people| vec![people.author.clone()]),
