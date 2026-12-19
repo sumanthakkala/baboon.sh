@@ -5663,3 +5663,37 @@ fn the_pods_page_lists_worktrees_open_outside_any_pod_and_what_a_scan_could_not_
     window.settle();
     window.picture("pods-also-open");
 }
+
+/// A pod's tile wears its Cursor windows as the window's own dots: close and minimize while
+/// one is up, restore when all are down.
+#[test]
+fn a_pod_tile_wears_its_cursor_windows_as_dots() {
+    use baboon_core::windows::WindowState;
+    let mut window = Driven::open(1280.0, 820.0, fixture("cursor-dark", ProjectScope::Current), |_| {});
+    let pods: Vec<Vec<String>> =
+        window.read(|shell| baboon_app::pods::selectable(shell).iter().take(2).map(|pod| pod.member_paths()).collect());
+    assert_eq!(pods.len(), 2);
+    window.update({
+        let pods = pods.clone();
+        move |shell, cx| {
+            let snapshot = std::sync::Arc::make_mut(&mut shell.snapshot);
+            snapshot.windows_readable = true;
+            for path in &pods[0] {
+                snapshot.windows.insert(path.clone(), WindowState { open: 1, minimized: 0 });
+            }
+            for path in &pods[1] {
+                snapshot.windows.insert(path.clone(), WindowState { open: 2, minimized: 2 });
+            }
+            cx.notify();
+        }
+    });
+    let (up, down, none) = window.read(move |shell| {
+        let of = |paths: &[String]| baboon_app::badges::windows_of(&shell.snapshot.windows, paths.iter().map(String::as_str));
+        (of(&pods[0]), of(&pods[1]), of(&["/nowhere".to_string()]))
+    });
+    assert!(up.is_open() && !up.all_minimized());
+    assert!(down.is_open() && down.all_minimized());
+    assert!(!none.is_open());
+    window.settle();
+    window.picture("pods-window-dots");
+}

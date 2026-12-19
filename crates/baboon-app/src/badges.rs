@@ -209,6 +209,62 @@ pub fn window_dot(palette: &Palette, id: impl Into<SharedString>, state: Option<
     Some(div().id(id.into()).flex_none().size(pt(6.0)).rounded_full().bg(tint).tip(palette, words))
 }
 
+/// The windows of several worktrees as one: a pod's.
+pub fn windows_of<'a>(windows: &std::collections::HashMap<String, WindowState>, paths: impl IntoIterator<Item = &'a str>) -> WindowState {
+    paths
+        .into_iter()
+        .filter_map(|path| windows.get(path))
+        .fold(WindowState::default(), |all, one| WindowState { open: all.open + one.open, minimized: all.minimized + one.minimized })
+}
+
+/// Close / minimize or restore / open for the Cursor windows of `paths`, as the window's own
+/// three dots: red closes, yellow minimizes (green restores when all are down), and with no
+/// window a green dot opens one. With windows up the dots stay; with none the one dot shows
+/// only under the pointer, over the element grouped as `group`.
+pub fn window_controls(shell: &Shell, id: &str, group: SharedString, paths: &[String], state: WindowState, cx: &mut Context<Shell>) -> Div {
+    use crate::pod_menu::PodAct;
+    use baboon_server::api::WindowsMove;
+    let palette = &shell.palette;
+    let dot = |name: &str, tint: gpui::Hsla, glyph: &'static str, help: &'static str, act: Act, cx: &mut Context<Shell>| {
+        div()
+            .id(SharedString::from(format!("{id}-{name}")))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(pt(14.0))
+            .rounded_full()
+            .bg(tint)
+            .cursor_pointer()
+            .hover(|style| style.opacity(0.8))
+            .child(icon(glyph).size(pt(8.0)).text_color(gpui::black().opacity(0.6)))
+            .tip(palette, help)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.run(act.clone(), window, cx)
+            }))
+    };
+    let (red, yellow, green) = (gpui::rgb(0xff5f57).into(), gpui::rgb(0xffbd2e).into(), gpui::rgb(0x29c740).into());
+    let windows = |what| Act::Pod(PodAct::Windows { paths: paths.to_vec(), what });
+    let row = div().flex().flex_none().items_center().gap(pt(6.0));
+    if state.is_open() {
+        row.child(dot("close", red, "x", "Close the Cursor windows", windows(WindowsMove::Close), cx)).child(if state.all_minimized() {
+            dot("restore", green, "expand", "Restore windows", windows(WindowsMove::Restore), cx)
+        } else {
+            dot("minimize", yellow, "minus", "Minimize windows", windows(WindowsMove::Minimize), cx)
+        })
+    } else {
+        row.opacity(0.0).group_hover(group, |style| style.opacity(1.0)).child(dot(
+            "open",
+            green,
+            "play",
+            "Open in Cursor",
+            Act::OpenInCursor(paths.to_vec()),
+            cx,
+        ))
+    }
+}
+
 /// The same, with the word beside the dot.
 pub fn window_badge(palette: &Palette, state: Option<&WindowState>, readable: bool) -> Option<Div> {
     let state = state.filter(|state| readable && state.is_open())?;

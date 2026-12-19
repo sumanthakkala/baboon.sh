@@ -865,8 +865,16 @@ fn tile(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
 
     let (menu_project, menu_slug) = (project, slug.clone());
     let (choosing, chosen, missing) = (shell.pod_selection.active(), shell.pod_selection.contains(pod), pod.is_missing_on_disk());
+    // The pod's Cursor windows as the window's own dots: there while a window is up, and the
+    // one that opens it under the pointer.
+    let group = SharedString::from(format!("tile-{project}-{slug}"));
+    let controls = (!choosing && !missing && snapshot.windows_readable).then(|| {
+        let state = crate::badges::windows_of(&snapshot.windows, member_paths.iter().map(String::as_str));
+        crate::badges::window_controls(shell, &format!("tile-windows-{slug}"), group.clone(), &member_paths, state, cx)
+    });
     card(palette, 14.0)
         .id(SharedString::from(format!("tile-{project}-{slug}")))
+        .group(group)
         .flex()
         .flex_col()
         .gap(pt(8.0))
@@ -877,7 +885,7 @@ fn tile(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
         .when(open_tab, |this| this.border_color(palette.accent.opacity(0.7)))
         .when(chosen, |this| this.border_2().border_color(palette.accent))
         .hover(|style| style.border_color(palette.accent.opacity(0.5)))
-        .child(div().flex().items_start().gap(pt(8.0)).child(head).children((choosing && !missing).then(|| {
+        .child(div().flex().items_start().gap(pt(8.0)).child(head).children(controls).children((choosing && !missing).then(|| {
             // While choosing, every tile that can be chosen says whether it is.
             div()
                 .flex()
