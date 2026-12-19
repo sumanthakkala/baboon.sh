@@ -104,7 +104,7 @@ pub fn strip(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         row = row.child(
             hears(
                 tab(SharedString::from(format!("tab-{index}")), glyph, title, selected, dashed)
-                    .when(marked, |this| this.child(crate::alerts::mark(palette))),
+                    .when(marked, |this| crate::motion::tab_halo(this.child(crate::motion::mark(shell)), shell, 7.0)),
                 Some(index),
                 cx,
             )

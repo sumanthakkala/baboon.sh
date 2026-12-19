@@ -543,7 +543,7 @@ fn pod_row(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
                     snapshot.windows_readable,
                 )))
                 .when(pod.is_pinned(), |this| this.child(icon("pin").size(pt(10.0)).text_color(palette.accent)))
-                .when(shell.wants_attention(&pod.member_paths()), |this| this.child(crate::alerts::mark(palette)))
+                .when(shell.wants_attention(&pod.member_paths()), |this| this.child(crate::motion::mark(shell)))
                 .child(div().flex_1().min_w_0().truncate().text_size(pt(13.0)).font_weight(FontWeight::MEDIUM).child(pod.name()))
                 .child(row_controls(
                     shell,
@@ -825,11 +825,8 @@ fn switcher(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                 .rounded(pt(7.0))
                 .when(selected, |this| this.bg(palette.accent.opacity(0.22)))
                 .when(!selected, |this| this.cursor_pointer().hover(|style| style.bg(palette.primary(0.08))))
-                .child(icon(crate::topbar::glyph(view)).size(pt(14.0)).text_color(if selected {
-                    palette.accent
-                } else {
-                    palette.secondary()
-                }))
+                // The same drawn icons as the tabs, at rest: the panel is a glance, not a stage.
+                .child(crate::glyphs::page_icon(shell, view, false, if selected { palette.accent } else { palette.secondary() }, 14.0))
                 .tip(palette, view.title())
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::MenuBar(MenuBarAct::Section(view)), window, cx))),
         );

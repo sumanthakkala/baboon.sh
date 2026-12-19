@@ -6,11 +6,10 @@
 //! the window is told of each one once, with the update that follows the scan that found it.
 
 use crate::shell::{Act, Shell};
-use crate::theme::{pt, Palette};
 use crate::workbench::sidebar::fold_key;
 use baboon_core::attention::{Alert, Event, Place, Tone, BABOON_CHIME};
 use baboon_core::panes::Page;
-use gpui::{div, prelude::*, Context, Div};
+use gpui::Context;
 use std::collections::HashSet;
 
 /// How many alerts are kept for a test (and nothing else) to read back.
@@ -48,11 +47,6 @@ fn play(name: String, tone: Tone) {
 /// where `Shell::sounds` is on.
 pub(crate) fn ring(name: String) {
     play(name, Tone::Finished);
-}
-
-/// The dot a row, a tab or a card wears while something under it wants the user.
-pub fn mark(palette: &Palette) -> Div {
-    div().flex_none().size(pt(7.0)).rounded_full().bg(palette.accent)
 }
 
 impl Shell {

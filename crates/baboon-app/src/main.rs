@@ -103,6 +103,8 @@ fn main() {
                 })
                 .detach();
                 shell.quits = true;
+                shell.motion.runs = true;
+                shell.motion.reduce = baboon_core::system::reduce_motion();
                 baboon_app::app_menu::watch_close(window, cx);
                 shell.burn.limits_api = Some(baboon_core::claude_limits::API.to_string());
                 shell.routines.places = baboon_core::skills::Places::real();

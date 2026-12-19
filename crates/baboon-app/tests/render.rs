@@ -960,6 +960,12 @@ fn an_agent_that_finished_is_marked_until_its_page_is_looked_at() {
     );
     // Another tab in front: the pod's tab says an agent in it wants the user.
     window.run(baboon_app::Act::SelectTab(target.clone()));
+    // The marks breathe: drawn here mid-breath, and a mark is reason enough for the clock.
+    window.update(|shell, cx| {
+        shell.motion = baboon_app::motion::Motion::frozen_at(0.6);
+        cx.notify();
+    });
+    assert!(window.read(|shell| shell.motion_wanted()));
     window.picture("attention-sidebar");
     assert_eq!(window.read(|shell| shell.snapshot.attention.len()), 1, "the Overview is not the session");
     window.run(baboon_app::Act::Tick);
@@ -5039,8 +5045,16 @@ fn the_fans_card_sets_a_speed_by_hand_and_automatic_cooling_takes_the_fans_over(
     tick(&mut window, "the first look", &|shell| !shell.pulse.fan_card.state.probing && shell.pulse.fan_card.state.revision > 0);
     assert_eq!(window.read(|shell| shell.pulse.fan_card.state.availability), Availability::NotEnabled);
     window.picture("pulse-fans-setup");
-    window.run(baboon_app::Act::Pulse(PulseAct::Fans(FanAct::Enable)));
-    assert!(window.read(|shell| shell.pulse.fan_card.state.busy), "the click shows at once");
+    // Read in the same turn as the click: the stand-in helper can answer before a settle ends.
+    let busy = window
+        .window
+        .update(&mut window.cx, |shell, window, cx| {
+            shell.run(baboon_app::Act::Pulse(PulseAct::Fans(FanAct::Enable)), window, cx);
+            shell.pulse.fan_card.state.busy
+        })
+        .unwrap();
+    assert!(busy, "the click shows at once");
+    window.settle();
     tick(&mut window, "the helper", &|shell| {
         shell.pulse.fan_card.state.availability == Availability::Ready && !shell.pulse.fan_card.state.busy
     });
@@ -7033,4 +7047,110 @@ fn an_overview_card_offers_the_way_back_to_the_pods_branch_and_links_what_an_age
     assert!(window.read(|shell| shell.sheet.is_none()), "nothing went wrong, so nothing is said");
     drop(window);
     let _ = std::fs::remove_dir_all(&base);
+}
+
+/// What one whole frame of the window costs to build (render, layout, prepaint, paint), on the
+/// Pods page and in a busy pod: what a breathing mark spends per frame, since the window is
+/// drawn whole. Run with `--release --ignored` and read the printed figures.
+#[test]
+#[ignore]
+fn a_frame_of_the_window_costs_probe() {
+    let snapshot = busy("cursor-dark");
+    let target = pod_target(&snapshot);
+    for (name, open_pod) in [("pods", false), ("workbench", true)] {
+        let target = target.clone();
+        let mut window = Driven::open(1440.0, 900.0, snapshot.clone(), move |shell| {
+            if open_pod {
+                shell.selection.activate_workbench(&target)
+            }
+        });
+        let mut times = Vec::new();
+        for _ in 0..80 {
+            window.update(|_, cx| cx.notify());
+            let started = std::time::Instant::now();
+            window.cx.update_window(window.window.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+            times.push(started.elapsed().as_secs_f64() * 1000.0);
+        }
+        times.sort_by(f64::total_cmp);
+        let mean = times.iter().sum::<f64>() / times.len() as f64;
+        println!("frame probe {name}: mean {mean:.2} ms, median {:.2} ms, p95 {:.2} ms", times[40], times[76]);
+    }
+}
+
+/// Every drawn tab icon, large: still, then at three moments of its flourish, then (Git Ops)
+/// the orb a working review shows. A picture to look at, and a check that every pose draws.
+#[test]
+fn every_tab_icon_is_drawn_still_and_in_flight() {
+    use baboon_app::glyphs::{pose, tab_icon};
+    use baboon_app::motion::Motion;
+    struct Gallery;
+    impl gpui::Render for Gallery {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let ink: gpui::Hsla = gpui::rgb(0x2a2a2a).into();
+            let fire: gpui::Hsla = gpui::rgb(0xff8a1f).into();
+            let views = [
+                MainView::Pods,
+                MainView::Repos,
+                MainView::GitOps,
+                MainView::Grotto,
+                MainView::DockedApps,
+                MainView::SiliconBurn,
+                MainView::PulseDeck,
+            ];
+            let mut grid = gpui::div().flex().flex_col().gap(px(14.0)).p(px(16.0)).bg(gpui::white()).size_full();
+            for view in views {
+                let mut line = gpui::div().flex().items_center().gap(px(22.0));
+                for (index, at) in [None, Some(0.2), Some(0.5), Some(0.8)].into_iter().enumerate() {
+                    let mut motion = Motion::frozen_at(10.0);
+                    if let Some(at) = at {
+                        motion.note_page(Some((MainView::Pods, view != MainView::DockedApps)));
+                        motion.note_page(Some((view, index % 2 == 0)));
+                        motion.frozen = Some(10.0 + at * baboon_app::motion::FLOURISH);
+                    }
+                    let locked = if view == MainView::DockedApps { index % 2 == 0 } else { true };
+                    line = line.child(tab_icon(pose(&motion, view, at.is_some(), false, locked, ink, fire), 60.0));
+                }
+                if view == MainView::GitOps {
+                    for at in [10.0, 10.7] {
+                        let motion = Motion::frozen_at(at);
+                        line = line.child(tab_icon(pose(&motion, view, false, true, true, ink, fire), 60.0));
+                    }
+                }
+                grid = grid.child(line);
+            }
+            grid
+        }
+    }
+    let mut cx = context();
+    let window = cx.open_window(size(px(820.0), px(640.0)), |_, cx| cx.new(|_| Gallery)).unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+    let image = cx.capture_screenshot(window.into()).unwrap();
+    image.save(out("tab-icons")).unwrap();
+}
+
+/// The page switcher's selection is one capsule that travels from the page left to the page
+/// chosen, settling a little past and back; it is a still capsule where nothing moves.
+#[test]
+fn the_switchers_capsule_travels_to_the_page_chosen() {
+    let mut window = Driven::open(1280.0, 820.0, fixture("cursor-dark", ProjectScope::Current), |_| {});
+    let at = |window: &mut Driven, seconds: f64| {
+        window.update(move |shell, cx| {
+            shell.motion.frozen = Some(seconds);
+            cx.notify();
+        });
+        window.settle();
+        window.read(|shell| shell.motion.slide_drawn("switcher").map(|bounds| f32::from(bounds.origin.x)).unwrap())
+    };
+    let pods = at(&mut window, 10.0);
+    window.run(baboon_app::Act::ShowMainView(MainView::Repos));
+    let leaving = at(&mut window, 10.0);
+    let between = at(&mut window, 10.12);
+    window.picture("switcher-capsule-travelling");
+    let arrived = at(&mut window, 11.0);
+    assert!((leaving - pods).abs() < 0.5, "it sets off from where it was: {pods} {leaving}");
+    assert!(pods < between && between < arrived + 4.0, "on its way: {pods} {between} {arrived}");
+    assert!(window.read(|shell| shell.motion_wanted()), "a frozen clock counts as moving");
+    let repos = window.read(|shell| shell.motion.slide_drawn("switcher").unwrap());
+    assert!(f32::from(repos.origin.x) > pods + 40.0);
 }

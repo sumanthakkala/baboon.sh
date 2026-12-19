@@ -73,6 +73,8 @@ pub struct Snapshot {
     pub scan_errors: Vec<String>,
     /// What agents did that has not been seen yet, newest first.
     pub attention: Vec<baboon_core::attention::Event>,
+    /// Reviews whose agent is at work: the Git Ops tab shows its orb meanwhile.
+    pub reviews_at_work: usize,
     /// When the picture was taken, to the minute: "5m ago" is worked out against it, and a
     /// finer clock would make every snapshot differ from the last.
     pub minute: i64,
@@ -172,6 +174,7 @@ impl Snapshot {
             spinoffs,
             windows_readable: engine.accessibility_trusted,
             scan_errors: engine.scan_errors(),
+            reviews_at_work: engine.reviews_at_work(),
             attention: api.attention.events(),
             minute: (baboon_core::time::now_seconds() / 60.0) as i64,
         }

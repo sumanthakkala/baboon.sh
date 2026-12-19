@@ -2,7 +2,7 @@
 //! middle, and on the right the things that act on what you are looking at: filter, zoom,
 //! theme, palette, Settings.
 
-use crate::controls::{icon_button, segment, segmented_well, Segment};
+use crate::controls::{icon_button, segmented_well, Segment};
 use crate::icons::icon;
 use crate::menu::MenuItem;
 use crate::shell::{Act, Shell};
@@ -175,20 +175,25 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
     // The pages.
     let bar_apps = crate::docked::bar_apps(shell, cx);
     let has_bar_apps = bar_apps.is_some();
-    let mut switcher = segmented_well(palette);
-    for view in shell.selection.available.iter().copied() {
-        let one = Segment {
-            id: SharedString::from(format!("view-{}", view.raw())),
-            title: view.title().into(),
-            icon: Some(glyph(view)),
-            selected: showing_page && shell.selection.main_view == view,
-        };
+    // One capsule travels to the chosen page rather than a ground on each segment.
+    let mut segments: Vec<gpui::AnyElement> = Vec::new();
+    let mut chosen = None;
+    for (index, view) in shell.selection.available.iter().copied().enumerate() {
+        let selected = showing_page && shell.selection.main_view == view;
+        if selected {
+            chosen = Some(index);
+        }
+        let one = Segment { id: SharedString::from(format!("view-{}", view.raw())), title: view.title().into(), icon: None, selected };
+        // Each tab's icon is drawn, and does its thing for a moment when its tab is chosen.
+        let ink = if selected { palette.text() } else { palette.secondary() };
+        let drawn = crate::glyphs::page_icon(shell, view, selected, ink, 13.0).into_any_element();
         // Git Ops carries the review watch's count: requests standing and not looked at yet.
         let waiting = if view == MainView::GitOps { shell.pulls.board.unseen } else { 0 };
         // Docked Apps is its glyph alone while its apps stand beside it in the bar.
         let folds = folds || (view == MainView::DockedApps && has_bar_apps);
         let help = switcher_help(view, waiting, shell.docked.settings.locked, folds);
-        let mut tab = segment(palette, &one, folds, 26.0);
+        let mut tab = crate::controls::segment_led(palette, &one, folds, 26.0, Some(drawn))
+            .when(selected, |this| this.bg(gpui::transparent_black()).border_color(gpui::transparent_black()));
         if waiting > 0 {
             tab = if folds {
                 // Folded to its glyph, a dot at its corner says there is something.
@@ -208,7 +213,7 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
                 )
             };
         }
-        switcher = switcher.child(
+        segments.push(
             tab.tip(palette, help)
                 .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                     this.run(Act::ShowMainView(view), window, cx);
@@ -227,9 +232,11 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
                             this.open_menu(window.mouse_position(), items, cx);
                         }
                     }),
-                ),
+                )
+                .into_any_element(),
         );
     }
+    let switcher = crate::motion::sliding_well(shell, "switcher", segmented_well(palette), chosen, segments);
 
     // What acts on the page.
     let mut actions = div().flex().flex_none().items_center().gap(pt(6.0));
@@ -416,7 +423,10 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
             .child(
                 icon_button(palette, "theme-button", "brush", 16.0)
                     .tip(palette, "Next theme\nEvery theme is in Settings → Appearance")
-                    .on_click(cx.listener(|this, _, window, cx| this.run(Act::CycleTheme, window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let from = window.mouse_position();
+                        this.run(Act::CycleThemeFrom(from), window, cx)
+                    })),
             )
             .child(
                 icon_button(palette, "palette-button", "command", 16.0)

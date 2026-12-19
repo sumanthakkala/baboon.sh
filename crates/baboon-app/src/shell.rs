@@ -121,6 +121,8 @@ pub enum Act {
     SetZoom(f64),
     ZoomBy(i64),
     CycleTheme,
+    /// The brush clicked: the next favourite arrives as a wash from where the brush is.
+    CycleThemeFrom(gpui::Point<gpui::Pixels>),
     SetTheme(String),
     Refresh,
     ToggleFold(Uuid),
@@ -450,7 +452,7 @@ pub struct Shell {
     /// The filter typed in the top bar.
     pub search: String,
     pub palette: Palette,
-    system_dark: bool,
+    pub(crate) system_dark: bool,
     pub(crate) store: Option<Store>,
     /// Projects whose pods are shown past two rows.
     pub unfolded: HashSet<Uuid>,
@@ -499,6 +501,8 @@ pub struct Shell {
     pub routines: crate::routines::RoutinesView,
     pub pulse: crate::pulse::PulseView,
     pub pets: crate::pets::PetsView,
+    /// What moves in the window, and its clock.
+    pub motion: crate::motion::Motion,
     /// Pods being chosen on the Pods page, to delete together.
     pub pod_selection: baboon_core::pod_selection::PodSelection,
     /// The Overview's "How this works" is open: shut until asked, and shut again at launch.
@@ -620,6 +624,7 @@ impl Shell {
         .detach();
         let mut shell = Shell {
             pets: crate::pets::PetsView::new(&snapshot.pets, 7),
+            motion: Default::default(),
             pod_selection: Default::default(),
             overview_note: false,
             snapshot: Arc::new(snapshot),
@@ -1695,18 +1700,17 @@ impl Shell {
             Act::SetZoom(zoom) => self.set_zoom(zoom),
             Act::ZoomBy(steps) => self.set_zoom(selection::zoom_stepped(self.snapshot.zoom, steps)),
             Act::CycleTheme => {
-                let favorites: Vec<&str> =
-                    self.snapshot.favorite_themes.iter().map(String::as_str).filter(|id| baboon_core::themes::find(id).is_some()).collect();
-                let next = match favorites.iter().position(|id| *id == self.snapshot.theme_id) {
-                    None => favorites.first().copied(),
-                    Some(_) if favorites.len() < 2 => None,
-                    Some(index) => Some(favorites[(index + 1) % favorites.len()]),
-                };
-                if let Some(next) = next.map(str::to_string) {
-                    self.set_theme(next);
+                if let Some(next) = self.next_favorite_theme() {
+                    self.set_theme_now(next);
                 }
             }
-            Act::SetTheme(id) => self.set_theme(id),
+            Act::CycleThemeFrom(origin) => {
+                if let Some(next) = self.next_favorite_theme() {
+                    self.theme_with_splash(next, origin);
+                    cx.notify();
+                }
+            }
+            Act::SetTheme(id) => self.set_theme_now(id),
             Act::Refresh => {
                 self.refresh_engine();
                 // An app with no icon when it was first asked for may have one now.
@@ -1750,7 +1754,19 @@ impl Shell {
         });
     }
 
-    fn set_theme(&mut self, id: String) {
+    /// The favourite the cycle moves to: the one after the current theme, wrapping; the first
+    /// when the current theme is not a favourite; none when there is nothing else.
+    fn next_favorite_theme(&self) -> Option<String> {
+        let favorites: Vec<&str> =
+            self.snapshot.favorite_themes.iter().map(String::as_str).filter(|id| baboon_core::themes::find(id).is_some()).collect();
+        match favorites.iter().position(|id| *id == self.snapshot.theme_id) {
+            None => favorites.first().map(|id| id.to_string()),
+            Some(_) if favorites.len() < 2 => None,
+            Some(index) => Some(favorites[(index + 1) % favorites.len()].to_string()),
+        }
+    }
+
+    pub(crate) fn set_theme_now(&mut self, id: String) {
         if baboon_core::themes::find(&id).is_none() {
             return;
         }
@@ -1786,7 +1802,9 @@ impl Render for Shell {
             window.focus(&handle, cx);
         }
         if self.menu_bar.alone {
-            return crate::menubar::alone(self, false, window, cx);
+            let alone = crate::menubar::alone(self, false, window, cx);
+            self.motion_frame(window, cx);
+            return alone;
         }
         let palette = self.palette.clone();
         self.prepare_pets(window, cx);
@@ -1813,7 +1831,7 @@ impl Render for Shell {
                 None => self.main_page(self.selection.main_view, window, cx),
             },
         };
-        crate::app_menu::answer(div().id("shell").key_context(CONTEXT).track_focus(&self.focus), cx)
+        let tree = crate::app_menu::answer(div().id("shell").key_context(CONTEXT).track_focus(&self.focus), cx)
             .on_action(cx.listener(|this, _: &ZoomIn, window, cx| this.run(Act::ZoomBy(1), window, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, window, cx| this.run(Act::ZoomBy(-1), window, cx)))
             .on_action(cx.listener(|this, _: &ZoomReset, window, cx| this.run(Act::SetZoom(1.0), window, cx)))
@@ -1945,10 +1963,14 @@ impl Render for Shell {
             .children(crate::project_sheet::overlay(self, cx))
             .children(crate::jump::overlay(self, cx))
             .children(crate::indicators::overlay(self, cx))
+            .children(crate::motion::splash_overlay(self))
             .children(crate::pod_menu::overlay(self, cx))
             .children(crate::app_menu::overlay(self, cx))
             // A menu opened in the menu bar's panel is drawn there.
             .children(self.menu.as_ref().filter(|_| !self.menu_bar.menu_here).map(|menu| crate::menu::overlay(menu, &palette, cx)))
-            .into_any_element()
+            .into_any_element();
+        // Looked at once the frame is built, so whatever it set moving is seen.
+        self.motion_frame(window, cx);
+        tree
     }
 }

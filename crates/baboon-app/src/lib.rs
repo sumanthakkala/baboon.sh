@@ -24,6 +24,7 @@ pub mod editor;
 pub mod files;
 pub mod github_pane;
 pub mod gitops;
+pub mod glyphs;
 pub mod graph;
 pub mod grotto;
 pub mod icons;
@@ -35,6 +36,7 @@ pub mod menu;
 pub mod menubar;
 #[cfg(target_os = "macos")]
 pub mod menubar_native;
+pub mod motion;
 pub mod notify;
 #[cfg(target_os = "macos")]
 pub mod notify_native;

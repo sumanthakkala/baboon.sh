@@ -29,6 +29,11 @@ pub fn segmented_well(palette: &Palette) -> Div {
 
 /// A segment: its glyph, its title (unless `icon_only`), and the accent behind it when chosen.
 pub fn segment(palette: &Palette, segment: &Segment, icon_only: bool, height: f32) -> Stateful<Div> {
+    segment_led(palette, segment, icon_only, height, None)
+}
+
+/// A segment whose glyph is drawn rather than named: `lead` goes where the glyph would.
+pub fn segment_led(palette: &Palette, segment: &Segment, icon_only: bool, height: f32, lead: Option<gpui::AnyElement>) -> Stateful<Div> {
     let ink = if segment.selected { palette.text() } else { palette.secondary() };
     div()
         .id(segment.id.clone())
@@ -50,7 +55,10 @@ pub fn segment(palette: &Palette, segment: &Segment, icon_only: bool, height: f3
             this.border_1().border_color(gpui::transparent_black()).hover(|style| style.bg(palette.primary(0.07)))
         })
         .when_some(segment.icon, |this, name| this.child(icon(name).size(pt(13.0)).text_color(ink)))
-        .when(!icon_only || segment.icon.is_none(), |this| this.child(segment.title.clone()))
+        .map(|this| {
+            let titled = !icon_only || (segment.icon.is_none() && lead.is_none());
+            this.children(lead.map(|lead| div().flex_none().child(lead))).when(titled, |this| this.child(segment.title.clone()))
+        })
 }
 
 /// A glyph that is a button: a round hover behind it, the pointer a hand.
