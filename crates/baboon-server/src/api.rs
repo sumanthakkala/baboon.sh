@@ -81,6 +81,25 @@ pub struct PullRow {
     pub unseen: bool,
 }
 
+/// What the Review sheet opens with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReviewOffer {
+    pub entry: baboon_core::board::Entry,
+    /// Why no review can start, when none can.
+    pub unavailable: Option<String>,
+    /// The folder the review would be in, and what kind of place that is.
+    pub place: Option<(String, baboon_core::board::PlaceKind)>,
+    /// The loop already reviewing this pull request, while it is at it.
+    pub looping: Option<baboon_core::review_settings::Loop>,
+    /// The skills chosen, most recent first, then the rest found on this Mac.
+    pub skills: Vec<baboon_core::skills::Skill>,
+    pub last_agent: Option<String>,
+    pub last_skill: Option<String>,
+    pub reviewer: baboon_core::reviews::ReviewerAction,
+    pub keep_going: bool,
+    pub delete_pod_when_done: bool,
+}
+
 /// The Pull Requests page, as a value.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PullBoard {
@@ -848,6 +867,85 @@ impl Api {
             self.refresh_activity(false);
         }
         let notices = self.engine.check_routines(&mut self.hosting, places, now, baboon_core::routines::Zone::Local);
+        self.hosting.take_shown();
+        if !notices.is_empty() {
+            self.scanned = None;
+        }
+        notices
+    }
+
+    // MARK: Reviews
+
+    /// A pull request of the board by its id ("owner/name#7", lower-cased), in any project.
+    pub fn pull_entry(&self, id: &str) -> Option<baboon_core::board::Entry> {
+        use baboon_core::{board::Scope, review_settings::Mode};
+        self.engine.pull_request_board_in(Scope::All, Mode::Everyone).into_iter().find(|entry| entry.id() == id)
+    }
+
+    /// What the Review sheet opens with: the pull request, where its review would be, the
+    /// skills chosen and found on this Mac, and what was used last.
+    pub fn review_offer(&self, id: &str, places: &baboon_core::skills::Places) -> Option<ReviewOffer> {
+        let entry = self.pull_entry(id)?;
+        let settings = self.engine.review_settings();
+        let repositories: Vec<String> = entry
+            .project
+            .as_ref()
+            .map(|project| project.repos.iter().map(|repo| project.repo_path(&repo.name)).collect())
+            .unwrap_or_default();
+        let mut skills = settings.ordered_skills();
+        for found in baboon_core::skills::discover(&repositories, places) {
+            if !skills.iter().any(|skill| skill.id == found.id) {
+                skills.push(found);
+            }
+        }
+        Some(ReviewOffer {
+            unavailable: self.engine.review_unavailable_reason(&entry),
+            place: self.engine.review_place(&entry),
+            looping: self.engine.review_loop(&entry).filter(|kept| kept.is_active()),
+            skills,
+            last_agent: settings.last_agent.clone(),
+            last_skill: settings.last_skill_id.clone(),
+            reviewer: settings.reviewer_action,
+            keep_going: settings.loop_by_default,
+            delete_pod_when_done: settings.delete_pod_when_done,
+            entry,
+        })
+    }
+
+    /// Starts a review as the sheet set it: the pod, then the agent in a hosted terminal. The
+    /// outcome says where it is, or why it did not start.
+    pub fn start_review(
+        &mut self,
+        id: &str,
+        run: &baboon_core::review_settings::Run,
+        places: &baboon_core::skills::Places,
+        now: f64,
+    ) -> baboon_core::review_runs::StartOutcome {
+        let Some(entry) = self.pull_entry(id) else {
+            return baboon_core::review_runs::StartOutcome {
+                failure: Some("The pull request is no longer on the board.".into()),
+                ..Default::default()
+            };
+        };
+        let github = self.github();
+        let outcome = self.engine.start_review(&entry, run, false, &github, &mut self.hosting, places, now);
+        self.hosting.take_shown();
+        self.scanned = None;
+        outcome
+    }
+
+    /// Looks at every review loop once: a new commit or a re-request runs the review again,
+    /// and a loop that ended has its pod removed when that was asked for.
+    pub fn advance_reviews(&mut self, places: &baboon_core::skills::Places, now: f64) -> Vec<baboon_core::board::Notice> {
+        if self.engine.active_review_loops().is_empty() && self.engine.review_settings().loops.is_empty() {
+            return Vec::new();
+        }
+        if !self.hosting.store.terminals().is_empty() {
+            self.refresh_activity(false);
+        }
+        let github = self.github();
+        let mut notices = self.engine.advance_review_loops(&github, &mut self.hosting, places, now);
+        notices.extend(self.engine.delete_finished_review_pods(&mut self.hosting, now));
         self.hosting.take_shown();
         if !notices.is_empty() {
             self.scanned = None;

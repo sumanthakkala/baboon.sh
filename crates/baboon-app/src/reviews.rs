@@ -1,0 +1,455 @@
+//! The Review sheet: a pull request, where its review will be, who reviews it and how.
+//!
+//! Starting a review is the engine's one operation (`Api::start_review`): the pull request's
+//! code in its pod, then the agent's real CLI in a hosted terminal there with the skill's
+//! prompt as its first message. The sheet only sets the `Run`. Loops — the same review again
+//! on a new commit or a re-request — are looked at every half minute from the window's tick,
+//! never from a view.
+
+use crate::controls::pill_button;
+use crate::icons::icon;
+use crate::menu::MenuItem;
+use crate::sheets::{card, choice, foot, label};
+use crate::shell::{Act, Shell};
+use crate::theme::pt;
+use baboon_core::board::PlaceKind;
+use baboon_core::panes::Page;
+use baboon_core::process::Provider;
+use baboon_core::review_settings::Run;
+use baboon_core::reviews::ReviewerAction;
+use baboon_server::api::ReviewOffer;
+use gpui::{div, prelude::*, AnyElement, Context, FontWeight, SharedString, Window};
+use uuid::Uuid;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ReviewAct {
+    /// Opens the sheet on a pull request of the board, by its id.
+    Open(String),
+    Cancel,
+    /// The agent that reviews; none makes the pod and starts nothing in it.
+    Agent(Option<Provider>),
+    PickSkill,
+    Skill(Option<String>),
+    PickReviewer,
+    Reviewer(ReviewerAction),
+    Announce,
+    KeepGoing,
+    DeletePod,
+    Start,
+    /// Ends the loop reviewing a pull request; its pod and what was written stay.
+    StopLoop(String),
+}
+
+pub struct ReviewSheet {
+    pub offer: ReviewOffer,
+    pub agent: Option<Provider>,
+    pub skill: Option<String>,
+    pub reviewer: ReviewerAction,
+    pub announce: bool,
+    pub keep_going: bool,
+    pub delete_pod: bool,
+    pub starting: bool,
+    pub problem: Option<String>,
+}
+
+impl ReviewSheet {
+    fn new(offer: ReviewOffer) -> ReviewSheet {
+        // What was used last comes back: the agent, and its skill when it is still there.
+        let agent = match offer.last_agent.as_deref() {
+            Some("none") => None,
+            Some(raw) => Provider::from_raw(raw).or(Some(Provider::ClaudeCode)),
+            None => Some(offer.skills.first().map_or(Provider::ClaudeCode, |skill| skill.provider)),
+        };
+        let skill = offer
+            .last_skill
+            .clone()
+            .filter(|id| offer.skills.iter().any(|skill| skill.id == *id && Some(skill.provider) == agent))
+            .or_else(|| offer.skills.iter().find(|skill| Some(skill.provider) == agent).map(|skill| skill.id.clone()));
+        // Asking each time is this sheet's own picker: it starts at changing nothing.
+        let reviewer = if offer.reviewer == ReviewerAction::Ask { ReviewerAction::Leave } else { offer.reviewer };
+        ReviewSheet {
+            agent,
+            skill,
+            reviewer,
+            announce: true,
+            keep_going: offer.keep_going,
+            delete_pod: offer.delete_pod_when_done,
+            starting: false,
+            problem: None,
+            offer,
+        }
+    }
+
+    fn skills(&self) -> impl Iterator<Item = &baboon_core::skills::Skill> {
+        self.offer.skills.iter().filter(|skill| Some(skill.provider) == self.agent)
+    }
+
+    /// The run as the sheet stands.
+    pub fn run(&self) -> Run {
+        let own = matches!(self.offer.place, Some((_, PlaceKind::OwnWorktree)));
+        Run {
+            agent: self.agent,
+            skill: self.agent.and(self.skill.as_ref()).and_then(|id| self.offer.skills.iter().find(|skill| skill.id == *id).cloned()),
+            prompt: None,
+            reviewer: self.reviewer,
+            pod_name: None,
+            announce: self.announce && self.agent.is_some(),
+            keep_going: self.keep_going && self.agent.is_some(),
+            // Somebody's own worktree is never the app's to remove.
+            delete_pod_when_done: self.delete_pod && !own,
+        }
+    }
+}
+
+fn reviewer_title(action: ReviewerAction) -> &'static str {
+    match action {
+        ReviewerAction::Add => "Add me as a reviewer",
+        ReviewerAction::Replace => "Replace the reviewers with me",
+        ReviewerAction::Leave | ReviewerAction::Ask => "Leave the reviewers as they are",
+    }
+}
+
+impl Shell {
+    /// Every half minute: the loops look at their pull requests.
+    pub fn reviews_tick(&mut self, cx: &mut Context<Self>) {
+        let now = baboon_core::time::now_seconds();
+        if !self.has_engine() || now - self.reviews_checked < 30.0 {
+            return;
+        }
+        self.reviews_checked = now;
+        let places = self.routines.places.clone();
+        self.ask_then(
+            cx,
+            move |api| !api.advance_reviews(&places, now).is_empty(),
+            |shell, changed, cx| {
+                if changed {
+                    shell.refresh_pulls(true, cx);
+                }
+            },
+        );
+    }
+
+    pub fn review_act(&mut self, act: ReviewAct, window: &mut Window, cx: &mut Context<Self>) {
+        match act {
+            ReviewAct::Open(id) => {
+                let places = self.routines.places.clone();
+                self.ask_then(
+                    cx,
+                    move |api| api.review_offer(&id, &places),
+                    |shell, offer, cx| {
+                        shell.review = offer.map(ReviewSheet::new);
+                        cx.notify();
+                    },
+                );
+                return;
+            }
+            ReviewAct::Cancel => self.review = None,
+            ReviewAct::StopLoop(id) => {
+                self.review = None;
+                self.ask_then(cx, move |api| api.engine.stop_review_loop(&id), |shell, _, cx| shell.refresh_pulls(true, cx));
+            }
+            ReviewAct::PickSkill => {
+                let Some(sheet) = &self.review else { return };
+                let mut items: Vec<MenuItem> = sheet
+                    .skills()
+                    .map(|skill| {
+                        let on = sheet.skill.as_deref() == Some(skill.id.as_str());
+                        MenuItem::checked(
+                            format!("{} — {}", skill.name, skill.source),
+                            on,
+                            Act::Review(ReviewAct::Skill(Some(skill.id.clone()))),
+                        )
+                    })
+                    .collect();
+                if !items.is_empty() {
+                    items.push(MenuItem::Separator);
+                }
+                items.push(MenuItem::checked("No skill: a plain session", sheet.skill.is_none(), Act::Review(ReviewAct::Skill(None))));
+                self.open_menu(window.mouse_position(), items, cx);
+                return;
+            }
+            ReviewAct::PickReviewer => {
+                let Some(sheet) = &self.review else { return };
+                let items = [ReviewerAction::Leave, ReviewerAction::Add, ReviewerAction::Replace]
+                    .into_iter()
+                    .map(|action| {
+                        MenuItem::checked(reviewer_title(action), sheet.reviewer == action, Act::Review(ReviewAct::Reviewer(action)))
+                    })
+                    .collect();
+                self.open_menu(window.mouse_position(), items, cx);
+                return;
+            }
+            ReviewAct::Start => self.start_review(cx),
+            change => {
+                let Some(sheet) = &mut self.review else { return };
+                sheet.problem = None;
+                match change {
+                    ReviewAct::Agent(agent) => {
+                        sheet.agent = agent;
+                        let first = sheet.skills().next().map(|skill| skill.id.clone());
+                        sheet.skill = first;
+                    }
+                    ReviewAct::Skill(skill) => sheet.skill = skill,
+                    ReviewAct::Reviewer(action) => sheet.reviewer = action,
+                    ReviewAct::Announce => sheet.announce = !sheet.announce,
+                    ReviewAct::KeepGoing => sheet.keep_going = !sheet.keep_going,
+                    ReviewAct::DeletePod => sheet.delete_pod = !sheet.delete_pod,
+                    _ => {}
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn start_review(&mut self, cx: &mut Context<Self>) {
+        let Some(sheet) = &mut self.review else { return };
+        if sheet.starting || sheet.offer.unavailable.is_some() {
+            return;
+        }
+        sheet.starting = true;
+        sheet.problem = None;
+        let (id, run) = (sheet.offer.entry.id(), sheet.run());
+        let places = self.routines.places.clone();
+        self.ask_then(
+            cx,
+            move |api| {
+                let outcome = api.start_review(&id, &run, &places, baboon_core::time::now_seconds());
+                // Where to take the window: the pod's tab, and the terminal the agent is in.
+                let shown = outcome.place.as_ref().map(|(_, _, folder)| {
+                    api.refresh_activity(true);
+                    let terminal = outcome.terminal.as_deref().and_then(|id| Uuid::parse_str(id).ok());
+                    (api.target_around(folder), terminal.map(|id| Page::Terminal { id }))
+                });
+                (outcome, shown)
+            },
+            |shell, (outcome, shown), cx| {
+                match outcome.failure {
+                    Some(why) => {
+                        if let Some(sheet) = &mut shell.review {
+                            sheet.starting = false;
+                            sheet.problem = Some(why);
+                        }
+                    }
+                    None => {
+                        shell.review = None;
+                        if let Some((target, page)) = shown {
+                            shell.selection.activate_workbench(&target);
+                            shell.keep_selection();
+                            if let Some(page) = page {
+                                shell.panes(|layout| layout.display(&page, false, false));
+                            }
+                        }
+                        shell.refresh_pulls(true, cx);
+                    }
+                }
+                cx.notify();
+            },
+        );
+    }
+}
+
+// MARK: Drawing
+
+type Clicked = Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App)>;
+
+fn act(cx: &mut Context<Shell>, act: ReviewAct) -> Clicked {
+    Box::new(cx.listener(move |this: &mut Shell, _: &gpui::ClickEvent, window, cx| this.run(Act::Review(act.clone()), window, cx)))
+}
+
+/// The sheet over the dimmed window, while one is open.
+pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
+    let sheet = shell.review.as_ref()?;
+    let palette = &shell.palette;
+    let entry = &sheet.offer.entry;
+
+    let mut body = div().flex().flex_col().gap(pt(14.0)).px(pt(20.0)).py(pt(16.0));
+    // The pull request.
+    let people = entry.people.as_ref();
+    let mut about = vec![format!("{}#{}", entry.slug.as_deref().unwrap_or(&entry.repo_name), entry.pr.number)];
+    if let Some(author) = people.map(|people| people.author.as_str()).filter(|author| !author.is_empty()) {
+        about.push(format!("by {author}"));
+    }
+    about.push(format!("{} → {}", entry.pr.head_ref_name, entry.pr.base_ref_name));
+    body = body.child(
+        div()
+            .flex()
+            .flex_col()
+            .gap(pt(3.0))
+            .child(div().text_size(pt(14.0)).font_weight(FontWeight::SEMIBOLD).child(entry.pr.title.clone()))
+            .child(div().text_size(pt(11.5)).text_color(palette.secondary()).child(about.join(" · "))),
+    );
+    // Where.
+    let place = match (&sheet.offer.unavailable, &sheet.offer.place) {
+        (Some(why), _) => why.clone(),
+        (None, Some((_, PlaceKind::OwnWorktree))) => {
+            "In the worktree the branch is already checked out in, as it is — nothing there is moved.".into()
+        }
+        (None, Some((_, PlaceKind::ReviewPod))) => "In this pull request's review pod, brought to its current head first.".into(),
+        (None, Some((_, PlaceKind::NewPod))) => "In a new pod on the pull request's branch, with its own worktree.".into(),
+        (None, None) => "Not cloned in any project, so there is nowhere to check it out.".into(),
+    };
+    body =
+        body.child(
+            div().flex().flex_col().gap(pt(4.0)).child(label(palette, "Where")).child(div().text_size(pt(12.5)).child(place)).children(
+                sheet.offer.place.as_ref().map(|(folder, _)| {
+                    div().font_family("Menlo").text_size(pt(11.0)).text_color(palette.secondary()).child(folder.clone())
+                }),
+            ),
+        );
+    // Who reviews.
+    let mut agents = div().flex().flex_wrap().gap(pt(6.0));
+    for agent in [Provider::ClaudeCode, Provider::Codex, Provider::Droid, Provider::Crush].map(Some).into_iter().chain([None]) {
+        let title = agent.map_or("Pod only", |agent| agent.title());
+        agents = agents.child(
+            pill_button(palette, format!("review-agent-{title}"), None, title, sheet.agent == agent)
+                .on_click(act(cx, ReviewAct::Agent(agent))),
+        );
+    }
+    body = body.child(div().flex().flex_col().gap(pt(6.0)).child(label(palette, "Reviewed by")).child(agents));
+    let picker = |id: &'static str, text: String| {
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .gap(pt(6.0))
+            .h(pt(28.0))
+            .px(pt(10.0))
+            .rounded(pt(6.0))
+            .border_1()
+            .border_color(palette.primary(0.14))
+            .bg(palette.primary(0.04))
+            .cursor_pointer()
+            .hover(|style| style.bg(palette.primary(0.08)))
+            .child(div().flex_1().min_w_0().truncate().child(text))
+            .child(icon("chevron-down").size(pt(10.0)).text_color(palette.tertiary()))
+    };
+    match sheet.agent {
+        None => {
+            body = body.child(
+                div()
+                    .text_size(pt(12.0))
+                    .text_color(palette.secondary())
+                    .child("The pod is made and brought to the pull request's head, and opened; nothing is started in it."),
+            )
+        }
+        Some(agent) => {
+            let skill = sheet.skill.as_ref().and_then(|id| sheet.offer.skills.iter().find(|skill| skill.id == *id));
+            let words = match skill {
+                Some(skill) => format!("{}  {}", skill.name, skill.invocation),
+                None if sheet.skills().next().is_none() => format!("No {} skills on this Mac: a plain session", agent.title()),
+                None => "No skill: a plain session".into(),
+            };
+            body = body
+                .child(div().flex().flex_col().gap(pt(6.0)).child(label(palette, "Skill")).child(picker("review-skill", words).on_click(act(cx, ReviewAct::PickSkill))))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(pt(6.0))
+                        .child(label(palette, "On GitHub"))
+                        .child(picker("review-reviewer", reviewer_title(sheet.reviewer).into()).on_click(act(cx, ReviewAct::PickReviewer)))
+                        .child(div().text_size(pt(11.0)).text_color(palette.secondary()).child(format!(
+                            "Asked now: {}",
+                            people.filter(|people| !people.requested.is_empty()).map_or("nobody".to_string(), |people| people.requested.join(", "))
+                        ))),
+                )
+                .child(
+                    choice(palette, "review-announce", sheet.announce, true, "Comment on the pull request that a review is in progress", "One comment, with the commit it looks at; never on your own pull request.")
+                        .on_click(act(cx, ReviewAct::Announce)),
+                )
+                .child(
+                    choice(
+                        palette,
+                        "review-loop",
+                        sheet.keep_going,
+                        true,
+                        "Review again on new commits or a re-request, until I approve",
+                        "Each time the author pushes after the last run, or asks for your review again, the same review runs once more in this pull request's pod.",
+                    )
+                    .on_click(act(cx, ReviewAct::KeepGoing)),
+                );
+            if sheet.keep_going && !matches!(sheet.offer.place, Some((_, PlaceKind::OwnWorktree))) {
+                body = body.child(
+                    choice(
+                        palette,
+                        "review-delete-pod",
+                        sheet.delete_pod,
+                        true,
+                        "Delete the review pod when the loop ends",
+                        "Once you approve it, or it is merged or closed: the pod's worktree is removed and what runs in it stopped.",
+                    )
+                    .on_click(act(cx, ReviewAct::DeletePod)),
+                );
+            }
+        }
+    }
+    if let Some(kept) = &sheet.offer.looping {
+        let id = kept.id.clone();
+        body = body.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(pt(10.0))
+                .p(pt(10.0))
+                .rounded(pt(8.0))
+                .bg(palette.accent.opacity(0.1))
+                .child(div().flex_1().text_size(pt(12.0)).child("This pull request is already reviewed again on each new commit."))
+                .child(pill_button(palette, "review-stop-loop", None, "Stop Reviewing", false).on_click(act(cx, ReviewAct::StopLoop(id)))),
+        );
+    }
+    if let Some(problem) = &sheet.problem {
+        body = body.child(
+            div()
+                .p(pt(10.0))
+                .rounded(pt(8.0))
+                .bg(palette.red().opacity(0.12))
+                .text_size(pt(12.0))
+                .text_color(palette.red())
+                .child(problem.clone()),
+        );
+    }
+    let blocked = sheet.offer.unavailable.is_some() || sheet.starting;
+    let start = match (sheet.starting, sheet.agent) {
+        (true, _) => "Starting…",
+        (false, None) => "Make the Pod",
+        (false, Some(_)) => "Start Review",
+    };
+    let content = card(palette, "review-sheet", 560.0)
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(pt(8.0))
+                .px(pt(20.0))
+                .pt(pt(16.0))
+                .child(icon("pull-request").size(pt(16.0)).text_color(palette.accent))
+                .child(div().text_size(pt(15.0)).font_weight(FontWeight::SEMIBOLD).child("Review")),
+        )
+        .child(div().id("review-scroll").flex_1().min_h_0().overflow_y_scroll().child(body))
+        .child(
+            foot(palette)
+                .child(div().flex_1())
+                .child(pill_button(palette, "review-cancel", None, "Cancel", false).on_click(act(cx, ReviewAct::Cancel)))
+                .child(
+                    pill_button(palette, "review-start", None, start, true)
+                        .when(blocked, |this| this.opacity(0.5))
+                        .when(!blocked, |this| this.on_click(act(cx, ReviewAct::Start))),
+                ),
+        );
+    Some(
+        div()
+            .id(SharedString::from("review-backdrop"))
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(gpui::black().opacity(if palette.dark { 0.45 } else { 0.25 }))
+            .child(content)
+            .into_any_element(),
+    )
+}

@@ -172,6 +172,8 @@ impl Shell {
                 let Some(row) = self.pulls.rows().find(|row| row.entry.id() == id) else { return };
                 let entry = &row.entry;
                 let mut items = vec![
+                    MenuItem::action("Review…", Act::Review(crate::reviews::ReviewAct::Open(entry.id()))),
+                    MenuItem::Separator,
                     MenuItem::action("Open on GitHub", Act::OpenUrl(entry.pr.url.clone())),
                     MenuItem::action("Copy Link", Act::CopyText(entry.pr.url.clone())),
                     MenuItem::action(
@@ -232,6 +234,7 @@ const PLACE: f32 = 176.0;
 const CHECKS: f32 = 118.0;
 const CHANGES: f32 = 96.0;
 const UPDATED: f32 = 52.0;
+const REVIEW: f32 = 66.0;
 
 /// Who is asked and who has answered, three at most: a mark per standing.
 fn reviewers(palette: &Palette, people: &People) -> Div {
@@ -508,6 +511,8 @@ fn row(shell: &Shell, row: &PullRow, all_projects: bool, cx: &mut Context<Shell>
         .map(|at| crate::graph::ago(shell.pulls.now() as i64, at as i64))
         .unwrap_or_default();
     let (url, id) = (pr.url.clone(), entry.id());
+    // A review is of something still open; what is merged or closed has only its menu.
+    let (review, reviewable) = (entry.id(), pr.state == baboon_core::github::PullRequestState::Open);
     div()
         .id(SharedString::from(format!("pull-{}", entry.id())))
         .flex()
@@ -536,6 +541,14 @@ fn row(shell: &Shell, row: &PullRow, all_projects: bool, cx: &mut Context<Shell>
         .child(checks(palette, pr))
         .child(changes(palette, pr))
         .child(div().flex_none().w(pt(UPDATED)).text_right().text_size(pt(11.0)).text_color(palette.tertiary()).child(updated))
+        .child(div().flex().flex_none().justify_end().w(pt(REVIEW)).children(reviewable.then(|| {
+            crate::controls::pill_button(palette, format!("review-{review}"), None, "Review", false).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.run(Act::Review(crate::reviews::ReviewAct::Open(review.clone())), window, cx)
+                },
+            ))
+        })))
         .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenUrl(url.clone()), window, cx)))
         .on_mouse_down(
             MouseButton::Right,
@@ -566,6 +579,7 @@ fn columns(palette: &Palette) -> Div {
         .child(head("CHECKS", CHECKS))
         .child(head("CHANGES", CHANGES))
         .child(head("", UPDATED))
+        .child(head("", REVIEW))
 }
 
 fn people_menu(palette: &Palette, title: &str, chosen: Option<&str>, reviewers: bool, cx: &mut Context<Shell>) -> AnyElement {

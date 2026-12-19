@@ -165,6 +165,9 @@ pub fn bytes(count: u64) -> String {
     }
 }
 
+/// An answer from the worker, waiting for its turn to be applied.
+pub(crate) type Answer = Box<dyn FnOnce(&mut Shell, &mut Context<Shell>)>;
+
 impl Shell {
     fn sheet_field(
         &self,
@@ -196,10 +199,25 @@ impl Shell {
         self.ask(move |api| {
             let _ = answer.send(job(api));
         });
+        // The worker answers in the order it was asked, but each answer wakes a task of its
+        // own and nothing says which task runs first: an older read applied after a newer one
+        // would put stale rows back on screen. So an answer waits for every one asked before it.
+        let turn = self.asked.get();
+        self.asked.set(turn + 1);
         cx.spawn(async move |this, cx| {
-            if let Ok(value) = answered.await {
-                let _ = this.update(cx, |shell, cx| then(shell, value, cx));
-            }
+            let value = answered.await.ok();
+            let _ = this.update(cx, |shell, cx| {
+                // An answer that never came (the engine went away) still takes its turn.
+                let apply: Answer = match value {
+                    Some(value) => Box::new(move |shell, cx| then(shell, value, cx)),
+                    None => Box::new(|_, _| {}),
+                };
+                shell.answers.insert(turn, apply);
+                while let Some(apply) = shell.answers.remove(&shell.answered) {
+                    shell.answered += 1;
+                    apply(shell, cx);
+                }
+            });
         })
         .detach();
     }
@@ -583,7 +601,7 @@ fn act(cx: &mut Context<Shell>, act: SheetAct) -> Clicked {
     Box::new(cx.listener(move |this, _, window, cx| this.run(Act::Sheet(act.clone()), window, cx)))
 }
 
-fn label(palette: &Palette, text: &str) -> Div {
+pub(crate) fn label(palette: &Palette, text: &str) -> Div {
     div().text_size(pt(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(palette.secondary()).child(text.to_uppercase())
 }
 
@@ -632,7 +650,7 @@ fn tick(palette: &Palette, on: bool) -> Div {
 }
 
 /// A choice with a sentence under it; the whole row toggles it.
-fn choice(palette: &Palette, id: &str, on: bool, enabled: bool, title: &str, detail: &str) -> gpui::Stateful<Div> {
+pub(crate) fn choice(palette: &Palette, id: &str, on: bool, enabled: bool, title: &str, detail: &str) -> gpui::Stateful<Div> {
     div()
         .id(SharedString::from(id.to_string()))
         .flex()
@@ -654,7 +672,7 @@ fn choice(palette: &Palette, id: &str, on: bool, enabled: bool, title: &str, det
         )
 }
 
-fn card(palette: &Palette, id: &'static str, width: f32) -> gpui::Stateful<Div> {
+pub(crate) fn card(palette: &Palette, id: &'static str, width: f32) -> gpui::Stateful<Div> {
     let ground = if palette.dark { crate::theme::hex(0x232326) } else { crate::theme::hex(0xFBFBFB) };
     div()
         .id(id)
@@ -672,7 +690,7 @@ fn card(palette: &Palette, id: &'static str, width: f32) -> gpui::Stateful<Div> 
         .text_color(palette.text())
 }
 
-fn foot(palette: &Palette) -> Div {
+pub(crate) fn foot(palette: &Palette) -> Div {
     div().flex().flex_none().items_center().gap(pt(8.0)).w_full().px(pt(20.0)).py(pt(14.0)).border_t_1().border_color(palette.primary(0.09))
 }
 

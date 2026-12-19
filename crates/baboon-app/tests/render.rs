@@ -1493,6 +1493,21 @@ fn pulls_stand_in() -> baboon_core::http::standin::StandIn {
                 .trim_end_matches(':')
                 .to_string();
             json!({ alias: { "open": { "nodes": [mine, asked_of_me, draft] }, "done": { "nodes": [merged] } } })
+        } else if text.contains("pullRequests(headRefName:") {
+            // Each branch asked about: pull request 7 is the one on feature/b7, the rest have none.
+            let mut data = serde_json::Map::new();
+            let mut repository = String::new();
+            for line in text.lines().map(str::trim) {
+                let Some((alias, rest)) = line.split_once(": ") else { continue };
+                if rest.starts_with("repository(") {
+                    repository = alias.to_string();
+                    data.insert(repository.clone(), json!({}));
+                } else if rest.starts_with("pullRequests(headRefName:") {
+                    let nodes = if rest.contains("\"feature/b7\"") { vec![asked_of_me.clone()] } else { Vec::new() };
+                    data[&repository][alias] = json!({ "nodes": nodes });
+                }
+            }
+            serde_json::Value::Object(data)
         } else {
             json!({})
         };
@@ -1544,8 +1559,9 @@ fn git_ops_lists_pull_requests_in_bands_and_what_asks_for_a_review() {
     window.run(baboon_app::Act::Pulls(PullsAct::Author(Some("robin".into()))));
     window.until("robin's", move |shell| shell.pulls.board.bands.len() == 2);
     assert_eq!(window.read(numbers), [(Group::Open, vec![7]), (Group::Merged, vec![3])]);
+    // Review… and its rule, the three links, a rule and the author.
     window.run(baboon_app::Act::Pulls(PullsAct::Menu("acme/api#7".into())));
-    assert_eq!(window.read(|shell| shell.menu.as_ref().map(|menu| menu.items.len())), Some(5));
+    assert_eq!(window.read(|shell| shell.menu.as_ref().map(|menu| menu.items.len())), Some(7));
     window.run(baboon_app::Act::DismissMenu);
     window.run(baboon_app::Act::Pulls(PullsAct::Author(None)));
     // Reviews: what asks for yours, kept in the settings.
@@ -1796,6 +1812,77 @@ fn settings_find_a_setting_by_name_and_write_it_where_the_state_file_keeps_it() 
     assert_eq!(settings["headroom"]["minimumFreeDiskGB"], json!(30));
     assert_eq!((settings["pulseDeck"]["enabled"].clone(), settings["pulseDeck"]["showSeconds"].clone()), (json!(true), json!(false)));
     assert_eq!((settings["grotto"]["enabled"].clone(), settings["themeID"].clone()), (json!(false), json!("ember")));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn a_review_starts_an_agent_in_the_pull_requests_worktree_and_keeps_reviewing_until_stopped() {
+    use baboon_app::pulls::PullsAct;
+    use baboon_app::reviews::ReviewAct;
+    use baboon_core::board::PlaceKind;
+    use baboon_core::process::Provider;
+    use baboon_core::review_settings::Mode;
+    let (api, base) = live_project("review");
+    let repo = base.join("proj/api");
+    git(&repo, &["remote", "add", "origin", "https://github.com/acme/api.git"]);
+    // Pull request 7's branch is already checked out in a worktree: the review happens there, as it is.
+    let mine = base.join("proj/api.worktrees/api.b7");
+    git(&repo, &["worktree", "add", "-q", "-b", "feature/b7", mine.to_str().unwrap()]);
+    let server = pulls_stand_in();
+    let mut api = api.with_secrets(Box::new(baboon_core::secrets::MemorySecrets::with(&[("github-token", "ghp_test")])));
+    api.github_api = server.url.clone();
+    // No agent's CLI is started here: a run is a bare shell that says it is up.
+    api.hosting = baboon_core::hosting::Hosting::starting(|terminal| {
+        let mut env = baboon_core::hosted::environment(std::iter::empty());
+        env.insert("PATH".into(), "/usr/bin:/bin".into());
+        terminal.start_with("/bin/sh", &["-c".into(), "printf 'up\\n'; cat".into()], env)
+    });
+    api.engine.refresh();
+    let mut window = Driven::open_live(1500.0, 900.0, api);
+    let home = base.join("home");
+    window.update(move |shell, _| shell.routines.places = baboon_core::skills::Places::at(&home));
+    window.run(baboon_app::Act::ShowMainView(MainView::GitOps));
+    window.run(baboon_app::Act::Pulls(PullsAct::Show { all: false }));
+    window.until("the pull requests", |shell| !shell.pulls.loading && !shell.pulls.board.viewer.is_empty());
+    window.run(baboon_app::Act::Pulls(PullsAct::Mode(Mode::Everyone)));
+    window.until("everyone's", |shell| shell.pulls.rows().any(|row| row.entry.pr.number == 7));
+
+    // The sheet says where the review will be and starts from changing nothing on GitHub.
+    window.run(baboon_app::Act::Review(ReviewAct::Open("acme/api#7".into())));
+    window.until("the sheet", |shell| shell.review.is_some());
+    let (kind, unavailable, keep) = window.read(|shell| {
+        let sheet = shell.review.as_ref().unwrap();
+        (sheet.offer.place.as_ref().map(|(_, kind)| *kind), sheet.offer.unavailable.clone(), sheet.keep_going)
+    });
+    assert_eq!((kind, unavailable, keep), (Some(PlaceKind::OwnWorktree), None, true));
+    window.run(baboon_app::Act::Review(ReviewAct::Agent(Some(Provider::Codex))));
+    window.run(baboon_app::Act::Review(ReviewAct::Announce));
+    window.run(baboon_app::Act::Review(ReviewAct::PickSkill));
+    assert_eq!(window.read(|shell| shell.menu.as_ref().map(|menu| menu.items.len())), Some(1));
+    window.run(baboon_app::Act::DismissMenu);
+    let run = window.read(|shell| shell.review.as_ref().unwrap().run());
+    assert_eq!((run.agent, run.announce, run.keep_going, run.delete_pod_when_done), (Some(Provider::Codex), false, true, false));
+    window.picture("review-sheet");
+
+    // Started: the sheet goes, the window is in the worktree's tab on the agent's terminal, a loop is kept.
+    window.run(baboon_app::Act::Review(ReviewAct::Start));
+    window.until("the review to start", |shell| shell.review.is_none() && shell.selection.workbench.is_some());
+    let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(base.join("home/state.json")).unwrap()).unwrap();
+    let loops = kept["settings"]["review"]["loops"].as_array().cloned().unwrap_or_default();
+    assert_eq!(loops.len(), 1);
+    assert_eq!((loops[0]["id"].clone(), loops[0]["status"].clone()), (json!("acme/api#7"), json!("running")));
+    let terminal = loops[0]["lastTerminal"].as_str().expect("the loop knows its terminal").to_string();
+    window.picture("review-started");
+
+    // The sheet on the same pull request offers to stop the loop; stopped, it is no longer at it.
+    window.run(baboon_app::Act::Review(ReviewAct::Open("acme/api#7".into())));
+    window.until("the sheet again", |shell| shell.review.as_ref().is_some_and(|sheet| sheet.offer.looping.is_some()));
+    window.run(baboon_app::Act::Review(ReviewAct::StopLoop("acme/api#7".into())));
+    window.until("the sheet to go", |shell| shell.review.is_none());
+    window.run(baboon_app::Act::Review(ReviewAct::Open("acme/api#7".into())));
+    window.until("no loop", |shell| shell.review.as_ref().is_some_and(|sheet| sheet.offer.looping.is_none()));
+    window.run(baboon_app::Act::Review(ReviewAct::Cancel));
+    window.run(baboon_app::Act::CloseTerminal(terminal));
     let _ = std::fs::remove_dir_all(&base);
 }
 
