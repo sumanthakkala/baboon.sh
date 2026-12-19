@@ -564,6 +564,49 @@ impl PullRequest {
             _ => None,
         }
     }
+
+    /// The one thing to read first: the review outcome while it is open, else its state.
+    /// "Draft" only when no reviewer has spoken yet.
+    pub fn headline(&self) -> &'static str {
+        match self.state {
+            PullRequestState::Merged => "Merged",
+            PullRequestState::Closed => "Closed",
+            PullRequestState::Open => match self.review_decision.as_deref() {
+                Some("APPROVED") => "Approved",
+                Some("CHANGES_REQUESTED") => "Changes requested",
+                Some("REVIEW_REQUIRED") if !self.is_draft => "Review required",
+                _ if self.is_draft => "Draft",
+                _ => "Open",
+            },
+        }
+    }
+
+    /// Whether being a draft is worth a tag of its own, because the headline says something else.
+    pub fn shows_draft_tag(&self) -> bool {
+        self.is_draft && self.headline() != "Draft"
+    }
+
+    pub fn has_conflicts(&self) -> bool {
+        self.mergeable.as_deref() == Some("CONFLICTING")
+    }
+
+    /// One line for tooltips, the command line and agents.
+    pub fn summary(&self) -> String {
+        let mut parts = vec![self.headline().to_string()];
+        if self.shows_draft_tag() {
+            parts.push("draft".into());
+        }
+        if let Some(checks) = self.checks.as_ref().filter(|checks| checks.total > 0) {
+            parts.push(format!("CI: {}", checks.label()));
+        }
+        if self.has_conflicts() {
+            parts.push("merge conflicts".into());
+        }
+        if self.comments > 0 {
+            parts.push(format!("{} comment{}", self.comments, if self.comments == 1 { "" } else { "s" }));
+        }
+        parts.join(" · ")
+    }
 }
 
 pub const FRAGMENT: &str = "fragment PR on PullRequest {
@@ -700,6 +743,47 @@ pub fn has_files(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pull_request_says_its_review_outcome_first_and_the_rest_after() {
+        let base = PullRequest {
+            number: 7,
+            title: "Fix".into(),
+            url: "https://github.com/acme/api/pull/7".into(),
+            state: PullRequestState::Open,
+            is_draft: false,
+            review_decision: None,
+            mergeable: None,
+            comments: 0,
+            checks: None,
+            base_ref_name: "main".into(),
+            updated_at: None,
+            head_ref_name: "fix".into(),
+            additions: None,
+            deletions: None,
+            changed_files: None,
+        };
+        assert_eq!((base.headline(), base.shows_draft_tag(), base.summary()), ("Open", false, "Open".to_string()));
+        // A draft nobody has reviewed is "Draft"; one with an outcome keeps the outcome and a tag.
+        let draft = PullRequest { is_draft: true, ..base.clone() };
+        assert_eq!((draft.headline(), draft.shows_draft_tag()), ("Draft", false));
+        let waiting = PullRequest { review_decision: Some("REVIEW_REQUIRED".into()), ..draft.clone() };
+        assert_eq!((waiting.headline(), waiting.shows_draft_tag()), ("Draft", false));
+        let approved = PullRequest { review_decision: Some("APPROVED".into()), ..draft };
+        assert_eq!((approved.headline(), approved.shows_draft_tag()), ("Approved", true));
+        // Merged and closed say only that.
+        let merged = PullRequest { state: PullRequestState::Merged, review_decision: Some("APPROVED".into()), ..base.clone() };
+        assert_eq!(merged.headline(), "Merged");
+        // The one line: outcome, draft, CI, conflicts, comments.
+        let busy = PullRequest {
+            review_decision: Some("CHANGES_REQUESTED".into()),
+            mergeable: Some("CONFLICTING".into()),
+            comments: 1,
+            checks: Some(CheckSummary { total: 5, passed: 3, failed: 2, pending: 0, rollup: None }),
+            ..approved
+        };
+        assert_eq!(busy.summary(), "Changes requested · draft · CI: 2 of 5 checks failing · merge conflicts · 1 comment");
+    }
     use crate::http::standin::StandIn;
 
     #[test]

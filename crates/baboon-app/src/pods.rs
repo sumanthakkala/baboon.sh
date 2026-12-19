@@ -11,7 +11,7 @@ use crate::theme::{pt, Palette};
 use crate::tip::Tipped;
 use baboon_core::models::{Pod, PodMember, Project, WorktreeStatus};
 use baboon_core::pods_page::{self, Arrangement, PodKind, PodSort, ProjectScope};
-use gpui::{div, prelude::*, AnyElement, Context, Div, FontWeight, MouseButton, SharedString, Stateful, Window};
+use gpui::{div, prelude::*, AnyElement, Context, Div, FontWeight, MouseButton, SharedString, Window};
 
 pub const TILE_MINIMUM: f64 = 340.0;
 pub const TILE_SPACING: f64 = 16.0;
@@ -399,11 +399,14 @@ pub(crate) fn status_summary(palette: &Palette, status: Option<&WorktreeStatus>)
     row
 }
 
-fn member_row(shell: &Shell, pod: &Pod, member: &PodMember, cx: &mut Context<Shell>) -> Stateful<Div> {
+fn member_row(shell: &Shell, pod: &Pod, member: &PodMember, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
+    let snapshot = &shell.snapshot;
     let path = member.worktree.path.clone();
-    div()
-        .id(SharedString::from(format!("member-{}-{}", pod.slug, member.repo_name)))
+    let key = format!("{}-{}", pod.slug, member.repo_name);
+    let now = snapshot.minute as f64 * 60.0;
+    let row = div()
+        .id(SharedString::from(format!("member-{key}")))
         .flex()
         .items_center()
         .gap(pt(6.0))
@@ -413,12 +416,35 @@ fn member_row(shell: &Shell, pod: &Pod, member: &PodMember, cx: &mut Context<She
         .cursor_pointer()
         .hover(|style| style.bg(palette.primary(0.08)))
         .child(icon("box").size(pt(11.0)).text_color(palette.tertiary()))
-        .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(member.repo_name.clone()))
-        .child(status_summary(palette, shell.snapshot.statuses.get(&member.worktree.path)))
-        .on_click(cx.listener(move |this, _, window, cx| {
-            cx.stop_propagation();
-            this.run(Act::OpenWorktree { path: path.clone() }, window, cx)
-        }))
+        .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(member.repo_name.clone()))
+        .children(crate::badges::window_dot(
+            palette,
+            format!("member-window-{key}"),
+            snapshot.windows.get(&path),
+            snapshot.windows_readable,
+        ))
+        .child(div().flex_1())
+        // The lock and the status stay at the edge.
+        .children(crate::badges::ownership(palette, format!("member-lock-{key}"), snapshot.locks.get(&path), now))
+        .child(status_summary(palette, snapshot.statuses.get(&path)))
+        .on_click(cx.listener({
+            let path = path.clone();
+            move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.run(Act::OpenWorktree { path: path.clone() }, window, cx)
+            }
+        }));
+    // The pull request gets its own line, so it is cut short instead of wrapping.
+    let pull = snapshot.pulls.get(&path).and_then(|list| list.first()).map(|pr| {
+        div().pl(pt(18.0)).pb(pt(2.0)).w_full().child(crate::badges::pull_badge(
+            shell,
+            format!("member-pull-{key}"),
+            pr,
+            crate::badges::PullStyle::Line,
+            cx,
+        ))
+    });
+    div().flex().flex_col().gap(pt(1.0)).child(row).children(pull)
 }
 
 /// A pod at a glance.

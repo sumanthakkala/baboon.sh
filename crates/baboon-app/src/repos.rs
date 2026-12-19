@@ -174,7 +174,18 @@ fn worktree_row(shell: &Shell, worktree: &Worktree, cx: &mut Context<Shell>) -> 
             trailing = trailing.child(chip(format!("{running} running"), palette.green()));
         }
     }
-    trailing = trailing.child(crate::pods::status_summary(palette, snapshot.statuses.get(&path)));
+    let now = snapshot.minute as f64 * 60.0;
+    if let Some(pr) = snapshot.pulls.get(&path).and_then(|list| list.first()) {
+        trailing = trailing.child(crate::badges::pull_badge(shell, format!("pull-{path}"), pr, crate::badges::PullStyle::Chip, cx));
+    }
+    trailing = trailing
+        .children(crate::badges::ownership(palette, format!("lock-{path}"), snapshot.locks.get(&path), now))
+        .child(crate::pods::status_summary(palette, snapshot.statuses.get(&path)))
+        .children(crate::badges::window_badge(palette, snapshot.windows.get(&path), snapshot.windows_readable));
+    if pod.is_none() {
+        let target = baboon_core::panes::Target::Worktree { path: path.clone() };
+        trailing = trailing.children(crate::badges::tab_badge(shell, format!("tab-badge-{path}"), &target, cx));
+    }
     let (for_terminal, for_delete) = (path.clone(), path.clone());
     // A fixed trailing group, so the buttons line up on every row: the main checkout keeps
     // the slot its delete button would have.

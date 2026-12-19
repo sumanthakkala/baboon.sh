@@ -48,6 +48,12 @@ pub struct Snapshot {
     pub windows: HashMap<String, baboon_core::windows::WindowState>,
     /// The worktrees whose agent lock was left by a process that is gone.
     pub stale_locks: std::collections::HashSet<String>,
+    /// The agent lock on a worktree, where there is one.
+    pub locks: HashMap<String, LockState>,
+    /// The pull requests opened from a worktree's branch, by its path: open first, then newest.
+    pub pulls: HashMap<String, Vec<baboon_core::github::PullRequest>>,
+    /// Whether the desktop's windows can be read at all.
+    pub windows_readable: bool,
     /// When the picture was taken, to the minute: "5m ago" is worked out against it, and a
     /// finer clock would make every snapshot differ from the last.
     pub minute: i64,
@@ -63,6 +69,7 @@ impl Snapshot {
         let mut past = HashMap::new();
         let mut live = HashMap::new();
         let mut stale_locks = std::collections::HashSet::new();
+        let mut locks = HashMap::new();
         let members = groups.iter().flat_map(|group| &group.pods).flat_map(|pod| &pod.members).map(|member| &member.worktree);
         let spaces: Vec<_> = engine
             .ordered_spaces()
@@ -118,6 +125,9 @@ impl Snapshot {
             past,
             windows: engine.window_states.clone(),
             stale_locks,
+            locks,
+            pulls: engine.reviews.pull_request_lists.clone(),
+            windows_readable: engine.accessibility_trusted,
             minute: (baboon_core::time::now_seconds() / 60.0) as i64,
         }
     }

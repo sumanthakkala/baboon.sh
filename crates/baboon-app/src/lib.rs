@@ -8,6 +8,7 @@
 pub mod app_menu;
 pub mod backdrop;
 pub mod backup_sheets;
+pub mod badges;
 pub mod burn;
 pub mod changes;
 pub mod columns;

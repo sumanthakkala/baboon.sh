@@ -50,6 +50,8 @@ pub fn page(shell: &Shell, target: &Target, worktrees: &[Worktree], width: f32, 
         let path = worktree.path.clone();
         let status = snapshot.statuses.get(&path);
         let running = snapshot.running.get(&path).map(Vec::as_slice).unwrap_or(&[]);
+        let pulls = snapshot.pulls.get(&path).map(Vec::as_slice).unwrap_or(&[]);
+        let (lock, windows) = (snapshot.locks.get(&path), snapshot.windows.get(&path));
 
         let mut body = div().flex().flex_col().gap(pt(4.0));
         if running.is_empty() {
@@ -123,14 +125,31 @@ pub fn page(shell: &Shell, target: &Target, worktrees: &[Worktree], width: f32, 
                         .gap(pt(8.0))
                         .child(icon("box").size(pt(14.0)).text_color(palette.accent))
                         .child(
+                            // The name holds its place; a pull request's words give way first.
                             div()
-                                .flex_1()
-                                .min_w_0()
+                                .flex_none()
+                                .max_w(gpui::relative(0.5))
                                 .truncate()
                                 .text_size(pt(14.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(worktree.repo_name.clone()),
                         )
+                        .child(div().flex_1())
+                        .children(pulls.first().map(|pr| {
+                            crate::badges::pull_badge(shell, format!("card-{index}-pull"), pr, crate::badges::PullStyle::Chip, cx)
+                        }))
+                        // A second pull request from the same branch, by number; rare.
+                        .children(pulls.iter().enumerate().skip(1).map(|(extra, pr)| {
+                            crate::badges::pull_badge(
+                                shell,
+                                format!("card-{index}-pull-{extra}"),
+                                pr,
+                                crate::badges::PullStyle::Compact,
+                                cx,
+                            )
+                        }))
+                        .children(crate::badges::ownership(palette, format!("card-{index}-lock"), lock, now))
+                        .children(crate::badges::window_badge(palette, windows, snapshot.windows_readable))
                         .child(status_line(shell, status)),
                 )
                 .child(

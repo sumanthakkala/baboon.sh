@@ -11,6 +11,7 @@ use crate::menu::MenuItem;
 use crate::pane_drag::{Dragged, PaneDraggable};
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
+use crate::tip::Tipped;
 use baboon_core::changes::{ChangeScope, ChangedFile, DiffSide, TreeRow};
 use baboon_core::live::{LiveItem, Origin};
 use baboon_core::models::Worktree;
@@ -49,6 +50,8 @@ pub fn fold_key(kind: &str, path: &str) -> String {
 pub enum Item {
     SectionHead(Worktree),
     Graph(Worktree),
+    /// A pull request opened from the worktree's branch.
+    Pull(baboon_core::github::PullRequest),
     ChangesHead {
         worktree: Worktree,
         files: u64,
@@ -123,6 +126,12 @@ pub fn items(shell: &Shell, worktrees: &[Worktree]) -> Vec<Item> {
         // A folder git does not own has none of git's rows.
         if worktree.is_repository {
             out.push(Item::Graph(worktree.clone()));
+            // The pull requests opened from this worktree's branch, under the graph they grew
+            // out of: a link at hand from any page of the pod. They never fold, so nothing
+            // above an accordion moves when one opens.
+            for pr in snapshot.pulls.get(path).into_iter().flatten() {
+                out.push(Item::Pull(pr.clone()));
+            }
             let open = shell.folds.contains(&fold_key("changes", path));
             out.push(Item::ChangesHead {
                 worktree: worktree.clone(),
@@ -523,6 +532,49 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
             )
             .pane_draggable(palette, Dragged::page(page.clone(), "Commit Graph"))
             .on_click(open(page, cx))
+            .into_any_element()
+        }
+        Item::Pull(pr) => {
+            let tint = crate::badges::pull_tint(palette, &pr);
+            let body = div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .w_full()
+                .min_w_0()
+                .gap(pt(3.0))
+                .child(crate::badges::pull_pill(palette, &pr))
+                .child(div().w_full().truncate().text_size(pt(11.5)).text_color(palette.secondary()).child(pr.title.clone()))
+                .into_any_element();
+            let (url, link) = (pr.url.clone(), pr.url.clone());
+            let copy = div()
+                .id(SharedString::from(format!("sidebar-pull-link-{index}")))
+                .flex()
+                .items_center()
+                .justify_center()
+                .size_full()
+                .rounded(pt(5.0))
+                .hover(|style| style.bg(palette.primary(0.12)))
+                .child(icon("link").size(pt(11.0)).text_color(palette.secondary()))
+                .tip(palette, "Copy the pull request's link")
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.run(Act::CopyText(link.clone()), window, cx)
+                }))
+                .into_any_element();
+            row(
+                palette,
+                id,
+                m::TWO_LINE_ROW,
+                1,
+                None,
+                icon(crate::badges::pull_glyph(&pr)).size(pt(13.0)).text_color(tint).into_any_element(),
+                body,
+                Some(copy),
+                false,
+            )
+            .tip(palette, format!("#{} {}\n{}\nClick to open on GitHub", pr.number, pr.title, pr.summary()))
+            .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenUrl(url.clone()), window, cx)))
             .into_any_element()
         }
         Item::ChangesHead { worktree, files, open } => {

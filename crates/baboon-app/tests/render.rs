@@ -585,6 +585,93 @@ fn a_row_or_a_tab_dragged_onto_a_pane_becomes_a_tab_there_or_splits_it() {
     assert_eq!(tabs(&mut window), [vec![graph, Page::Overview]]);
 }
 
+/// The busy pod with what GitHub, the agents' locks and the desktop say about its worktrees.
+fn badged(theme: &str) -> Snapshot {
+    use baboon_core::github::{CheckSummary, PullRequest, PullRequestState};
+    use baboon_core::locks::{LockState, Ownership};
+    let mut snapshot = busy(theme);
+    let members = snapshot.groups[0].pods[0].members.clone();
+    let (api, web) = (members[0].worktree.path.clone(), members[1].worktree.path.clone());
+    let pull = |number: u64, title: &str| PullRequest {
+        number,
+        title: title.into(),
+        url: format!("https://github.com/acme/api/pull/{number}"),
+        state: PullRequestState::Open,
+        is_draft: false,
+        review_decision: None,
+        mergeable: None,
+        comments: 0,
+        checks: None,
+        base_ref_name: "main".into(),
+        updated_at: None,
+        head_ref_name: "feature/fix-login".into(),
+        additions: None,
+        deletions: None,
+        changed_files: None,
+    };
+    let first = PullRequest {
+        review_decision: Some("CHANGES_REQUESTED".into()),
+        mergeable: Some("CONFLICTING".into()),
+        comments: 4,
+        checks: Some(CheckSummary { total: 12, passed: 9, failed: 3, pending: 0, rollup: None }),
+        ..pull(482, "Give up the refresh retry after three tries")
+    };
+    let second = PullRequest { state: PullRequestState::Merged, ..pull(471, "Earlier attempt") };
+    let approved = PullRequest {
+        review_decision: Some("APPROVED".into()),
+        is_draft: true,
+        checks: Some(CheckSummary { total: 6, passed: 6, failed: 0, pending: 0, rollup: None }),
+        ..pull(133, "Show the sign-in page when the session has expired")
+    };
+    snapshot.pulls.insert(api.clone(), vec![first, second]);
+    snapshot.pulls.insert(web.clone(), vec![approved]);
+    let owner = |tool: &str, ago: i64| Ownership {
+        session: None,
+        tool: Some(tool.into()),
+        pid: Some(1),
+        started: Some(snapshot.minute * 60 - ago),
+    };
+    snapshot.locks.insert(api.clone(), LockState::Held(owner("Claude Code", 1_200)));
+    snapshot.locks.insert(web.clone(), LockState::Stale(owner("Codex", 90_000)));
+    snapshot.windows_readable = true;
+    snapshot.windows.insert(api, baboon_core::windows::WindowState { open: 1, minimized: 0 });
+    snapshot.windows.insert(web, baboon_core::windows::WindowState { open: 2, minimized: 2 });
+    snapshot
+}
+
+#[test]
+fn a_worktree_wears_its_pull_request_its_lock_and_its_windows_wherever_it_is_shown() {
+    use baboon_app::workbench::sidebar::{items, Item};
+    let snapshot = badged("cursor-dark");
+    let target = pod_target(&snapshot);
+    let pod = target.clone();
+    let worktrees: Vec<_> = snapshot.groups[0].pods[0].members.iter().map(|member| member.worktree.clone()).collect();
+    // On the Pods page: a line under each member, a lock and a window dot beside it.
+    let mut window = Driven::open(1400.0, 880.0, snapshot.clone(), |_| {});
+    window.picture("badges-pods");
+    // In the Workbench: the card's head, and a row under the commit graph for every pull
+    // request of the branch, none for a worktree that has none.
+    window.update(move |shell, cx| {
+        shell.selection.activate_workbench(&pod);
+        cx.notify();
+    });
+    window.settle();
+    let rows = window.read(move |shell| {
+        let rows = items(shell, &worktrees);
+        rows.iter().filter_map(|item| if let Item::Pull(pr) = item { Some(pr.number) } else { None }).collect::<Vec<_>>()
+    });
+    assert_eq!(rows, [482, 471, 133]);
+    window.picture("badges-workbench");
+    // The tile of a pod open as a tab says so on the Repositories page only for a worktree
+    // that is not a pod's; here the rows wear the pull request, the lock and the window word.
+    let mut repos = Driven::open(1400.0, 880.0, with_repositories(snapshot), move |shell| {
+        shell.selection.activate_workbench(&target);
+        shell.selection.show_all_pods();
+        shell.selection.show_main_view(MainView::Repos);
+    });
+    repos.picture("badges-repos");
+}
+
 #[test]
 fn a_strip_tab_dragged_along_the_strip_moves_and_down_into_the_window_opens_beside() {
     let snapshot = busy("cursor-dark");
