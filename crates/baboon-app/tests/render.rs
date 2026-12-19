@@ -5909,6 +5909,19 @@ fn an_overview_card_offers_the_way_back_to_the_pods_branch_and_links_what_an_age
     window.run(baboon_app::Act::OverviewNote);
     window.settle();
     window.picture("overview-card-away");
+    // The sidebar has the same thread, under the graph: a row that opens the pod.
+    let rows = window.read(|shell| {
+        let target = shell.selection.workbench.clone().unwrap();
+        let worktrees = baboon_app::workbench::worktrees(&shell.snapshot, &target);
+        baboon_app::workbench::sidebar::items(shell, &worktrees)
+            .iter()
+            .filter_map(|item| match item {
+                baboon_app::workbench::sidebar::Item::Spinoff { slug, name, .. } => Some((slug.clone(), name.clone())),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(rows, [("child".to_string(), "Child".to_string())]);
 
     // Back to the pod's branch: the worktree is clean and nothing works there.
     window.run(baboon_app::Act::ReturnToPodBranch(parent.clone()));

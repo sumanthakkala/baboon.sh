@@ -53,6 +53,12 @@ pub enum Item {
     Graph(Worktree),
     /// A pull request opened from the worktree's branch.
     Pull(baboon_core::github::PullRequest),
+    /// A pod an agent in the worktree made for itself: a row to reach it.
+    Spinoff {
+        project: uuid::Uuid,
+        slug: String,
+        name: String,
+    },
     ChangesHead {
         worktree: Worktree,
         files: u64,
@@ -154,6 +160,10 @@ pub fn items(shell: &Shell, worktrees: &[Worktree]) -> Vec<Item> {
             // above an accordion moves when one opens.
             for pr in snapshot.pulls.get(path).into_iter().flatten() {
                 out.push(Item::Pull(pr.clone()));
+            }
+            // A worktree an agent here made for itself is a pod of its own: a row to reach it.
+            for (project, slug, name) in snapshot.spinoffs.get(path).into_iter().flatten() {
+                out.push(Item::Spinoff { project: *project, slug: slug.clone(), name: name.clone() });
             }
             let open = shell.folds.contains(&fold_key("changes", path));
             out.push(Item::ChangesHead {
@@ -875,6 +885,46 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
             )
             .tip(palette, format!("#{} {}\n{}\nClick to open on GitHub", pr.number, pr.title, pr.summary()))
             .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenUrl(url.clone()), window, cx)))
+            .into_any_element()
+        }
+        Item::Spinoff { project, slug, name } => {
+            let pod = shell.pod(project, &slug).cloned();
+            let paths: Vec<String> = pod.as_ref().map(|pod| pod.member_paths()).unwrap_or_default();
+            let (go, title) = (slug.clone(), name.clone());
+            row(
+                palette,
+                id,
+                m::TWO_LINE_ROW,
+                1,
+                None,
+                icon("arrow-down").size(pt(13.0)).text_color(palette.accent).into_any_element(),
+                two_lines(palette, name.clone(), "Worktree an agent here made · open it".into(), false),
+                None,
+                false,
+            )
+            .tip(palette, format!("A session in this worktree ran `git worktree add` and made {name}; click to open that pod"))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| {
+                    let reveal = if paths.len() == 1 {
+                        "Reveal in Finder".to_string()
+                    } else {
+                        format!("Reveal {} Worktrees in Finder", paths.len())
+                    };
+                    let mut items = vec![
+                        MenuItem::action(format!("Open {title}"), Act::OpenPod { project, slug: slug.clone() }),
+                        MenuItem::action("Open in Cursor", Act::OpenInCursor(paths.clone())),
+                        MenuItem::Separator,
+                    ];
+                    if let Some(first) = paths.first() {
+                        items.push(MenuItem::action(reveal, Act::RevealInFinder(first.clone())));
+                    }
+                    items.push(MenuItem::action("Copy Path", Act::CopyText(paths.join("\n"))));
+                    this.open_menu(window.mouse_position(), items, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenPod { project, slug: go.clone() }, window, cx)))
             .into_any_element()
         }
         Item::ChangesHead { worktree, files, open } => {
