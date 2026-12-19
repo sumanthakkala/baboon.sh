@@ -206,6 +206,11 @@ pub enum Act {
     },
     RevealInFinder(String),
     CopyText(String),
+    StopProcess {
+        pid: i32,
+        force: bool,
+    },
+    OpenUrl(String),
     SetGraphScope {
         path: String,
         scope: baboon_core::history::Scope,
@@ -265,6 +270,8 @@ pub struct Shell {
     pub talks: std::collections::HashMap<String, crate::conversation::Talk>,
     /// The commit graphs read so far, by worktree.
     pub graphs: std::collections::HashMap<String, crate::graph::Graph>,
+    /// What processes started elsewhere print, by pid, while their page has a tab.
+    pub outputs: std::collections::HashMap<i32, crate::process::Output>,
     pub menu: Option<Menu>,
     /// The filter's field in the top bar.
     pub filter: Entity<TextInput>,
@@ -315,6 +322,7 @@ impl Shell {
             files: Default::default(),
             talks: Default::default(),
             graphs: Default::default(),
+            outputs: Default::default(),
             menu: None,
             filter,
             theme_changed: false,
@@ -663,6 +671,14 @@ impl Shell {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                 return;
             }
+            Act::StopProcess { pid, force } => {
+                self.stop_process(pid, force, cx);
+                return;
+            }
+            Act::OpenUrl(url) => {
+                cx.open_url(&url);
+                return;
+            }
             Act::SetGraphScope { path, scope } => {
                 let graph = self.graphs.entry(path.clone()).or_default();
                 if graph.scope != scope {
@@ -685,6 +701,20 @@ impl Shell {
             Act::Tick => {
                 self.read_talks(cx);
                 self.read_graphs(cx);
+                // An output page that lost its tab stops being followed.
+                let open: std::collections::HashSet<i32> = match self.selection.workbench {
+                    Some(_) => self
+                        .selection
+                        .layout_for(None)
+                        .panes()
+                        .iter()
+                        .flat_map(|pane| {
+                            pane.tabs.iter().filter_map(|page| if let Page::Output { pid } = page { Some(*pid) } else { None })
+                        })
+                        .collect(),
+                    None => Default::default(),
+                };
+                self.outputs.retain(|pid, _| open.contains(pid));
                 // The trees open in the tab showing, and the files its panes show.
                 for path in self.open_trees() {
                     self.read_tree(&path, cx);

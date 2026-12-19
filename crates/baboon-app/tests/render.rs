@@ -1034,6 +1034,78 @@ fn the_commit_graph_draws_lanes_and_a_commit_shows_its_files_and_diff() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+#[test]
+fn a_process_page_says_what_runs_and_its_output_streams_from_the_file_it_writes() {
+    let folder = std::env::temp_dir().join(format!("baboon-app-process-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let log = folder.join("server.log");
+    std::fs::write(&log, "booting\n").unwrap();
+    // A child of this test, printing into a file as a server started with `> log` does.
+    let script = "echo ready on 4010; sleep 0.4; printf '\\033[32mGET /health 200\\033[0m\\n'; sleep 30";
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", script])
+        .stdout(std::fs::OpenOptions::new().append(true).open(&log).unwrap())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id() as i32;
+    let mut snapshot = busy("cursor-dark");
+    let api = snapshot.running.keys().next().unwrap().clone();
+    // The fixture's server, started elsewhere, becomes that child.
+    let item =
+        snapshot.running.get_mut(&api).unwrap().iter_mut().find(|item| item.origin == Origin::Elsewhere && item.process.is_some()).unwrap();
+    let process = item.process.as_mut().unwrap();
+    (process.pid, process.name, process.arguments, process.listening_ports) =
+        (pid, "sh".into(), vec!["/bin/sh".into(), "-c".into(), "serve".into()], vec![4010]);
+    let target = pod_target(&snapshot);
+    let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+    window.run(baboon_app::Act::Open { page: Page::Process { pid }, beside: false });
+    window.picture("process");
+    // Its output: found in the file, the end of what was there first, then what is written.
+    window.run(baboon_app::Act::Open { page: Page::Output { pid }, beside: false });
+    window.until("where it prints", move |shell| shell.outputs.get(&pid).is_some_and(|output| output.found.is_some()));
+    let found = window.update(move |shell, _| shell.outputs[&pid].found.clone().unwrap());
+    assert_eq!(found.files.len(), 1);
+    assert!(found.files[0].ends_with("server.log"), "{:?}", found.files);
+    let text = |window: &mut Driven| {
+        window.update(move |shell, cx| {
+            let frame = shell.outputs[&pid].view.as_ref().unwrap().read(cx).frame();
+            frame
+                .rows
+                .iter()
+                .map(|row| row.iter().map(|run| run.text.as_str()).collect::<String>().trim_end().to_string())
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+        })
+    };
+    let started = std::time::Instant::now();
+    loop {
+        window.settle();
+        let lines = text(&mut window);
+        if lines == ["booting", "ready on 4010", "GET /health 200"] {
+            break;
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(15), "the output so far: {lines:?}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    window.picture("process-output");
+    // Stopping asks the process to end; it is this test's own child.
+    window.run(baboon_app::Act::StopProcess { pid, force: false });
+    let ended = (0..300).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        child.try_wait().ok().flatten().is_some()
+    });
+    assert!(ended, "the child was asked to stop");
+    // With its tab closed, the page's follower is let go of.
+    let pane = window.read(|shell| shell.selection.layout_for(None).panes()[0].id);
+    window.run(baboon_app::Act::ClosePaneTab { pane, page: Page::Output { pid } });
+    window.run(baboon_app::Act::Tick);
+    assert!(!window.read(move |shell| shell.outputs.contains_key(&pid)));
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 fn render(name: &str, width: f32, height: f32, snapshot: Snapshot, prepare: impl FnOnce(&mut Shell) + 'static) {
     Driven::open(width, height, snapshot, prepare).picture(name);
 }

@@ -16,6 +16,7 @@ pub mod input;
 pub mod markdown;
 pub mod menu;
 pub mod pods;
+pub mod process;
 pub mod shell;
 pub mod store;
 pub mod tabstrip;

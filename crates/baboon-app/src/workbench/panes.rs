@@ -4,11 +4,10 @@
 
 use super::sidebar::live_glyph;
 use super::{live_item, page_title};
-use crate::controls::empty_state;
 use crate::icons::icon;
 use crate::menu::MenuItem;
 use crate::shell::{Act, Shell};
-use crate::theme::{pt, Palette};
+use crate::theme::pt;
 use baboon_core::live::Face;
 use baboon_core::models::Worktree;
 use baboon_core::panes::{Axis, Geometry, Layout, MenuLine, Page, Pane, Target};
@@ -295,10 +294,6 @@ fn face_bar(shell: &Shell, pane: &Pane, item: &baboon_core::live::LiveItem, cx: 
     )
 }
 
-fn on_its_way(palette: &Palette, glyph: &'static str, title: &str, message: &str) -> AnyElement {
-    empty_state(palette, glyph, title, message, None).size_full().into_any_element()
-}
-
 #[allow(clippy::too_many_arguments)]
 fn content(
     shell: &Shell,
@@ -310,12 +305,10 @@ fn content(
     window: &mut Window,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
-    let palette = &shell.palette;
     let page = &pane.page;
     if *page == Page::Overview {
         return super::overview::page(shell, target, worktrees, width, cx);
     }
-    let title = page_title(&shell.snapshot, worktrees, page);
     let live = live_item(&shell.snapshot, worktrees, page);
     // A running thing's page wears the face bar; what is under it is that much shorter.
     let height = if live.is_some() { height - FACE_BAR } else { height };
@@ -323,8 +316,8 @@ fn content(
         Page::Overview => unreachable!("handled above"),
         Page::Agent { id } => crate::conversation::page(shell, id, worktrees, cx),
         Page::Terminal { id } => crate::terminal::page(shell, &id.to_string(), width, height, window, cx),
-        Page::Output { .. } => on_its_way(palette, "terminal", &title, "What this process prints is on its way in the Rust app."),
-        Page::Process { .. } => on_its_way(palette, "gear", &title, "The process page is on its way in the Rust app."),
+        Page::Output { pid } => crate::process::output_page(shell, *pid, worktrees, width, height, window, cx),
+        Page::Process { pid } => crate::process::page(shell, *pid, worktrees, cx),
         Page::Changes { path } => crate::changes::page(shell, path, width, cx),
         Page::File { path } => crate::files::page(shell, path, worktrees, cx),
         Page::Graph { path } => crate::graph::page(shell, path, height, cx),
