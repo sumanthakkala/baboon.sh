@@ -728,6 +728,36 @@ fn badged(theme: &str) -> Snapshot {
     snapshot
 }
 
+/// Without Accessibility the Pods page says so, and Reset & Grant Again runs the reset off the
+/// window's thread, never twice at once. Under test the reset is a counter.
+#[test]
+fn the_accessibility_banner_resets_an_older_builds_grant_once_per_click() {
+    let mut snapshot = badged("cursor-dark");
+    snapshot.windows_readable = false;
+    let runs = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = runs.clone();
+    let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| {
+        shell.asks_accessibility = true;
+        shell.accessibility_reset = Some(std::sync::Arc::new(move || {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }));
+    });
+    window.picture("accessibility-banner");
+    // While one is at work a click starts nothing.
+    window.update(|shell, _| shell.resetting_accessibility = true);
+    window.run(baboon_app::Act::ResetAccessibility);
+    window.settle();
+    assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 0);
+    window.update(|shell, _| shell.resetting_accessibility = false);
+    window.run(baboon_app::Act::ResetAccessibility);
+    window.until("the reset to end", |shell| !shell.resetting_accessibility);
+    assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+    // With nothing to run (every test but this one) the click is nothing at all.
+    window.update(|shell, _| shell.accessibility_reset = None);
+    window.run(baboon_app::Act::ResetAccessibility);
+    assert!(window.read(|shell| !shell.resetting_accessibility));
+}
+
 #[test]
 fn a_worktree_wears_its_pull_request_its_lock_and_its_windows_wherever_it_is_shown() {
     use baboon_app::workbench::sidebar::{items, Item};

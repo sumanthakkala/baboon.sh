@@ -98,6 +98,15 @@ fn main() {
                 });
                 shell.sounds = true;
                 shell.asks_accessibility = true;
+                // Reset & Grant Again: macOS forgets what it holds for this identifier (an
+                // older build's signature), then System Settings opens for the new grant.
+                shell.accessibility_reset = Some(std::sync::Arc::new(|| {
+                    let wait = std::time::Duration::from_secs(20);
+                    let _ =
+                        baboon_core::shell::run("/usr/bin/tccutil", &["reset", "Accessibility", baboon_ipc::BUNDLE_IDENTIFIER], None, wait);
+                    let settings = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+                    let _ = baboon_core::shell::run("/usr/bin/open", &[settings], None, wait);
+                }));
                 // The pets' choices are their own each launch, and their clock runs here only.
                 let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |since| since.as_nanos() as u64);
                 shell.pets = baboon_app::pets::PetsView::new(&shell.snapshot.pets, seed);

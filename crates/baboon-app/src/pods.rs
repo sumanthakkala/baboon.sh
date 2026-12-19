@@ -203,11 +203,21 @@ pub(crate) fn accessibility_banner(shell: &Shell, cx: &mut Context<Shell>) -> Op
             "lock",
             palette.accent,
             "Allow Accessibility access to toggle Cursor windows".to_string(),
-            "Click Grant…, switch on Baboon.sh in System Settings, then Re-check.",
+            "Click Grant…, switch on Baboon.sh in System Settings, then Re-check. If the switch is already on and this banner stays, macOS remembers an older build of the app: use Reset & Grant Again.",
             vec![
                 pill_button(palette, "accessibility-grant", None, "Grant…", true)
                     .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenUrl(settings.into()), window, cx)))
                     .into_any_element(),
+                pill_button(
+                    palette,
+                    "accessibility-reset",
+                    None,
+                    if shell.resetting_accessibility { "Resetting…" } else { "Reset & Grant Again" },
+                    false,
+                )
+                .when(shell.resetting_accessibility, |this| this.opacity(0.5))
+                .on_click(cx.listener(|this, _, window, cx| this.run(Act::ResetAccessibility, window, cx)))
+                .into_any_element(),
                 pill_button(palette, "accessibility-recheck", None, "Re-check", false)
                     .on_click(cx.listener(|this, _, window, cx| this.run(Act::Refresh, window, cx)))
                     .into_any_element(),

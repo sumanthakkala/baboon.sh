@@ -352,6 +352,8 @@ pub enum Act {
         force: bool,
     },
     OpenUrl(String),
+    /// Forgets the Accessibility grant macOS holds for an older build, then asks again.
+    ResetAccessibility,
     SetGraphScope {
         path: String,
         scope: baboon_core::history::Scope,
@@ -498,6 +500,10 @@ pub struct Shell {
     /// Whether the Pods page asks for Accessibility access while it is missing: only the app
     /// itself can be granted it.
     pub asks_accessibility: bool,
+    /// What Reset & Grant Again runs, off the window's thread: the system's own reset for
+    /// this app's identifier, then System Settings. Real only in the app.
+    pub accessibility_reset: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    pub resetting_accessibility: bool,
     /// The alerts taken, the latest last: what a test reads back.
     pub heard: Vec<baboon_core::attention::Alert>,
     pub(crate) looking: crate::alerts::Looking,
@@ -626,6 +632,8 @@ impl Shell {
             quits: false,
             sounds: false,
             asks_accessibility: false,
+            accessibility_reset: None,
+            resetting_accessibility: false,
             heard: Vec::new(),
             looking: Default::default(),
             settings: crate::settings::SettingsView::default(),
@@ -1387,6 +1395,25 @@ impl Shell {
             Act::OpenUrl(url) => {
                 cx.open_url(&url);
                 return;
+            }
+            Act::ResetAccessibility => {
+                let Some(reset) = self.accessibility_reset.clone() else { return };
+                if self.resetting_accessibility {
+                    return;
+                }
+                self.resetting_accessibility = true;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().spawn(async move { reset() }).await;
+                    let _ = this.update(cx, |shell: &mut Shell, cx| {
+                        shell.resetting_accessibility = false;
+                        // Whether the windows can be read now is the scan's to say.
+                        shell.ask(|api| {
+                            api.refresh_activity(true);
+                        });
+                        cx.notify();
+                    });
+                })
+                .detach();
             }
             Act::SetGraphScope { path, scope } => {
                 let graph = self.graphs.entry(path.clone()).or_default();

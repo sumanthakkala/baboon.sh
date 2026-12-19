@@ -222,7 +222,7 @@ pub struct Updater {
 
 impl Default for Updater {
     fn default() -> Updater {
-        Updater { repo: "sumanthakkala/baboon-rs".into(), bundle_identifier: "sh.baboon.app".into(), app_name: "Baboon.sh".into() }
+        Updater { repo: "sumanthakkala/baboon.sh".into(), bundle_identifier: "sh.baboon.app.rust".into(), app_name: "Baboon.sh".into() }
     }
 }
 
