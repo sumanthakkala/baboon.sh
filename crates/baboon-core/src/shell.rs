@@ -133,6 +133,30 @@ pub fn run(program: &str, args: &[&str], cwd: Option<&str>, timeout: Duration) -
     run_with_input(program, args, cwd, None, timeout)
 }
 
+thread_local! {
+    /// The flag of the operation this thread is running, when it is running one.
+    static CANCEL: std::cell::RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn cancel_flag() -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+    CANCEL.with(|slot| slot.borrow().clone())
+}
+
+/// Runs `work` as an operation Abort can stop: while it runs, every command this thread starts
+/// through `run` is killed once `flag` is set rather than waited out, and none is started after.
+/// The flag in force before is put back when `work` returns.
+pub fn with_cancel<T>(flag: std::sync::Arc<std::sync::atomic::AtomicBool>, work: impl FnOnce() -> T) -> T {
+    struct Restore(Option<std::sync::Arc<std::sync::atomic::AtomicBool>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let before = self.0.take();
+            CANCEL.with(|slot| *slot.borrow_mut() = before);
+        }
+    }
+    let _restore = Restore(CANCEL.with(|slot| slot.borrow_mut().replace(flag)));
+    work()
+}
+
 /// `run`, with text for the command's standard input. It is written on a thread of its own and
 /// the pipe closed after it, so a command that answers before it has read everything, or never
 /// reads at all, cannot hold the caller.
@@ -143,6 +167,10 @@ pub fn run_with_input(
     input: Option<&str>,
     timeout: Duration,
 ) -> std::io::Result<ShellResult> {
+    let cancel = cancel_flag();
+    if cancel.as_ref().is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst)) {
+        return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "Aborted"));
+    }
     let _permit = Permit::take();
     let mut command = Command::new(program);
     command.args(args).stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -170,6 +198,10 @@ pub fn run_with_input(
         }
         if Instant::now() >= deadline {
             timed_out = true;
+            let _ = child.kill();
+            break child.wait()?;
+        }
+        if cancel.as_ref().is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst)) {
             let _ = child.kill();
             break child.wait()?;
         }

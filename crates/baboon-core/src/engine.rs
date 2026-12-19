@@ -370,6 +370,19 @@ impl Engine {
     /// Makes a pod: a worktree per repository on one branch. Each repository is a step; one
     /// that fails does not stop the others. A creation that makes no worktree leaves no pod.
     pub fn create_pod(&mut self, project_id: Uuid, request: &PodRequest) -> Vec<Step> {
+        self.create_pod_logged(project_id, request, &crate::operations::Log::silent())
+    }
+
+    /// `create_pod` as an operation: its steps written to `log` as they happen, Abort honoured
+    /// at each repository and reaching the command under way. An aborted creation keeps the
+    /// worktrees it made; one that made none leaves nothing behind.
+    pub fn create_pod_logged(&mut self, project_id: Uuid, request: &PodRequest, log: &crate::operations::Log) -> Vec<Step> {
+        let steps = shell::with_cancel(log.token(), || self.create_pod_steps(project_id, request, log));
+        log.mirror(&steps);
+        steps
+    }
+
+    fn create_pod_steps(&mut self, project_id: Uuid, request: &PodRequest, log: &crate::operations::Log) -> Vec<Step> {
         let mut steps: Vec<Step> = request.repos.iter().map(|r| Step::new(r.name.clone())).collect();
         let Some(project) = self.state.projects.iter().find(|p| p.id == project_id).cloned() else {
             for step in &mut steps {
@@ -384,6 +397,15 @@ impl Engine {
             let reason = format!("Not made: {problem}.");
             for step in &mut steps {
                 step.fail(reason.clone());
+            }
+            return steps;
+        }
+
+        // Aborted before it began: nothing is asked of git, whose refusal to run would read
+        // as a repository with no commits.
+        if log.is_cancelled() {
+            for step in &mut steps {
+                step.status = StepStatus::Failed("Aborted".into());
             }
             return steps;
         }
@@ -411,7 +433,12 @@ impl Engine {
             if unborn[i] {
                 continue;
             }
+            if log.is_cancelled() {
+                steps[i].status = StepStatus::Failed("Aborted".into());
+                continue;
+            }
             steps[i].status = StepStatus::Running;
+            log.mirror(&steps);
             let repo_path = project.repo_path(&repo.name);
             let worktree_path = project.worktree_path(&repo.name, &request.slug);
             if project.fetch_before_create {
