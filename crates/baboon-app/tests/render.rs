@@ -3726,12 +3726,19 @@ fn the_reviews_pane_keeps_who_is_watched_the_standing_instructions_and_ends_a_lo
     let added = window.read(|shell| shell.review_settings().add_ons[1].id.clone());
     let (title, text) = window.read(|shell| shell.settings.review.fields[&added].clone());
     // Typing is what changes it: the keys go through the fields.
-    for (field, typed) in [(&title, "Be brief"), (&text, "Keep the review under ten lines.")] {
-        window.update(|_, cx| field.update(cx, |input, cx| input.set_text("", cx)));
-        let handle = window.update(|_, cx| gpui::Focusable::focus_handle(field.read(cx), cx));
-        window.focus(&handle);
-        window.type_text(typed);
-    }
+    window.update(|_, cx| title.update(cx, |input, cx| input.set_text("", cx)));
+    let handle = window.update(|_, cx| gpui::Focusable::focus_handle(title.read(cx), cx));
+    window.focus(&handle);
+    window.type_text("Be brief");
+    // What the agent is told is a field of several lines: Return starts a new one.
+    window.update(|_, cx| text.update(cx, |area, cx| area.set_text("", cx)));
+    let handle = window.update(|_, cx| gpui::Focusable::focus_handle(text.read(cx), cx));
+    window.focus(&handle);
+    window.type_text("Keep the review under ten lines.");
+    window.keys("enter");
+    window.type_text("No praise.");
+    assert_eq!(window.update(|_, cx| text.read(cx).text().to_string()), "Keep the review under ten lines.\nNo praise.");
+    window.keys("backspace backspace backspace backspace backspace backspace backspace backspace backspace backspace backspace");
     window.run(baboon_app::Act::ReviewPane(ReviewPaneAct::InstructionDefault(added.clone())));
     window.until("the instruction to be kept", |_| {
         let one = kept()["addOns"][1].clone();

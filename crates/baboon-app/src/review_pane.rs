@@ -57,7 +57,7 @@ pub struct ReviewPane {
     pub person: Option<Entity<TextInput>>,
     pub team: Option<Entity<TextInput>>,
     /// Each instruction's name and text, by its id.
-    pub fields: HashMap<String, (Entity<TextInput>, Entity<TextInput>)>,
+    pub fields: HashMap<String, (Entity<TextInput>, Entity<crate::textarea::TextArea>)>,
     /// People and teams the pull requests read so far name.
     pub candidates: (Vec<String>, Vec<String>),
     asked_candidates: bool,
@@ -152,10 +152,20 @@ impl Shell {
             if self.settings.review.fields.contains_key(&one.id) {
                 continue;
             }
-            let (title, text) = (field("Name", &one.title, cx), field("What the agent is told", &one.text, cx));
-            for (input, is_title) in [(&title, true), (&text, false)] {
+            let title = field("Name", &one.title, cx);
+            // What the agent is told runs to several lines: Return starts a new one.
+            let text = cx.new(|cx| {
+                let mut area = crate::textarea::TextArea::new("What the agent is told", cx);
+                area.inks = crate::textarea::Inks { placeholder: hint, caret, selection, ..Default::default() };
+                area.markdown = false;
+                area.max_rows = 5;
+                area.return_adds_line = true;
+                area.set_text(&one.text, cx);
+                area
+            });
+            for is_title in [true, false] {
                 let id = one.id.clone();
-                let subscription = cx.subscribe(input, move |this: &mut Shell, _, event: &InputEvent, cx| {
+                let typed = move |this: &mut Shell, event: &InputEvent, cx: &mut Context<Shell>| {
                     if let InputEvent::Changed(value) = event {
                         let (id, value) = (id.clone(), value.clone());
                         this.change_review(
@@ -171,7 +181,12 @@ impl Shell {
                             cx,
                         );
                     }
-                });
+                };
+                let subscription = if is_title {
+                    cx.subscribe(&title, move |this: &mut Shell, _, event: &InputEvent, cx| typed(this, event, cx))
+                } else {
+                    cx.subscribe(&text, move |this: &mut Shell, _, event: &InputEvent, cx| typed(this, event, cx))
+                };
                 self.settings.review.subscriptions.push(subscription);
             }
             self.settings.review.fields.insert(one.id.clone(), (title, text));
@@ -463,7 +478,19 @@ fn instruction(shell: &Shell, one: &AddOn, cx: &mut Context<Shell>) -> AnyElemen
                         })),
                 ),
         )
-        .children(fields.map(|(_, text)| field_box(palette, text).flex_none().w_full()))
+        .children(fields.map(|(_, text)| {
+            div()
+                .w_full()
+                .min_h(pt(54.0))
+                .px(pt(8.0))
+                .py(pt(6.0))
+                .rounded(pt(6.0))
+                .bg(palette.primary(0.05))
+                .border_1()
+                .border_color(palette.primary(0.12))
+                .text_size(pt(12.5))
+                .child(text.clone())
+        }))
         .into_any_element()
 }
 
@@ -524,7 +551,8 @@ pub fn view(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             shell,
             Flag::Me,
             watch.me,
-            "You".into(),
+            // The account's login, once the queue has been read with it.
+            if shell.pulls.board.viewer.is_empty() { "You".into() } else { format!("You ({})", shell.pulls.board.viewer) },
             Some("The GitHub account Baboon.sh signs in with, asked directly or through one of its teams"),
             cx,
         ))
@@ -579,7 +607,23 @@ pub fn view(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         list = list.child(note(palette, "None yet. Tick the box in the Review sheet, or right-click a pull request you have reviewed."));
     }
     // The newest first.
-    list.children(review.loops.iter().rev().map(|one| loop_row(shell, one, cx)))
+    list = list.children(review.loops.iter().rev().map(|one| loop_row(shell, one, cx)));
+    // The queue could not be read: said here, where what is watched is chosen.
+    if let Some(error) = &shell.pulls.board.queue_error {
+        list = list.child(
+            div()
+                .flex()
+                .items_start()
+                .gap(pt(8.0))
+                .px(pt(14.0))
+                .py(pt(8.0))
+                .text_size(pt(12.5))
+                .text_color(palette.orange())
+                .child(icon("warning").size(pt(12.0)).flex_none().mt(pt(2.0)).text_color(palette.orange()))
+                .child(div().min_w_0().child(error.clone())),
+        );
+    }
+    list
 }
 
 #[cfg(test)]
