@@ -44,6 +44,10 @@ pub struct Snapshot {
     pub running: HashMap<String, Vec<LiveItem>>,
     /// A worktree's ended sessions, most recent first; absent where there are none.
     pub past: HashMap<String, Vec<Session>>,
+    /// Cursor's windows on a worktree, by its path; empty until the desktop has been read.
+    pub windows: HashMap<String, baboon_core::windows::WindowState>,
+    /// The worktrees whose agent lock was left by a process that is gone.
+    pub stale_locks: std::collections::HashSet<String>,
     /// When the picture was taken, to the minute: "5m ago" is worked out against it, and a
     /// finer clock would make every snapshot differ from the last.
     pub minute: i64,
@@ -58,6 +62,7 @@ impl Snapshot {
         let mut running = HashMap::new();
         let mut past = HashMap::new();
         let mut live = HashMap::new();
+        let mut stale_locks = std::collections::HashSet::new();
         let members = groups.iter().flat_map(|group| &group.pods).flat_map(|pod| &pod.members).map(|member| &member.worktree);
         let spaces: Vec<_> = engine
             .ordered_spaces()
@@ -72,6 +77,13 @@ impl Snapshot {
                 continue;
             }
             worktrees.insert(path.clone(), worktree.clone());
+            let lock = engine.lock(path);
+            if *lock != LockState::Unlocked {
+                locks.insert(path.clone(), lock.clone());
+            }
+            if matches!(lock, LockState::Stale(_)) {
+                stale_locks.insert(path.clone());
+            }
             if let Some(status) = engine.status(path) {
                 statuses.insert(path.clone(), status.clone());
             }
@@ -104,6 +116,8 @@ impl Snapshot {
             worktrees,
             running,
             past,
+            windows: engine.window_states.clone(),
+            stale_locks,
             minute: (baboon_core::time::now_seconds() / 60.0) as i64,
         }
     }

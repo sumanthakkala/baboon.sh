@@ -208,6 +208,8 @@ pub enum Act {
         beside: bool,
         keep: bool,
     },
+    /// A pod's menu: its windows, its folders, a repository to add, its name.
+    Pod(crate::pod_menu::PodAct),
     /// The window's columns: open to the side, show, split, close.
     Column(crate::columns::ColumnAct),
     /// Starts naming a new file or folder in a folder of a tree.
@@ -358,6 +360,8 @@ pub struct Shell {
     pub divider_drag: Option<DividerDrag>,
     /// A divider between two of the window's columns, held.
     pub column_drag: Option<crate::columns::ColumnDrag>,
+    /// A pod being named again.
+    pub rename: Option<crate::pod_menu::Rename>,
     /// The width of the column a main page is being drawn in, while it is drawn; none unsplit.
     pub page_width: std::cell::Cell<Option<f32>>,
     /// What the window holds about each worktree's changes, by the worktree's path.
@@ -418,6 +422,7 @@ impl Shell {
             focus_terminal: None,
             divider_drag: None,
             column_drag: None,
+            rename: None,
             page_width: std::cell::Cell::new(None),
             sheet: None,
             operations: Default::default(),
@@ -673,7 +678,7 @@ impl Shell {
     }
 
     pub fn open_menu(&mut self, position: Point<Pixels>, items: Vec<MenuItem>, cx: &mut Context<Self>) {
-        self.menu = Some(Menu { position, items });
+        self.menu = Some(Menu { position, items, open: None });
         cx.notify();
     }
 
@@ -851,6 +856,10 @@ impl Shell {
                 self.load_file(&path, cx);
                 let page = Page::file(&path);
                 self.panes(|layout| layout.display(&page, beside, !keep));
+            }
+            Act::Pod(act) => {
+                self.pod_act(act, window, cx);
+                return;
             }
             Act::Column(act) => {
                 self.column_act(act, window, cx);
@@ -1314,6 +1323,7 @@ impl Render for Shell {
             .children(crate::project_sheet::overlay(self, cx))
             .children(crate::jump::overlay(self, cx))
             .children(crate::indicators::overlay(self, cx))
+            .children(crate::pod_menu::overlay(self, cx))
             .children(self.menu.as_ref().map(|menu| crate::menu::overlay(menu, &palette, cx)))
     }
 }

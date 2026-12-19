@@ -1274,6 +1274,105 @@ fn a_new_file_is_named_in_the_tree_made_with_its_folders_and_opened() {
 }
 
 #[test]
+fn a_pods_menu_lists_its_windows_its_members_and_its_end_and_renames_in_a_field() {
+    use baboon_app::menu::MenuItem;
+    use baboon_app::pod_menu::{self, PodAct};
+    let mut snapshot = busy("cursor-dark");
+    let pod = snapshot.groups[0].pods.iter().find(|pod| pod.slug == "fix-login").cloned().expect("the busy pod");
+    let paths = pod.member_paths();
+    // Cursor has one window on the first member, minimized; none on the second.
+    snapshot.windows.insert(paths[0].clone(), baboon_core::windows::WindowState { open: 1, minimized: 1 });
+    snapshot.stale_locks.insert(paths[1].clone());
+    let mut window = Driven::open(1400.0, 900.0, snapshot, |_| {});
+    let titles = |items: &[MenuItem]| items.iter().map(|item| item.title().to_string()).collect::<Vec<_>>();
+    let items = window.read(|shell| pod_menu::pod(shell, &pod));
+    assert_eq!(
+        titles(&items),
+        [
+            "Open Workbench",
+            "",
+            "Bring to Front",
+            "Restore Windows",
+            "Close Windows",
+            "Open Again in Cursor",
+            "Open a Terminal in Each Worktree",
+            "Reveal 2 Worktrees in Finder",
+            "",
+            "Unpin",
+            "",
+            "api",
+            "web",
+            "",
+            "Open ENG-412 in Linear",
+            "",
+            "Rename…",
+            "Copy Branch Name",
+            "",
+            "Delete Pod…",
+        ]
+    );
+    // Each member is a submenu of its own: its window as it stands, its folder, its lock.
+    let inner = |name: &str| match items.iter().find(|item| item.title() == name) {
+        Some(MenuItem::Submenu { items, .. }) => titles(items),
+        other => panic!("{name} is not a submenu: {other:?}"),
+    };
+    assert_eq!(
+        inner("api"),
+        [
+            "Bring to Front",
+            "Restore Window",
+            "Close Window",
+            "Open Again in Cursor",
+            "",
+            "Reveal in Finder",
+            "Open in Terminal",
+            "Copy Path",
+            "",
+            "Remove from Pod…"
+        ]
+    );
+    assert_eq!(
+        inner("web"),
+        ["Open in Cursor", "", "Reveal in Finder", "Open in Terminal", "Copy Path", "Remove Leftover Lock", "", "Remove from Pod…"]
+    );
+
+    // The menu on screen, a member's submenu open beside it.
+    let at = items.iter().position(|item| item.title() == "web").unwrap();
+    let shown = items.clone();
+    window.update(move |shell, cx| {
+        shell.open_menu(gpui::point(px(300.0), px(200.0)), shown, cx);
+        shell.menu.as_mut().unwrap().open = Some(at);
+    });
+    window.picture("pod-menu");
+    // A press on a row of the submenu runs it and puts the menu away.
+    window.update(|shell, _| shell.menu.as_mut().unwrap().open = Some(11));
+    window.picture("pod-menu-api");
+
+    // Rename opens a field holding the name; Return hands it over and the field goes.
+    window.run(baboon_app::Act::Pod(PodAct::Rename { project: pod.project_id, slug: pod.slug.clone() }));
+    assert!(window.read(|shell| shell.menu.is_none()));
+    let held = window.update(|shell, cx| shell.rename.as_ref().map(|rename| rename.input.read(cx).text().to_string()));
+    assert_eq!(held.as_deref(), Some("Fix the login loop on expired sessions"));
+    window.picture("pod-rename");
+    window.keys("escape");
+    assert!(window.read(|shell| shell.rename.is_none()), "Esc is a change of mind");
+    window.run(baboon_app::Act::Pod(PodAct::Rename { project: pod.project_id, slug: pod.slug.clone() }));
+    window.type_text("Login loop");
+    window.keys("enter");
+    assert!(window.read(|shell| shell.rename.is_none()));
+
+    // A pod whose folders are gone can only be forgotten; one with no window opens in Cursor.
+    let mut gone = pod.clone();
+    gone.members.clear();
+    let end = window.read(|shell| pod_menu::pod(shell, &gone));
+    assert_eq!(end.last().map(|item| item.title().to_string()).as_deref(), Some("Forget Pod"));
+    assert!(matches!(
+        end.iter().find(|item| item.title() == "Open a Terminal in Each Worktree"),
+        Some(MenuItem::Action { enabled: false, .. })
+    ));
+}
+
+#[test]
 fn the_window_splits_into_columns_and_a_press_in_one_makes_it_the_selection() {
     use baboon_app::columns::ColumnAct;
     use baboon_core::window::ColumnContent;
@@ -2551,7 +2650,12 @@ fn docked_apps_keep_their_windows_over_their_panes_only_while_locked_and_showing
     window.run(baboon_app::Act::Docked(DockedAct::TopBar { id: "test.mail".into(), on: true }));
     window.run(baboon_app::Act::Docked(DockedAct::Quit { id: "test.mail".into(), force: false }));
     window.until("the quit", |_| said(&asked, "quit Mail false") == 1);
-    let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(base.join("home/state.json")).unwrap()).unwrap();
+    // The settings are written behind the window: wait for the file to say so.
+    let read = || -> serde_json::Value {
+        std::fs::read(base.join("home/state.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    };
+    window.until("the top bar choice to be kept", |_| read()["settings"]["dockedApps"]["topBar"] == json!(["test.mail"]));
+    let kept = read();
     let docked = &kept["settings"]["dockedApps"];
     assert_eq!((docked["locked"].clone(), docked["topBar"].clone()), (json!(false), json!(["test.mail"])));
     assert_eq!(docked["apps"].as_array().map(Vec::len), Some(2));

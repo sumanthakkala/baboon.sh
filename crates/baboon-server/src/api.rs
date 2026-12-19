@@ -71,6 +71,15 @@ pub struct Api {
 
 type Args = Map<String, Value>;
 
+/// What to do with the windows Cursor has on some folders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowsMove {
+    Front,
+    Minimize,
+    Restore,
+    Close,
+}
+
 /// One row of the Pull Requests page.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PullRow {
@@ -902,6 +911,23 @@ impl Api {
     pub fn open_in_cursor(&mut self, paths: &[String]) -> Result<(), String> {
         let open_terminal = self.engine.cursor_settings().open_terminal_on_launch;
         self.cursor()?.open_all(paths, open_terminal)?;
+        self.refresh_windows(true);
+        Ok(())
+    }
+
+    /// Cursor's windows on these folders, moved as asked; then a fresh look at them.
+    pub fn drive_windows(&mut self, paths: &[String], what: WindowsMove) -> Result<(), String> {
+        let cursor = self.cursor()?;
+        match what {
+            WindowsMove::Front => cursor.bring_to_front(paths),
+            WindowsMove::Minimize => cursor.minimize_all(paths),
+            WindowsMove::Restore => cursor.restore_all(paths),
+            WindowsMove::Close => {
+                cursor.close_all(paths);
+                // Closing takes a moment to show in the window list.
+                std::thread::sleep(std::time::Duration::from_millis(800));
+            }
+        }
         self.refresh_windows(true);
         Ok(())
     }

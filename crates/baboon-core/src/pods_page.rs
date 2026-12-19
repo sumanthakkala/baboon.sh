@@ -371,6 +371,24 @@ impl Engine {
         true
     }
 
+    /// Forgets a pod whose folders are gone: its record leaves the file, and the pod with no
+    /// folder leaves the scan in hand. False when there was no record to forget.
+    pub fn forget_pod_record(&mut self, project: uuid::Uuid, slug: &str) -> bool {
+        let before = self.state.pods.len();
+        self.state.pods.retain(|record| !(record.project_id == project && record.slug == slug));
+        if self.state.pods.len() == before {
+            return false;
+        }
+        self.save_quietly();
+        if let Some(scan) = self.scans.get_mut(&project) {
+            scan.pods.retain(|pod| !(pod.slug == slug && pod.is_missing_on_disk()));
+            for pod in scan.pods.iter_mut().filter(|pod| pod.slug == slug) {
+                pod.record = None;
+            }
+        }
+        true
+    }
+
     /// The projects the Pods and Repositories views list: the selected one alone, or every
     /// project when the scope is "All projects".
     pub fn projects_in_scope(&self) -> Vec<&Project> {
@@ -510,6 +528,10 @@ mod tests {
             assert!(engine.rename_pod(project, &slug, " "));
             assert_eq!(engine.pod(&slug).unwrap().name(), slug, "cleared: the slug again");
             assert!(Engine::open(engine.data_dir()).unwrap().state.pods.iter().any(|record| record.slug == slug && record.pinned));
+            // Forgetting takes the record out of the file; a pod with folders is still a pod.
+            assert!(engine.forget_pod_record(project, &slug) && !engine.forget_pod_record(project, &slug));
+            assert!(!Engine::open(engine.data_dir()).unwrap().state.pods.iter().any(|record| record.slug == slug));
+            assert!(engine.pod(&slug).is_some_and(|pod| !pod.is_pinned()));
         }
         assert!(!engine.set_pod_pinned(project, "no-such-pod", true));
         assert_eq!(

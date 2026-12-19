@@ -246,6 +246,12 @@ impl TextInput {
         self.select_to(self.next_word(self.cursor()), window, cx);
     }
 
+    /// The whole text selected, as a field does that opens holding a name to replace.
+    pub fn select_everything(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(0, window, cx);
+        self.select_to(self.content.len(), window, cx)
+    }
+
     fn select_all(&mut self, _: &SelectAll, window: &mut Window, cx: &mut Context<Self>) {
         self.move_to(0, window, cx);
         self.select_to(self.content.len(), window, cx)

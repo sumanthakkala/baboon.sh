@@ -1,0 +1,308 @@
+//! What a pod and each of its worktrees can do, as menus: the same entries on a tile's
+//! right-click and behind its "more" button. Cursor's windows on the folders (front, minimize,
+//! restore, close), terminals, the Finder, each member as a submenu, a repository to add, the
+//! tickets, renaming, and the end: forgetting a pod whose folders are gone, or deleting one.
+
+use crate::input::{InputEvent, TextInput};
+use crate::menu::MenuItem;
+use crate::shell::{Act, Shell};
+use crate::theme::pt;
+use baboon_core::engine::{PodRequest, StepStatus};
+use baboon_core::models::{Pod, PodMember, Worktree};
+use baboon_core::operations::Progress;
+use baboon_server::api::WindowsMove;
+use gpui::{anchored, deferred, div, prelude::*, AnyElement, Context, Entity, FontWeight, Pixels, Point, Window};
+use uuid::Uuid;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PodAct {
+    /// Cursor's windows on these folders.
+    Windows {
+        paths: Vec<String>,
+        what: WindowsMove,
+    },
+    /// Each folder, shown in the Finder.
+    Reveal(Vec<String>),
+    /// One more repository of the project joins the pod, on the pod's branch.
+    AddRepo {
+        project: Uuid,
+        slug: String,
+        repo: String,
+    },
+    /// Opens the field to name the pod again.
+    Rename {
+        project: Uuid,
+        slug: String,
+    },
+    /// A pod whose folders are gone leaves the list.
+    Forget {
+        project: Uuid,
+        slug: String,
+    },
+    ClearLock(String),
+}
+
+/// A pod being named again: a field where the menu was.
+pub struct Rename {
+    pub project: Uuid,
+    pub slug: String,
+    pub position: Point<Pixels>,
+    pub input: Entity<TextInput>,
+}
+
+fn tracker_title(tracker: &str) -> &'static str {
+    match tracker {
+        "jira" => "Jira",
+        _ => "Linear",
+    }
+}
+
+/// The entries about Cursor's windows on some folders: one window or several.
+fn window_entries(shell: &Shell, paths: &[String], plural: bool) -> Vec<MenuItem> {
+    let known: Vec<_> = paths.iter().filter_map(|path| shell.snapshot.windows.get(path)).collect();
+    let open: usize = known.iter().map(|state| state.open).sum();
+    let minimized: usize = known.iter().map(|state| state.minimized).sum();
+    let windows = |what| Act::Pod(PodAct::Windows { paths: paths.to_vec(), what });
+    let noun = if plural { "Windows" } else { "Window" };
+    if open == 0 {
+        return vec![MenuItem::action("Open in Cursor", Act::OpenInCursor(paths.to_vec()))];
+    }
+    vec![
+        MenuItem::action("Bring to Front", windows(WindowsMove::Front)),
+        if minimized == open {
+            MenuItem::action(format!("Restore {noun}"), windows(WindowsMove::Restore))
+        } else {
+            MenuItem::action(format!("Minimize {noun}"), windows(WindowsMove::Minimize))
+        },
+        MenuItem::action(format!("Close {noun}"), windows(WindowsMove::Close)),
+        MenuItem::action("Open Again in Cursor", Act::OpenInCursor(paths.to_vec())),
+    ]
+}
+
+/// One member of a pod: its window, its folder, its lock, and leaving the pod.
+fn member(shell: &Shell, member: &PodMember) -> Vec<MenuItem> {
+    let path = member.worktree.path.clone();
+    let mut items = window_entries(shell, std::slice::from_ref(&path), false);
+    items.push(MenuItem::Separator);
+    items.push(MenuItem::action("Reveal in Finder", Act::RevealInFinder(path.clone())));
+    items.push(MenuItem::action("Open in Terminal", Act::OpenInTerminal(vec![path.clone()])));
+    items.push(MenuItem::action("Copy Path", Act::CopyText(path.clone())));
+    if shell.snapshot.stale_locks.contains(&path) {
+        items.push(MenuItem::action("Clear Stale Agent Lock", Act::Pod(PodAct::ClearLock(path.clone()))));
+    }
+    items.push(MenuItem::Separator);
+    items.push(MenuItem::action("Remove from Pod…", Act::Repos(crate::repos::ReposAct::Delete { path, branch: false })));
+    items
+}
+
+/// Everything a pod can do.
+pub fn pod(shell: &Shell, pod: &Pod) -> Vec<MenuItem> {
+    let (project, slug) = (pod.project_id, pod.slug.clone());
+    let paths = pod.member_paths();
+    let missing = pod.is_missing_on_disk();
+    let mut items = vec![MenuItem::action("Open Workbench", Act::OpenPod { project, slug: slug.clone() }), MenuItem::Separator];
+    items.extend(window_entries(shell, &paths, true));
+    items.push(MenuItem::action("Open a Terminal in Each Worktree", Act::OpenInTerminal(paths.clone())).enabled(!missing));
+    items.push(
+        MenuItem::action(
+            if paths.len() == 1 { "Reveal in Finder".to_string() } else { format!("Reveal {} Worktrees in Finder", paths.len()) },
+            Act::Pod(PodAct::Reveal(paths.clone())),
+        )
+        .enabled(!paths.is_empty()),
+    );
+    items.push(MenuItem::Separator);
+    items.push(MenuItem::action(if pod.is_pinned() { "Unpin" } else { "Pin to Top" }, Act::TogglePin { project, slug: slug.clone() }));
+    items.push(MenuItem::Separator);
+    for each in &pod.members {
+        items.push(MenuItem::submenu(each.repo_name.clone(), member(shell, each)));
+    }
+    // The project's repositories the pod has no worktree of; a detached pod has no branch to
+    // make one on.
+    if let Some(owner) = shell.snapshot.project(project).filter(|_| pod.branch().is_some()) {
+        let absent: Vec<MenuItem> = owner
+            .repos
+            .iter()
+            .filter(|repo| !pod.members.iter().any(|member| member.repo_name == repo.name))
+            .map(|repo| {
+                MenuItem::action(repo.name.clone(), Act::Pod(PodAct::AddRepo { project, slug: slug.clone(), repo: repo.name.clone() }))
+            })
+            .collect();
+        if !absent.is_empty() {
+            items.push(MenuItem::submenu("Add Repository", absent));
+        }
+    }
+    if !pod.issues().is_empty() {
+        items.push(MenuItem::Separator);
+        for issue in pod.issues() {
+            items.push(MenuItem::action(
+                format!("Open {} in {}", issue.identifier, tracker_title(&issue.tracker)),
+                Act::OpenUrl(issue.url.clone()),
+            ));
+        }
+    }
+    items.push(MenuItem::Separator);
+    items.push(MenuItem::action("Rename…", Act::Pod(PodAct::Rename { project, slug: slug.clone() })));
+    items.push(MenuItem::action("Copy Branch Name", Act::CopyText(pod.branch().unwrap_or_default())).enabled(pod.branch().is_some()));
+    items.push(MenuItem::Separator);
+    items.push(if missing {
+        MenuItem::action("Forget Pod", Act::Pod(PodAct::Forget { project, slug }))
+    } else {
+        MenuItem::action("Delete Pod…", Act::Sheet(crate::sheets::SheetAct::DeletePod { project, slug }))
+    });
+    items
+}
+
+/// One worktree on its own: a row of the Repositories page.
+pub fn worktree(shell: &Shell, worktree: &Worktree) -> Vec<MenuItem> {
+    let path = worktree.path.clone();
+    let mut items = vec![MenuItem::action("Open Workbench", Act::OpenWorktree { path: path.clone() }), MenuItem::Separator];
+    items.extend(window_entries(shell, std::slice::from_ref(&path), true));
+    items.push(MenuItem::Separator);
+    items.push(MenuItem::action("Reveal in Finder", Act::RevealInFinder(path.clone())));
+    items.push(MenuItem::action("Open in Terminal", Act::OpenInTerminal(vec![path.clone()])));
+    items.push(MenuItem::action("Copy Path", Act::CopyText(path.clone())));
+    if let Some(branch) = &worktree.branch {
+        items.push(MenuItem::action("Copy Branch Name", Act::CopyText(branch.clone())));
+    }
+    if shell.snapshot.stale_locks.contains(&path) {
+        items.push(MenuItem::action("Clear Stale Agent Lock", Act::Pod(PodAct::ClearLock(path.clone()))));
+    }
+    if !worktree.is_main {
+        items.push(MenuItem::Separator);
+        items.push(MenuItem::action("Delete Worktree…", Act::Repos(crate::repos::ReposAct::AskDelete { path })));
+    }
+    items
+}
+
+impl Shell {
+    pub fn pod_act(&mut self, act: PodAct, window: &mut Window, cx: &mut Context<Self>) {
+        match act {
+            PodAct::Windows { paths, what } => self.ask(move |api| {
+                let _ = api.drive_windows(&paths, what);
+            }),
+            PodAct::Reveal(paths) => {
+                // Finder is asked off this thread; nothing waits on it.
+                cx.background_executor()
+                    .spawn(async move {
+                        for path in paths {
+                            drop(std::process::Command::new("/usr/bin/open").args(["-R", &path]).status());
+                        }
+                    })
+                    .detach();
+            }
+            PodAct::AddRepo { project, slug, repo } => {
+                let Some(pod) = self.pod(project, &slug).cloned() else { return };
+                let Some(config) = self.snapshot.project(project).and_then(|project| project.repo(&repo)).cloned() else { return };
+                let Some(branch) = pod.branch() else { return };
+                let request = PodRequest {
+                    slug: slug.clone(),
+                    name: pod.name(),
+                    branch,
+                    issues: pod.issues().to_vec(),
+                    repos: vec![config],
+                    base_branch: String::new(),
+                };
+                let log = self.operations.begin(
+                    Progress::titled("Adding repository", "Repository added", &pod.name(), &[repo.as_str()]),
+                    true,
+                    true,
+                );
+                self.sheet = Some(crate::sheets::Sheet::Operation);
+                self.ask(move |api| {
+                    let steps = api.engine.create_pod_logged(project, &request, &log);
+                    if steps.iter().any(|step| step.status == StepStatus::Done) {
+                        log.set_pod(project, &request.slug);
+                    }
+                    log.finish();
+                    api.refresh_activity(true);
+                });
+                self.watch_operations(cx);
+            }
+            PodAct::Rename { project, slug } => self.start_rename(project, slug, window, cx),
+            PodAct::Forget { project, slug } => {
+                self.selection.close_tab(&baboon_core::panes::Target::Pod { project_id: project, slug: slug.clone() });
+                self.keep_selection();
+                self.ask(move |api| {
+                    api.engine.forget_pod_record(project, &slug);
+                });
+            }
+            PodAct::ClearLock(path) => self.ask(move |api| {
+                let _ = api.engine.clear_stale_lock(&path);
+            }),
+        }
+        cx.notify();
+    }
+
+    /// A field where the menu was, holding the pod's name, all of it selected.
+    fn start_rename(&mut self, project: Uuid, slug: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.pod(project, &slug).map(Pod::name) else { return };
+        let position = window.mouse_position();
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new("Pod name", cx);
+            input.set_text(&name, cx);
+            input
+        });
+        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _, cx| match event {
+            InputEvent::Submitted(name) => {
+                if let Some(rename) = this.rename.take() {
+                    let (project, slug, name) = (rename.project, rename.slug, name.clone());
+                    // An empty name is the slug again.
+                    this.ask(move |api| {
+                        api.engine.rename_pod(project, &slug, &name);
+                    });
+                }
+                cx.notify();
+            }
+            InputEvent::Cancelled => {
+                this.rename = None;
+                cx.notify();
+            }
+            InputEvent::Changed(_) => {}
+        })
+        .detach();
+        window.focus(&gpui::Focusable::focus_handle(input.read(cx), cx), cx);
+        input.update(cx, |input, cx| input.select_everything(window, cx));
+        self.rename = Some(Rename { project, slug, position, input });
+    }
+}
+
+/// The field a pod is being named in.
+pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
+    let rename = shell.rename.as_ref()?;
+    let palette = &shell.palette;
+    let ground = if palette.dark { crate::theme::hex(0x262626) } else { crate::theme::hex(0xFDFDFD) };
+    let card = div()
+        .id("rename-pod")
+        .occlude()
+        .flex()
+        .flex_col()
+        .gap(pt(8.0))
+        .w(pt(320.0))
+        .p(pt(12.0))
+        .rounded(pt(10.0))
+        .bg(ground)
+        .border_1()
+        .border_color(palette.primary(0.14))
+        .shadow_lg()
+        .text_size(pt(13.0))
+        .text_color(palette.text())
+        .child(div().text_size(pt(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(palette.tertiary()).child("RENAME POD"))
+        .child(
+            div()
+                .px(pt(8.0))
+                .h(pt(28.0))
+                .flex()
+                .items_center()
+                .rounded(pt(6.0))
+                .bg(palette.primary(0.06))
+                .border_1()
+                .border_color(palette.accent.opacity(0.6))
+                .child(rename.input.clone()),
+        )
+        .child(div().text_size(pt(11.0)).text_color(palette.tertiary()).child("Return renames · Esc cancels · empty is the slug again"))
+        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            this.rename = None;
+            cx.notify();
+        }));
+    Some(deferred(anchored().position(rename.position).snap_to_window().child(card)).with_priority(9).into_any_element())
+}

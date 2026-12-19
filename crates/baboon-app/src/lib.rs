@@ -24,6 +24,7 @@ pub mod input;
 pub mod jump;
 pub mod markdown;
 pub mod menu;
+pub mod pod_menu;
 pub mod pods;
 pub mod process;
 pub mod project_sheet;

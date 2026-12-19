@@ -388,6 +388,14 @@ impl Engine {
         self.locks.get(worktree_path).unwrap_or(&LockState::Unlocked)
     }
 
+    /// Removes a worktree's lock file once its owner has exited. While the owner may still be
+    /// running the file stays, and the error says who it is.
+    pub fn clear_stale_lock(&mut self, worktree_path: &str) -> Result<(), String> {
+        locks::clear_stale(worktree_path)?;
+        self.locks.insert(worktree_path.to_string(), locks::read(worktree_path));
+        Ok(())
+    }
+
     pub fn status(&self, worktree_path: &str) -> Option<&WorktreeStatus> {
         self.statuses.get(worktree_path)
     }

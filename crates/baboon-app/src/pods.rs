@@ -464,7 +464,6 @@ fn tile(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
 
     let live = snapshot.live_summary(pod.members.iter().map(|member| member.worktree.path.as_str()));
     let (pin_project, pin_slug) = (project, slug.clone());
-    let pinned = pod.is_pinned();
     let foot = div()
         .flex()
         .items_center()
@@ -499,7 +498,7 @@ fn tile(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
         .child(icon_button(palette, SharedString::from(format!("tile-more-{slug}")), "more", 14.0).on_click(cx.listener(
             move |this, _, window, cx| {
                 cx.stop_propagation();
-                let items = pod_menu(pin_project, &pin_slug, pinned);
+                let Some(items) = this.pod(pin_project, &pin_slug).map(|pod| crate::pod_menu::pod(this, pod)) else { return };
                 this.open_menu(window.mouse_position(), items, cx);
             },
         )));
@@ -534,21 +533,11 @@ fn tile(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, _, window, cx| {
-                let items = pod_menu(menu_project, &menu_slug, pinned);
+                let Some(items) = this.pod(menu_project, &menu_slug).map(|pod| crate::pod_menu::pod(this, pod)) else { return };
                 this.open_menu(window.mouse_position(), items, cx);
             }),
         )
         .into_any_element()
-}
-
-fn pod_menu(project: uuid::Uuid, slug: &str, pinned: bool) -> Vec<MenuItem> {
-    vec![
-        MenuItem::action("Open Workbench", Act::OpenPod { project, slug: slug.to_string() }),
-        MenuItem::Separator,
-        MenuItem::action(if pinned { "Unpin" } else { "Pin to Top" }, Act::TogglePin { project, slug: slug.to_string() }),
-        MenuItem::Separator,
-        MenuItem::action("Delete Pod…", Act::Sheet(crate::sheets::SheetAct::DeletePod { project, slug: slug.to_string() })),
-    ]
 }
 
 /// A ticket's colour by where it stands in its workflow.

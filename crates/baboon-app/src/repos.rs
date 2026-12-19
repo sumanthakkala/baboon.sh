@@ -195,7 +195,7 @@ fn worktree_row(shell: &Shell, worktree: &Worktree, cx: &mut Context<Shell>) -> 
                 },
             )),
         ));
-    let open = path.clone();
+    let (open, menu) = (path.clone(), path.clone());
     div()
         .id(SharedString::from(format!("worktree-{path}")))
         .flex()
@@ -220,6 +220,15 @@ fn worktree_row(shell: &Shell, worktree: &Worktree, cx: &mut Context<Shell>) -> 
         )
         .child(trailing)
         .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenWorktree { path: open.clone() }, window, cx)))
+        .on_mouse_down(
+            gpui::MouseButton::Right,
+            cx.listener(move |this, _, window, cx| {
+                let Some(items) = this.snapshot.worktrees.get(&menu).map(|worktree| crate::pod_menu::worktree(this, worktree)) else {
+                    return;
+                };
+                this.open_menu(window.mouse_position(), items, cx);
+            }),
+        )
         .into_any_element()
 }
 
