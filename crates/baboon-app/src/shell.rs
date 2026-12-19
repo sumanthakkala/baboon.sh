@@ -212,6 +212,7 @@ pub enum Act {
     GitOps(crate::gitops::GitOpsAct),
     Pulls(crate::pulls::PullsAct),
     Grotto(crate::grotto::GrottoAct),
+    Routines(crate::routines::RoutinesAct),
     StopProcess {
         pid: i32,
         force: bool,
@@ -297,6 +298,7 @@ pub struct Shell {
     pub pulls: crate::pulls::PullsView,
     /// The Grotto: the stash and the spaces.
     pub grotto: crate::grotto::GrottoView,
+    pub routines: crate::routines::RoutinesView,
     /// A divider between panes being dragged: the split's shares as they are under the pointer.
     pub divider_drag: Option<DividerDrag>,
     /// What the window holds about each worktree's changes, by the worktree's path.
@@ -364,6 +366,7 @@ impl Shell {
             gitops: crate::gitops::GitOpsView::default(),
             pulls: crate::pulls::PullsView::default(),
             grotto: crate::grotto::GrottoView::default(),
+            routines: crate::routines::RoutinesView::default(),
             changes: Default::default(),
             files: Default::default(),
             talks: Default::default(),
@@ -536,7 +539,7 @@ impl Shell {
     }
 
     /// Changes the panes of the tab showing, and keeps the window if they changed.
-    fn panes(&mut self, change: impl FnOnce(&mut baboon_core::panes::Layout)) {
+    pub(crate) fn panes(&mut self, change: impl FnOnce(&mut baboon_core::panes::Layout)) {
         if self.selection.change_layout(None, change) {
             self.keep_selection();
         }
@@ -762,6 +765,10 @@ impl Shell {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                 return;
             }
+            Act::Routines(act) => {
+                self.routines_act(act, window, cx);
+                return;
+            }
             Act::Grotto(act) => {
                 self.grotto_act(act, window, cx);
                 return;
@@ -816,6 +823,10 @@ impl Shell {
             Act::Tick => {
                 self.read_talks(cx);
                 self.read_graphs(cx);
+                let on_routines = self.selection.workbench.is_none()
+                    && self.selection.main_view == MainView::Pods
+                    && self.snapshot.kind == PodKind::Routines;
+                self.routines_tick(on_routines, cx);
                 if self.selection.workbench.is_none() {
                     self.page_shown(self.selection.main_view, window, cx);
                 }

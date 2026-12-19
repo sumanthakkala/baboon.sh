@@ -694,7 +694,7 @@ impl Api {
 
     /// The tab for a folder: the pod its worktree belongs to, else the space it is a folder of,
     /// else the worktree alone.
-    fn target_around(&self, path: &str) -> Target {
+    pub fn target_around(&self, path: &str) -> Target {
         let pod = self.engine.scan().and_then(|scan| {
             let slug = scan
                 .pod_slug_by_worktree_path

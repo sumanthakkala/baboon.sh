@@ -30,13 +30,7 @@ pub fn page(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div 
 
     let mut content = div().flex().flex_col().gap(pt(14.0)).p(pt(PAGE_PADDING)).w_full();
     if kind == PodKind::Routines {
-        content = content.child(empty_state(
-            palette,
-            "clock",
-            "Routines",
-            "Named, per-project runs of a skill, by hand or on a schedule. This page is on its way in the Rust app.",
-            None,
-        ));
+        content = content.child(crate::routines::content(shell, cx));
     } else if snapshot.projects.is_empty() {
         content = content.child(empty_state(
             palette,

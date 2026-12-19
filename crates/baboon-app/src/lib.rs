@@ -22,6 +22,7 @@ pub mod pods;
 pub mod process;
 pub mod pulls;
 pub mod repos;
+pub mod routines;
 pub mod sheets;
 pub mod shell;
 pub mod store;

@@ -67,6 +67,7 @@ fn main() {
             cx.new(|cx| {
                 let mut shell = Shell::new(first, selection, Some(store.clone()), window, cx);
                 shell.burn.limits_api = Some(baboon_core::claude_limits::API.to_string());
+                shell.routines.places = baboon_core::skills::Places::real();
                 cx.spawn(async move |this, cx| {
                     while let Some(update) = updates.next().await {
                         let applied = this.update(cx, |shell, cx| {

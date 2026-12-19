@@ -1649,6 +1649,96 @@ fn the_grotto_keeps_a_stash_and_opens_folders_as_spaces() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+#[test]
+fn a_routine_is_made_scheduled_run_in_a_terminal_and_deleted() {
+    use baboon_app::routines::RoutinesAct;
+    use baboon_core::pods_page::PodKind;
+    use baboon_core::routines::Mode;
+    let (mut api, base) = live_project("routines");
+    // No agent's CLI is started here: a run is a bare shell that says it is up.
+    api.hosting = baboon_core::hosting::Hosting::starting(|terminal| {
+        let mut env = baboon_core::hosted::environment(std::iter::empty());
+        env.insert("PATH".into(), "/usr/bin:/bin".into());
+        terminal.start_with("/bin/sh", &["-c".into(), "printf 'up\\n'; cat".into()], env)
+    });
+    // A skill of the user's own, in a home that is this test's.
+    let skill = base.join("home/.claude/skills/sweep");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "---\nname: sweep\ndescription: Sweep the repository for loose ends\n---\nSweep.\n").unwrap();
+    let places = baboon_core::skills::Places::at(base.join("home"));
+    let mut window = Driven::open_live(1400.0, 900.0, api);
+    window.update(move |shell, _| shell.routines.places = places);
+    window.run(baboon_app::Act::SetKind(PodKind::Routines));
+    window.run(baboon_app::Act::Tick);
+    window.until("the routines to be read", |shell| shell.routines.loaded);
+    window.picture("routines-empty");
+
+    // The editor: a name is asked for, the skill is found on disk, the schedule is chosen.
+    window.run(baboon_app::Act::Routines(RoutinesAct::New));
+    window.until("the skills", |shell| shell.routines.editor.as_ref().is_some_and(|editor| editor.skills.is_some()));
+    window.run(baboon_app::Act::Routines(RoutinesAct::Save { run: false }));
+    assert_eq!(window.read(|shell| shell.routines.editor.as_ref().unwrap().problem.clone()).as_deref(), Some("Give it a name"));
+    let found = window.read(|shell| shell.routines.editor.as_ref().unwrap().skills.clone().unwrap());
+    let sweep = found.iter().find(|skill| skill.name == "sweep").expect("the user's skill");
+    assert_eq!(sweep.invocation, "/sweep");
+    window.run(baboon_app::Act::Routines(RoutinesAct::Skill(Some(sweep.id.clone()))));
+    // An empty name takes the skill's.
+    assert_eq!(window.update(|shell, cx| shell.routines.editor.as_ref().unwrap().name.read(cx).text().to_string()), "sweep");
+    window.update(|shell, cx| {
+        shell.routines.editor.as_ref().unwrap().name.clone().update(cx, |input, cx| input.set_text("Morning sweep", cx))
+    });
+    window.run(baboon_app::Act::Routines(RoutinesAct::Repo(Some("web".into()))));
+    window.run(baboon_app::Act::Routines(RoutinesAct::Scheduled(true)));
+    window.run(baboon_app::Act::Routines(RoutinesAct::Weekday(7)));
+    window.run(baboon_app::Act::Routines(RoutinesAct::Mode(Mode::Run)));
+    window.update(|shell, cx| shell.routines.editor.as_ref().unwrap().time.clone().update(cx, |input, cx| input.set_text("25:00", cx)));
+    window.run(baboon_app::Act::Routines(RoutinesAct::Save { run: false }));
+    assert!(window.read(|shell| shell.routines.editor.as_ref().unwrap().problem.clone()).unwrap().contains("not a time"));
+    window.update(|shell, cx| shell.routines.editor.as_ref().unwrap().time.clone().update(cx, |input, cx| input.set_text("07:30", cx)));
+    window.picture("routines-editor");
+    window.run(baboon_app::Act::Routines(RoutinesAct::Save { run: false }));
+    window.until("the routine", |shell| shell.routines.editor.is_none() && shell.routines.rows.len() == 1);
+    let row = window.read(|shell| shell.routines.rows[0].clone());
+    let id = row.routine.id;
+    assert_eq!((row.routine.name.as_str(), row.routine.invocation.as_str(), row.repo.as_deref()), ("Morning sweep", "/sweep", Some("web")));
+    assert_eq!(row.routine.schedule.summary(), "Mon, Tue, Wed, Thu, Fri, Sat at 07:30");
+    assert!(row.next.is_some() && row.unavailable.is_none() && !row.has_run && row.routine.due.is_none());
+
+    // Run: a hosted terminal at the repository's main checkout, shown in that folder's tab.
+    window.run(baboon_app::Act::Routines(RoutinesAct::Run(id)));
+    window.until("the run", |shell| shell.routines.starting.is_empty() && shell.routines.rows[0].has_run);
+    let ran = window.read(|shell| shell.routines.rows[0].routine.clone());
+    assert_eq!(ran.note, None);
+    assert!(ran.last_run_at.is_some() && !ran.last_run_scheduled);
+    let terminal = Uuid::parse_str(ran.last_terminal.as_deref().unwrap()).unwrap();
+    let web = base.join("proj/web").to_string_lossy().into_owned();
+    assert_eq!(window.read(|shell| shell.selection.workbench.clone()), Some(Target::Worktree { path: web }));
+    assert!(window.read(move |shell| shell
+        .selection
+        .layout_for(None)
+        .panes()
+        .iter()
+        .any(|pane| pane.tabs.contains(&Page::Terminal { id: terminal }))));
+    // Back on the page the card says it ran and offers the run.
+    window.run(baboon_app::Act::ShowAll);
+    window.picture("routines");
+    window.run(baboon_app::Act::Routines(RoutinesAct::Menu(id)));
+    let titles = window.read(|shell| shell.menu.as_ref().map(|menu| menu.items.len()));
+    assert_eq!(titles, Some(7));
+    window.run(baboon_app::Act::DismissMenu);
+    window.run(baboon_app::Act::CloseTerminal(terminal.to_string()));
+
+    // A copy, then both gone.
+    window.run(baboon_app::Act::Routines(RoutinesAct::Duplicate(id)));
+    window.until("the copy", |shell| shell.routines.rows.len() == 2);
+    let copy = window.read(move |shell| shell.routines.rows.iter().find(|row| row.routine.id != id).unwrap().routine.clone());
+    assert!(copy.name.starts_with("Morning sweep") && copy.last_run_at.is_none());
+    window.run(baboon_app::Act::Routines(RoutinesAct::Delete(copy.id)));
+    window.run(baboon_app::Act::Routines(RoutinesAct::Delete(id)));
+    window.until("none left", |shell| shell.routines.rows.is_empty());
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A provider's month, made up: a figure a day that rises towards today.
 fn burnt(provider: baboon_core::process::Provider, now: f64, scale: i64) -> baboon_core::usage::ProviderUsage {
     use baboon_core::pricing::Tokens;
