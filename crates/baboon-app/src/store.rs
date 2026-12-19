@@ -26,6 +26,8 @@ pub struct Snapshot {
     pub zoom: f64,
     /// The settings the window reads as it draws.
     pub prefs: baboon_core::window::WindowPrefs,
+    /// Who lives in the window, and how.
+    pub pets: baboon_core::pets::Settings,
     pub scope: ProjectScope,
     pub kind: PodKind,
     pub sort: PodSort,
@@ -119,6 +121,7 @@ impl Snapshot {
             favorite_themes: engine.favorite_theme_ids(),
             zoom: engine.ui_zoom(),
             prefs: engine.window_prefs(),
+            pets: engine.pet_settings(),
             scope: engine.project_scope(),
             kind: engine.pods_kind(),
             sort: engine.pods_sort(),

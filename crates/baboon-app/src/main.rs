@@ -97,6 +97,10 @@ fn main() {
                     real_machine: true,
                 });
                 shell.sounds = true;
+                // The pets' choices are their own each launch, and their clock runs here only.
+                let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |since| since.as_nanos() as u64);
+                shell.pets = baboon_app::pets::PetsView::new(&shell.snapshot.pets, seed);
+                shell.pets.runs = true;
                 shell.grotto.native_clipboard = true;
                 shell.start_watching(cx);
                 shell.updates.auto = true;

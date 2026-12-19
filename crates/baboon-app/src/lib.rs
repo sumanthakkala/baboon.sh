@@ -35,6 +35,7 @@ pub mod menubar_native;
 pub mod pane_drag;
 #[cfg(target_os = "macos")]
 pub mod pasteboard_native;
+pub mod pets;
 pub mod pod_menu;
 pub mod pods;
 pub mod process;

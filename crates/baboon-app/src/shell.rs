@@ -31,6 +31,8 @@ actions!(
         BlockUp,
         BlockDown,
         CopyBlock,
+        PetsStage,
+        PetsSound,
         Reload,
         Jump,
         NextTab,
@@ -68,6 +70,8 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-up", BlockUp, Some(CONTEXT)),
         KeyBinding::new("cmd-down", BlockDown, Some(CONTEXT)),
         KeyBinding::new("cmd-shift-c", CopyBlock, Some(CONTEXT)),
+        KeyBinding::new("cmd-shift-p", PetsStage, Some(CONTEXT)),
+        KeyBinding::new("cmd-shift-m", PetsSound, Some(CONTEXT)),
         KeyBinding::new("cmd-,", ShowSettings, Some(CONTEXT)),
         KeyBinding::new("cmd-r", Reload, Some(CONTEXT)),
         KeyBinding::new("cmd-p", Jump, Some(CONTEXT)),
@@ -303,6 +307,7 @@ pub enum Act {
     Grotto(crate::grotto::GrottoAct),
     Routines(crate::routines::RoutinesAct),
     Pulse(crate::pulse::PulseAct),
+    Pets(crate::pets::PetAct),
     Settings(crate::settings::SettingsAct),
     Docked(crate::docked::DockedAct),
     Review(crate::reviews::ReviewAct),
@@ -461,6 +466,7 @@ pub struct Shell {
     pub grotto: crate::grotto::GrottoView,
     pub routines: crate::routines::RoutinesView,
     pub pulse: crate::pulse::PulseView,
+    pub pets: crate::pets::PetsView,
     /// The terminal apps installed and the default among them, as last asked: what the top
     /// bar's terminal menu lists.
     pub terminals: Option<baboon_server::api::TerminalChoices>,
@@ -559,6 +565,7 @@ impl Shell {
         })
         .detach();
         let mut shell = Shell {
+            pets: crate::pets::PetsView::new(&snapshot.pets, 7),
             snapshot: Arc::new(snapshot),
             selection,
             search: String::new(),
@@ -650,6 +657,7 @@ impl Shell {
         }
         self.selection.available = snapshot.available.clone();
         self.snapshot = Arc::new(snapshot);
+        self.sync_pets(cx);
         self.sync_watching();
         self.repaint();
         self.tint_fields(cx);
@@ -1264,6 +1272,10 @@ impl Shell {
                 self.pulse_act(act, window, cx);
                 return;
             }
+            Act::Pets(act) => {
+                self.pets_act(act, cx);
+                return;
+            }
             Act::Routines(act) => {
                 self.routines_act(act, window, cx);
                 return;
@@ -1604,6 +1616,7 @@ impl Render for Shell {
             return crate::menubar::alone(self, false, window, cx);
         }
         let palette = self.palette.clone();
+        self.prepare_pets(window, cx);
         let content = match &self.selection.workbench {
             // Settings take the window's content while they are open; the tabs wait behind.
             _ if self.settings.open => crate::settings::page(self, cx).into_any_element(),
@@ -1633,6 +1646,15 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &ZoomReset, window, cx| this.run(Act::SetZoom(1.0), window, cx)))
             .on_action(cx.listener(|this, _: &Find, window, cx| this.run(Act::FocusFilter, window, cx)))
             .on_action(cx.listener(|this, _: &FindInTalk, window, cx| this.find_in_talk(window, cx)))
+            // The pets' keys do something only while pets live here.
+            .on_action(cx.listener(|this, _: &PetsStage, window, cx| match this.pets.settings.active() {
+                true => this.run(Act::Pets(crate::pets::PetAct::ToggleStage), window, cx),
+                false => cx.propagate(),
+            }))
+            .on_action(cx.listener(|this, _: &PetsSound, window, cx| match this.pets.settings.active() {
+                true => this.run(Act::Pets(crate::pets::PetAct::ToggleSounds), window, cx),
+                false => cx.propagate(),
+            }))
             // The block keys are a conversation's; anywhere else they are whoever's they were.
             .on_action(cx.listener(|this, _: &BlockUp, window, cx| match this.focused_talk() {
                 Some(_) => this.run(Act::MoveBlock(-1), window, cx),
@@ -1700,6 +1722,8 @@ impl Render for Shell {
             .text_color(palette.text())
             .text_size(pt(13.0))
             .child(backdrop::backdrop(&palette))
+            // Backstage: behind the content, seen through its gaps.
+            .children(crate::pets::stage(self, baboon_core::pets::engine::Layer::Backstage, cx))
             .child(topbar::bar(self, window, cx))
             .child(tabstrip::strip(self, cx))
             .child(
@@ -1717,6 +1741,9 @@ impl Render for Shell {
                     .child(content)
                     .children(crate::columns::drop_highlight(self, None, cx)),
             )
+            // Out front: over the content, taking only the presses that land on a pet.
+            .children(crate::pets::stage(self, baboon_core::pets::engine::Layer::Front, cx))
+            .children(crate::pets::dock(self, cx))
             .children(crate::splits::overlay(self, cx))
             .children(crate::sheets::overlay(self, cx))
             .children(crate::reviews::overlay(self, cx))

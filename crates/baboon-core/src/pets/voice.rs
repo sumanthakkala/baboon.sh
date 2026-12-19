@@ -617,6 +617,37 @@ pub struct Playing {
     pub voice: usize,
 }
 
+impl Playing {
+    /// The sound as a file's bytes: 16-bit stereo PCM in a WAV wrapper, the pet's place across
+    /// the window and the volume already in the samples (equal power, so a pet walking across
+    /// is no louder in the middle).
+    pub fn wav(&self) -> Vec<u8> {
+        let angle = (self.pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
+        let (left, right) = (angle.cos() * self.volume, angle.sin() * self.volume);
+        let bytes = (self.samples.len() * 4) as u32;
+        let rate = SAMPLE_RATE as u32;
+        let mut data = Vec::with_capacity(44 + bytes as usize);
+        data.extend(b"RIFF");
+        data.extend((36 + bytes).to_le_bytes());
+        data.extend(b"WAVEfmt ");
+        data.extend(16u32.to_le_bytes());
+        data.extend(1u16.to_le_bytes());
+        data.extend(2u16.to_le_bytes());
+        data.extend(rate.to_le_bytes());
+        data.extend((rate * 4).to_le_bytes());
+        data.extend(4u16.to_le_bytes());
+        data.extend(16u16.to_le_bytes());
+        data.extend(b"data");
+        data.extend(bytes.to_le_bytes());
+        for sample in self.samples.iter() {
+            for gain in [left, right] {
+                data.extend((((sample * gain).clamp(-1.0, 1.0) * 32_767.0).round() as i16).to_le_bytes());
+            }
+        }
+        data
+    }
+}
+
 /// Decides what is heard. The rules that keep the pets a pleasure rather than a nuisance:
 ///  - silent when switched off and at zero volume;
 ///  - nothing while the app is not the active one: the pets live in the window, and you are
@@ -717,6 +748,24 @@ impl Gate {
 mod tests {
     use super::*;
     use crate::pets::CATALOG;
+
+    #[test]
+    fn a_sound_is_written_as_stereo_with_its_place_and_its_volume_in_the_samples() {
+        let playing = |pan: f32, volume: f32| Playing { samples: Arc::new(vec![1.0, -1.0, 0.5]), pan, volume, voice: 0 };
+        let pair = |data: &[u8], frame: usize| {
+            let at = 44 + frame * 4;
+            (i16::from_le_bytes([data[at], data[at + 1]]), i16::from_le_bytes([data[at + 2], data[at + 3]]))
+        };
+        let middle = playing(0.0, 1.0).wav();
+        assert_eq!(middle.len(), 44 + 3 * 4);
+        assert_eq!((&middle[0..4], &middle[8..12], u16::from_le_bytes([middle[22], middle[23]])), (&b"RIFF"[..], &b"WAVE"[..], 2));
+        let (left, right) = pair(&middle, 0);
+        assert_eq!(left, right);
+        assert!((left as f32 - 32_767.0 * std::f32::consts::FRAC_1_SQRT_2).abs() < 2.0, "{left}");
+        // Hard left is all in the left ear; half as loud is half the samples.
+        assert_eq!(pair(&playing(-1.0, 1.0).wav(), 0), (32_767, 0));
+        assert_eq!(pair(&playing(-1.0, 0.5).wav(), 1).0, -16_384);
+    }
 
     const SOUNDS: [Sound; 11] = [
         Sound::Chirp,

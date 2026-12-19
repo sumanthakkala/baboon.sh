@@ -5335,3 +5335,81 @@ fn a_markdown_page_follows_its_links_and_shows_its_pictures() {
     assert!(window.read(|shell| shell.sheet.is_none()));
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+/// Pets live in the window: everyone adopted is drawn on the stage, a press on a pet's body is
+/// the pet's and a press beside it is not, the paw opens their room, and the keys send everyone
+/// backstage and out again. Nothing ticks here: the test steps the clock.
+#[test]
+fn pets_live_on_the_stage_take_their_own_clicks_and_have_a_room() {
+    use baboon_app::pets::PetAct;
+    use baboon_core::pets::engine::{Layer, Point};
+    let mut snapshot = busy("cursor-dark");
+    snapshot.pets.enabled = true;
+    snapshot.pets.adopted = baboon_core::pets::CATALOG.iter().map(|species| species.id.to_string()).collect();
+    let mut window = Driven::open(1400.0, 880.0, snapshot, |_| ());
+    window.settle();
+    assert_eq!(window.read(|shell| shell.pets.engine.actors.len()), 12);
+    assert!(!window.read(|shell| shell.pets.runs), "under test the pets' clock is the test's");
+    // The window in a test is not the one in use, so the stage is stepped as if it were.
+    let step = |window: &mut Driven, seconds: f64| {
+        window.update(move |shell, cx| {
+            shell.pets.engine.visible = true;
+            let mut left = seconds;
+            while left > 0.0 {
+                shell.step_pets(1.0 / 30.0);
+                left -= 1.0 / 30.0;
+            }
+            cx.notify();
+        });
+        window.settle();
+    };
+    step(&mut window, 2.0);
+    window.picture("pets-stage");
+    // A press on a body is the pet's; the same press far from anyone is nobody's.
+    let (at, bubble_before) = window.read(|shell| {
+        let actor = shell.pets.engine.actors.iter().find(|actor| actor.layer == Layer::Front && actor.id() == "cat").unwrap();
+        let size = shell.pets.engine.size.points();
+        (Point::new(actor.position.x, actor.position.y - actor.pose.lift - size * 0.5), actor.bubble.clone())
+    });
+    let taken = window.update(move |shell, _| (shell.pets.engine.click(at), shell.pets.engine.click(Point::new(700.0, 300.0))));
+    assert_eq!(taken, (true, false), "before: {bubble_before:?}");
+    // The room, and everyone in it.
+    window.run(baboon_app::Act::Pets(PetAct::ToggleRoom));
+    window.settle();
+    window.picture("pets-room");
+    window.run(baboon_app::Act::Pets(PetAct::CloseRoom));
+    // ⇧⌘P sends everyone backstage, and again lets everyone out; the settings follow.
+    let focus = window.update(|shell, cx| gpui::Focusable::focus_handle(shell, cx));
+    window.focus(&focus);
+    window.keys("cmd-shift-p");
+    assert_eq!(
+        window.read(|shell| (
+            shell.snapshot.pets.backstage.len(),
+            shell.pets.engine.actors.iter().all(|actor| actor.layer == Layer::Backstage)
+        )),
+        (12, true)
+    );
+    step(&mut window, 0.5);
+    window.picture("pets-backstage");
+    window.keys("cmd-shift-p");
+    assert!(window.read(|shell| shell.snapshot.pets.backstage.is_empty()));
+    // A treat and a call are heard about, never played: a test only counts.
+    window.keys("cmd-shift-m");
+    assert!(!window.read(|shell| shell.snapshot.pets.sounds));
+    window.keys("cmd-shift-m");
+    window.run(baboon_app::Act::Pets(PetAct::CallOver));
+    step(&mut window, 1.5);
+    assert!(window.read(|shell| shell.pets.played) > 0, "the call is answered");
+    assert!(!window.read(|shell| shell.sounds), "and nothing was really played");
+    // Letting everyone go but one, then switching pets off, empties the stage.
+    window.run(baboon_app::Act::Pets(PetAct::SetEnabled(false)));
+    assert_eq!(window.read(|shell| shell.pets.engine.actors.len()), 0);
+    // Settings → Pets.
+    window.run(baboon_app::Act::Pets(PetAct::SetEnabled(true)));
+    window.run(baboon_app::Act::Pets(PetAct::Adopt("rock".into(), false)));
+    window.run(baboon_app::Act::Pets(PetAct::SetSize(baboon_core::pets::Size::Large)));
+    assert_eq!(window.read(|shell| (shell.pets.engine.actors.len(), shell.pets.engine.size)), (11, baboon_core::pets::Size::Large));
+    window.run(baboon_app::Act::Settings(baboon_app::settings::SettingsAct::Open(Some(baboon_core::settings_catalog::Tab::Pets))));
+    window.settle();
+    window.picture("pets-settings");
+}

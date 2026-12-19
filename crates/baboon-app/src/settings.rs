@@ -218,7 +218,7 @@ fn rows(tab: Tab, view: &SettingsView) -> Vec<Row> {
             Row::Note("Apps are added from the tab's own row, or here once one is docked: the tab appears when there is an app to show.".into()),
             Row::Button { title: "Add App…", act: Act::Docked(crate::docked::DockedAct::Choose) },
         ],
-        Tab::Tickets | Tab::GitHub | Tab::Pets => vec![Row::Note("This pane is on its way in the Rust app.".into())],
+        Tab::Tickets | Tab::GitHub | Tab::Pets => Vec::new(),
     }
 }
 
@@ -404,7 +404,7 @@ fn glyph(tab: Tab) -> &'static str {
         Tab::PulseDeck => "pulse",
         Tab::DockedApps => "dock",
         Tab::KeepAwake => "clock",
-        Tab::Pets => "person",
+        Tab::Pets => "paw",
     }
 }
 
@@ -742,6 +742,7 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         Tab::SiliconBurn => detail.child(crate::burn::settings_pane(shell, cx)),
         Tab::Tickets => detail.child(crate::tickets_pane::view(shell, cx)),
         Tab::GitHub => detail.child(crate::github_pane::view(shell, cx)),
+        Tab::Pets => detail.child(crate::pets::settings_pane(shell, cx)),
         Tab::Updates => {
             let mut list = card(palette, 12.0).flex().flex_col().w_full().py(pt(4.0));
             for (index, each) in rows(tab, view).into_iter().enumerate() {

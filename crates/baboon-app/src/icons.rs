@@ -97,6 +97,16 @@ fn drawing(name: &str) -> Option<&'static str> {
             r#"<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M11 8l.9 2.1L14 11l-2.1.9L11 14l-.9-2.1L8 11l2.1-.9z"/>"#
         }
         "mouse" => r#"<rect x="6" y="2" width="12" height="20" rx="6"/><path d="M12 6v4"/>"#,
+        "paw" => {
+            r#"<circle cx="11" cy="4" r="2"/><circle cx="18" cy="8" r="2"/><circle cx="20" cy="16" r="2"/><path d="M9 10a5 5 0 0 1 5 5v3.5a3.5 3.5 0 0 1-6.840 1.045Q6.520 17.480 4.460 16.840A3.5 3.5 0 0 1 5.500 10Z"/>"#
+        }
+        "speaker" => r#"<path d="M11 5L6 9H2v6h4l5 4z"/><path d="M15.500 8.500a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/>"#,
+        "speaker-off" => r#"<path d="M11 5L6 9H2v6h4l5 4z"/><path d="M22 9l-6 6M16 9l6 6"/>"#,
+        "megaphone" => r#"<path d="M3 11l18-5v12L3 14z"/><path d="M11.600 16.800a3 3 0 1 1-5.800-1.600"/>"#,
+        "cookie" => {
+            r#"<path d="M12 2a10 10 0 1 0 10 10 4 4 0 0 1-5-5 4 4 0 0 1-5-5"/><path d="M8.500 8.500v.01M16 15.500v.01M12 12v.01M11 17v.01M7 14v.01"/>"#
+        }
+        "moon" => r#"<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9z"/>"#,
         "keyboard" => r#"<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/>"#,
         "headphones" => {
             r#"<path d="M3 14v-2a9 9 0 0 1 18 0v2"/><rect x="3" y="14" width="4" height="7" rx="1.500"/><rect x="17" y="14" width="4" height="7" rx="1.500"/>"#
@@ -154,7 +164,7 @@ fn drawing(name: &str) -> Option<&'static str> {
 }
 
 /// The glyphs there are, for a test and a render of all of them.
-pub const NAMES: [&str; 94] = [
+pub const NAMES: [&str; 100] = [
     "sparkles",
     "hash",
     "bold",
@@ -221,6 +231,12 @@ pub const NAMES: [&str; 94] = [
     "sparkle-search",
     "mouse",
     "keyboard",
+    "paw",
+    "speaker",
+    "speaker-off",
+    "megaphone",
+    "cookie",
+    "moon",
     "headphones",
     "gamepad",
     "waves",

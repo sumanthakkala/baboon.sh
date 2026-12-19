@@ -6,6 +6,7 @@
 //! This is the catalog, the settings and the rules of adoption; `engine` is the simulation.
 //! Drawing and voices belong to the window.
 
+pub mod art;
 pub mod engine;
 pub mod voice;
 

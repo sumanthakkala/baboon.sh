@@ -216,7 +216,7 @@ impl Shell {
                 })
                 .collect(),
             next_favourite_theme,
-            pets: None,
+            pets: self.pets.settings.active().then(|| (self.pets.settings.any_backstage(), self.pets.settings.sounds)),
             recents: extras.recents.clone(),
         }
     }
@@ -454,9 +454,8 @@ impl Shell {
                     go(self, Act::Column(crate::columns::ColumnAct::CloseOthers(id)), window, cx)
                 }
             }
-            // The window has no pets yet: their commands are listed by the core and do nothing
-            // here until they arrive.
-            Action::TogglePetsStage | Action::TogglePetSounds => {}
+            Action::TogglePetsStage => go(self, Act::Pets(crate::pets::PetAct::ToggleStage), window, cx),
+            Action::TogglePetSounds => go(self, Act::Pets(crate::pets::PetAct::ToggleSounds), window, cx),
         }
         cx.notify();
     }
