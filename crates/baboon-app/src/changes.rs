@@ -42,6 +42,8 @@ pub struct Shown {
 pub(crate) struct Slide {
     pub offset: f32,
     pub set: SetSlide,
+    /// And where the diff's rows are scrolled to, down: read and moved by the overview.
+    pub scroll: gpui::UniformListScrollHandle,
 }
 
 /// Slides a diff's lines to an offset, in points.
@@ -155,6 +157,8 @@ pub struct Changes {
     pub collapsed: HashSet<String>,
     /// The unchanged stretches of the diff the reader opened, by their first row.
     pub expanded: HashSet<usize>,
+    /// Where the diff's rows are scrolled to: read by the overview beside them, and moved by it.
+    pub scroll: gpui::UniformListScrollHandle,
     /// How far the diff's lines are slid sideways, in points.
     pub slide: f32,
     /// `None` follows the pane's width.
@@ -317,6 +321,7 @@ impl Shell {
                     diff_generation: 0,
                     collapsed: HashSet::new(),
                     expanded: HashSet::new(),
+                    scroll: gpui::UniformListScrollHandle::new(),
                     slide: 0.0,
                     side_by_side: None,
                     message,
@@ -412,6 +417,8 @@ impl Shell {
             state.expanded.clear();
             state.slide = 0.0;
             state.shown = None;
+            // Another file's diff starts at its top.
+            state.scroll = gpui::UniformListScrollHandle::new();
         }
         state.selected = Some((file.clone(), side.clone()));
         let (generation, at) = (state.diff_generation, path.to_string());
@@ -588,6 +595,7 @@ fn body(shell: &Shell, path: &str, state: &Changes, shown: Arc<Shown>, side_by_s
     });
     let (weak, at): (WeakEntity<Shell>, String) = (cx.entity().downgrade(), path.to_string());
     let slide = Slide {
+        scroll: state.scroll.clone(),
         offset: state.slide,
         set: Arc::new(move |offset, cx| {
             let _ = weak.update(cx, |shell, cx| {
@@ -616,9 +624,11 @@ pub(crate) fn diff_rows(
     slide: Slide,
 ) -> AnyElement {
     let palette = palette.clone();
+    let scroll = slide.scroll;
     let (offset, longest, set) = (slide.offset.min(Slide::limit(shown.longest)), shown.longest, slide.set);
     let items = Arc::new(shown.items(side_by_side, expanded));
     let count = items.len();
+    let overview = overview(&palette, id, &shown, &items, side_by_side, scroll.clone());
     let list = uniform_list(id, count, move |range, _, _| {
         range
             .map(|index| match items[index] {
@@ -646,12 +656,15 @@ pub(crate) fn diff_rows(
             })
             .collect::<Vec<_>>()
     })
-    .size_full()
+    .track_scroll(&scroll)
+    .flex_1()
+    .h_full()
     .font_family(mono())
     .text_size(pt(12.0));
     // The list scrolls its rows; a sideways turn of the wheel slides every line together.
     div()
         .id(SharedString::from(format!("{id}-slide")))
+        .flex()
         .size_full()
         .on_scroll(move |event, window, cx| {
             let delta = event.delta.pixel_delta(window.line_height());
@@ -666,7 +679,127 @@ pub(crate) fn diff_rows(
             }
         })
         .child(list)
+        .children(overview)
         .into_any_element()
+}
+
+/// The width of the overview beside a diff.
+const OVERVIEW: f32 = 12.0;
+
+/// What a stretch of the overview marks: lines added, lines taken out, or a row with both
+/// (side by side, a line replaced).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    Added,
+    Removed,
+    Both,
+}
+
+/// Beside a diff, as Monaco's overview ruler: the whole diff from top to bottom in a strip,
+/// where lines were added in green and taken out in red, the rows on screen shaded over them;
+/// a press takes the diff there. None for a diff with nothing marked.
+fn overview(
+    palette: &Palette,
+    id: &'static str,
+    shown: &Shown,
+    items: &[Item],
+    side_by_side: bool,
+    scroll: gpui::UniformListScrollHandle,
+) -> Option<gpui::Stateful<Div>> {
+    // Runs of rows marked alike: (first row, how many, what).
+    let mut runs: Vec<(usize, usize, Mark)> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let mark = match *item {
+            Item::Row(row) if side_by_side => {
+                let row = &shown.rows[row];
+                let removed = row.left.as_ref().is_some_and(|line| line.kind == LineKind::Removed);
+                let added = row.right.as_ref().is_some_and(|line| line.kind == LineKind::Added);
+                match (added, removed) {
+                    (true, true) => Some(Mark::Both),
+                    (true, false) => Some(Mark::Added),
+                    (false, true) => Some(Mark::Removed),
+                    _ => None,
+                }
+            }
+            Item::Row(row) => match shown.lines[row].kind {
+                LineKind::Added => Some(Mark::Added),
+                LineKind::Removed => Some(Mark::Removed),
+                _ => None,
+            },
+            Item::Gap { .. } => None,
+        };
+        if let Some(mark) = mark {
+            match runs.last_mut() {
+                Some((first, length, kind)) if *kind == mark && *first + *length == index => *length += 1,
+                _ => runs.push((index, 1, mark)),
+            }
+        }
+    }
+    if runs.is_empty() {
+        return None;
+    }
+    let count = items.len().max(1);
+    let (green, red, shade) = (palette.green(), palette.red(), palette.primary(0.1));
+    let place = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::<gpui::Pixels>::default()));
+    let (painted, pressed, held) = (place.clone(), place, scroll.clone());
+    let strip = gpui::canvas(
+        move |bounds, _, _| painted.set(bounds),
+        move |bounds, _, window, _| {
+            let height = f32::from(bounds.size.height);
+            let at = |row: usize| f32::from(bounds.top()) + height * row as f32 / count as f32;
+            for (first, length, mark) in &runs {
+                let top = at(*first);
+                let tall = (at(first + length) - top).max(2.0);
+                let quad = |left: f32, width: f32, color: Hsla| {
+                    gpui::fill(
+                        gpui::Bounds::new(gpui::point(gpui::px(left), gpui::px(top)), gpui::size(gpui::px(width), gpui::px(tall))),
+                        color,
+                    )
+                };
+                let (left, width) = (f32::from(bounds.left()) + 2.0, f32::from(bounds.size.width) - 4.0);
+                match mark {
+                    Mark::Added => window.paint_quad(quad(left, width, green)),
+                    Mark::Removed => window.paint_quad(quad(left, width, red)),
+                    Mark::Both => {
+                        window.paint_quad(quad(left, width / 2.0, red));
+                        window.paint_quad(quad(left + width / 2.0, width / 2.0, green));
+                    }
+                }
+            }
+            // The rows on screen, shaded over the marks, when not every row is.
+            let state = scroll.0.borrow();
+            let (offset, most, view) = (state.base_handle.offset(), state.base_handle.max_offset(), state.base_handle.bounds());
+            let whole = f32::from(most.y) + f32::from(view.size.height);
+            if f32::from(most.y) > 0.0 && whole > 0.0 {
+                let top = f32::from(bounds.top()) + height * (-f32::from(offset.y) / whole);
+                let tall = height * f32::from(view.size.height) / whole;
+                window.paint_quad(gpui::fill(
+                    gpui::Bounds::new(gpui::point(bounds.left(), gpui::px(top)), gpui::size(bounds.size.width, gpui::px(tall))),
+                    shade,
+                ));
+            }
+        },
+    )
+    .size_full();
+    Some(
+        div()
+            .id(SharedString::from(format!("{id}-overview")))
+            .flex_none()
+            .w(pt(OVERVIEW))
+            .h_full()
+            .border_l_1()
+            .border_color(palette.primary(0.08))
+            .child(strip)
+            .on_mouse_down(gpui::MouseButton::Left, move |event, window, _| {
+                let bounds = pressed.get();
+                if bounds.size.height > gpui::px(0.0) {
+                    let fraction = ((event.position.y - bounds.top()) / bounds.size.height).clamp(0.0, 1.0);
+                    let row = ((fraction * count as f32) as usize).min(count - 1);
+                    held.scroll_to_item(row, gpui::ScrollStrategy::Center);
+                    window.refresh();
+                }
+            }),
+    )
 }
 
 pub(crate) fn head_button(palette: &Palette, id: &str, title: &str, selected: bool) -> gpui::Stateful<Div> {

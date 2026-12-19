@@ -34,6 +34,8 @@ pub struct Graph {
     pub picked: Option<ChangedFile>,
     pub shown: Option<Arc<Shown>>,
     pub expanded: HashSet<usize>,
+    /// Where the commit's diff is scrolled to, for the overview beside it.
+    pub scroll: gpui::UniformListScrollHandle,
     /// How far the commit's diff is slid sideways, in points.
     pub slide: f32,
     /// Inline or side by side, once chosen; until then, whichever the width suits.
@@ -54,6 +56,7 @@ impl Default for Graph {
             picked: None,
             shown: None,
             expanded: HashSet::new(),
+            scroll: gpui::UniformListScrollHandle::new(),
             slide: 0.0,
             side_by_side: None,
             detail_generation: 0,
@@ -110,6 +113,7 @@ impl Shell {
         (graph.files, graph.picked, graph.shown) = (None, None, None);
         graph.expanded.clear();
         graph.slide = 0.0;
+        graph.scroll = gpui::UniformListScrollHandle::new();
         if graph.selected.as_deref() == Some(hash) {
             graph.selected = None;
             return;
@@ -145,6 +149,7 @@ impl Shell {
         graph.picked = Some(file.clone());
         graph.expanded.clear();
         graph.slide = 0.0;
+        graph.scroll = gpui::UniformListScrollHandle::new();
         let parent = graph
             .history
             .as_ref()
@@ -625,6 +630,7 @@ pub fn page(shell: &Shell, path: &str, width: f32, height: f32, cx: &mut Context
             });
             let (weak, at) = (cx.entity().downgrade(), path.to_string());
             let slide = crate::changes::Slide {
+                scroll: graph.scroll.clone(),
                 offset: graph.slide,
                 set: Arc::new(move |offset, cx| {
                     let _ = weak.update(cx, |shell: &mut Shell, cx| {

@@ -7216,6 +7216,51 @@ fn the_minimap_shows_the_whole_file_and_moves_the_text() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// Beside a diff, as Monaco's overview ruler: where lines were added and taken out, from top to
+/// bottom; a press near its foot takes the diff there, and another file's diff starts at its top.
+#[test]
+fn the_diff_overview_marks_the_changes_and_moves_the_diff() {
+    let folder = repository("overview");
+    let long: String = (1..=300).map(|line| format!("Line {line} of the guide.\n")).collect();
+    std::fs::write(folder.join("README.md"), long).unwrap();
+    let added = std::process::Command::new("git").arg("-C").arg(&folder).args(["add", "README.md"]).status().unwrap();
+    assert!(added.success());
+    let (snapshot, target, path) = on_repository("cursor-dark", &folder);
+    let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+    window.run(baboon_app::Act::ToggleChanges { path: path.clone() });
+    let at = path.clone();
+    window.until("the long diff", move |shell| {
+        shell.changes.get(&at).and_then(|state| state.shown.as_ref()).is_some_and(|shown| shown.lines.len() > 250)
+    });
+    window.settle();
+    let offset = |window: &mut Driven| {
+        let at = path.clone();
+        window.update(move |shell, _| f32::from(shell.changes[&at].scroll.0.borrow().base_handle.offset().y))
+    };
+    assert_eq!(offset(&mut window), 0.0);
+    window.picture("diff-overview");
+    window
+        .cx
+        .update_window(window.window.into(), |_, w, cx| {
+            w.dispatch_event(
+                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                    button: gpui::MouseButton::Left,
+                    position: gpui::point(gpui::px(1394.0), gpui::px(800.0)),
+                    modifiers: Default::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            )
+        })
+        .unwrap();
+    window.settle();
+    let moved = offset(&mut window);
+    assert!(moved < -3000.0, "{moved}");
+    window.picture("diff-overview-moved");
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 /// A picture file in a pane is decoded behind the window and no longer than 2048 pixels on its
 /// longer side, its shape kept: a large scan is not handed whole to the window.
 #[test]
