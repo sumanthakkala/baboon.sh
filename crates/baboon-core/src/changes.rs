@@ -123,6 +123,11 @@ pub struct FileDiff {
 }
 
 impl FileDiff {
+    /// A diff that is not shown, and the sentence that says why: drawn in place of the lines.
+    pub fn saying(path: &str, why: String) -> FileDiff {
+        FileDiff { path: path.to_string(), hunks: vec![Hunk { id: 0, header: why, lines: Vec::new() }], is_binary: false }
+    }
+
     fn count(&self, kind: LineKind) -> usize {
         self.hunks.iter().map(|hunk| hunk.lines.iter().filter(|line| line.kind == kind).count()).sum()
     }
@@ -137,7 +142,8 @@ impl FileDiff {
 
     /// The hunks laid out side by side, in order.
     pub fn side_by_side(&self) -> Vec<SideBySideRow> {
-        fn flush(rows: &mut Vec<SideBySideRow>, removed: &mut Vec<Line>, added: &mut Vec<Line>) {
+        /// Pairs off a change's removed and added lines, then the markers said within it.
+        fn flush(rows: &mut Vec<SideBySideRow>, removed: &mut Vec<Line>, added: &mut Vec<Line>, notes: &mut Vec<Line>) {
             for index in 0..removed.len().max(added.len()) {
                 rows.push(SideBySideRow {
                     id: rows.len(),
@@ -146,40 +152,48 @@ impl FileDiff {
                     header: None,
                 });
             }
+            for note in notes.drain(..) {
+                rows.push(SideBySideRow { id: rows.len(), left: None, right: None, header: Some(note.text) });
+            }
             removed.clear();
             added.clear();
         }
         let mut rows = Vec::new();
-        let (mut removed, mut added) = (Vec::new(), Vec::new());
+        let (mut removed, mut added, mut notes) = (Vec::new(), Vec::new(), Vec::new());
         for (index, hunk) in self.hunks.iter().enumerate() {
             for line in &hunk.lines {
                 match line.kind {
                     LineKind::Removed => {
                         // A removed line after added ones starts a new change; pair off the last one.
                         if !added.is_empty() {
-                            flush(&mut rows, &mut removed, &mut added);
+                            flush(&mut rows, &mut removed, &mut added, &mut notes);
                         }
                         removed.push(line.clone());
                     }
                     LineKind::Added => added.push(line.clone()),
                     LineKind::Context => {
-                        flush(&mut rows, &mut removed, &mut added);
+                        flush(&mut rows, &mut removed, &mut added, &mut notes);
                         rows.push(SideBySideRow { id: rows.len(), left: Some(line.clone()), right: Some(line.clone()), header: None });
                     }
                     LineKind::HunkHeader => {
-                        flush(&mut rows, &mut removed, &mut added);
+                        flush(&mut rows, &mut removed, &mut added, &mut notes);
                         // The first hunk's header is the file's start; later ones mark a skipped stretch.
                         if index > 0 || self.hunks.len() > 1 {
                             rows.push(SideBySideRow { id: rows.len(), left: None, right: None, header: Some(line.text.clone()) });
                         }
                     }
+                    // "No newline at end of file" is said of the line before it. Within a change
+                    // it waits for the change to be paired off: the old last line still faces the
+                    // new one, rather than every removed line being set apart from every added one.
                     LineKind::Meta => {
-                        flush(&mut rows, &mut removed, &mut added);
-                        rows.push(SideBySideRow { id: rows.len(), left: None, right: None, header: Some(line.text.clone()) });
+                        notes.push(line.clone());
+                        if removed.is_empty() && added.is_empty() {
+                            flush(&mut rows, &mut removed, &mut added, &mut notes);
+                        }
                     }
                 }
             }
-            flush(&mut rows, &mut removed, &mut added);
+            flush(&mut rows, &mut removed, &mut added, &mut notes);
         }
         rows
     }
@@ -288,8 +302,16 @@ pub const FULL_CONTEXT: &str = "-U999999";
 /// The tree with nothing in it: what a root commit is compared against.
 pub const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
+/// The most of git's answer a diff reads: both sides at their limit, and room for the marks.
+/// Past it the diff is not shown at all, rather than shown cut short as if it were whole.
+pub const DIFF_OUTPUT_LIMIT: usize = 2 * DIFF_LIMIT + 1024 * 1024;
+
 /// One side of a file's change, with the whole file as context.
 pub fn diff(worktree_path: &str, file: &ChangedFile, side: &DiffSide) -> FileDiff {
+    diff_within(worktree_path, file, side, DIFF_OUTPUT_LIMIT)
+}
+
+fn diff_within(worktree_path: &str, file: &ChangedFile, side: &DiffSide, limit: usize) -> FileDiff {
     let paths: Vec<&str> = [file.previous_path.as_deref(), Some(file.path.as_str())].into_iter().flatten().collect();
     let range;
     let mut arguments: Vec<&str> = match side {
@@ -311,14 +333,24 @@ pub fn diff(worktree_path: &str, file: &ChangedFile, side: &DiffSide) -> FileDif
     }
     // `--no-index` exits 1 when the files differ, which is the whole point; only a missing git
     // or a bad path is an error worth showing.
-    let Ok(result) = shell::git_raw(&arguments, worktree_path, 60) else {
-        return FileDiff { path: file.path.clone(), ..FileDiff::default() };
+    // A diff that could not be read whole says so: an empty one would read as "no lines
+    // differ", and a cut one as a smaller change than there is.
+    let result = match shell::run_raw("git", &arguments, Some(worktree_path), std::time::Duration::from_secs(60), limit) {
+        Ok(result) => result,
+        Err(error) => return FileDiff::saying(&file.path, format!("Git could not compare this file: {error}")),
     };
-    if result.stdout.is_empty() && !result.stderr.is_empty() && result.exit_code > 1 {
-        let header = result.stderr.trim().to_string();
-        return FileDiff { path: file.path.clone(), hunks: vec![Hunk { id: 0, header, lines: Vec::new() }], is_binary: false };
+    if result.timed_out {
+        return FileDiff::saying(&file.path, "Git took over a minute to compare this file, so the diff is not shown.".to_string());
     }
-    parse_unified_diff(&result.stdout, &file.path)
+    if result.stdout.len() > limit {
+        let mib = limit / (1024 * 1024);
+        return FileDiff::saying(&file.path, format!("This change is larger than {mib} MiB, too large to show here."));
+    }
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    if stdout.is_empty() && !result.stderr.is_empty() && result.exit_code > 1 {
+        return FileDiff::saying(&file.path, result.stderr.trim().to_string());
+    }
+    parse_unified_diff(&stdout, &file.path)
 }
 
 /// A file's diff in a list's scope: in the working tree, the unstaged side when there is one.
@@ -837,6 +869,91 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// Ten thousand lines, a tenth of them changed and staged, another tenth changed on top:
+    /// each side's diff and both versions come back whole, with the counts the edits made.
+    /// A last line changed in a file with no newline at its end: git says so after each side,
+    /// and the old line still faces the new one, git's two markers after them.
+    #[test]
+    fn a_change_to_a_last_line_with_no_newline_is_paired_side_by_side() {
+        let text = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n one\n-two\n\\ No newline at end of file\n+TWO\n\\ No newline at end of file\n";
+        let rows = parse_unified_diff(text, "a.txt").side_by_side();
+        let shape: Vec<(Option<&str>, Option<&str>, Option<&str>)> = rows
+            .iter()
+            .map(|row| (row.left.as_ref().map(|l| l.text.as_str()), row.right.as_ref().map(|l| l.text.as_str()), row.header.as_deref()))
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                (Some("one"), Some("one"), None),
+                (Some("two"), Some("TWO"), None),
+                (None, None, Some("\\ No newline at end of file")),
+                (None, None, Some("\\ No newline at end of file")),
+            ]
+        );
+        assert!(rows.iter().enumerate().all(|(index, row)| row.id == index));
+    }
+
+    #[test]
+    fn ten_thousand_line_staged_and_unstaged_diffs_complete_with_their_counts() {
+        let repo = Repo::new("large-sides");
+        let lines: Vec<String> = (1..=10_000)
+            .map(|i| format!("export const value{i} = {{ id: {i}, label: 'original', data: '{}' }};", "x".repeat(80)))
+            .collect();
+        let edit = |lines: &[String], every: usize, word: &str| -> Vec<String> {
+            lines.iter().enumerate().map(|(i, line)| if i % 10 == every { line.replace("original", word) } else { line.clone() }).collect()
+        };
+        let staged = edit(&lines, 0, "staged");
+        let working = edit(&staged, 5, "working");
+        let (original, staged, working) = (lines.join("\n"), staged.join("\n"), working.join("\n"));
+        repo.write("large.ts", &original);
+        repo.git(&["add", "large.ts"]);
+        repo.git(&["commit", "-q", "-m", "fixture"]);
+        repo.write("large.ts", &staged);
+        repo.git(&["add", "large.ts"]);
+        repo.write("large.ts", &working);
+        let file = ChangedFile { path: "large.ts".into(), status: Status::Modified, previous_path: None, staged: true, unstaged: true };
+        for (side, old, new) in [(DiffSide::Staged, &original, &staged), (DiffSide::Unstaged, &staged, &working)] {
+            let both = contents(&repo.path(), &file, &side);
+            assert!(!both.too_large && !both.is_binary);
+            assert_eq!((&both.original, &both.modified), (old, new), "{side:?}");
+            let diff = diff(&repo.path(), &file, &side);
+            assert_eq!((diff.added(), diff.removed()), (1_000, 1_000), "{side:?}");
+            let of_the_file = diff
+                .hunks
+                .iter()
+                .flat_map(|hunk| &hunk.lines)
+                .filter(|line| !matches!(line.kind, LineKind::Meta | LineKind::HunkHeader))
+                .count();
+            assert_eq!(of_the_file, 11_000, "the whole file as context: 9,000 the same, 1,000 out, 1,000 in");
+        }
+    }
+
+    /// An eight-megabyte file with every line changed: git's answer holds both sides, more than
+    /// either side's limit, and is read whole. Past what a diff reads, it says so instead of
+    /// showing part of the change as if it were all of it.
+    #[test]
+    fn a_dense_eight_megabyte_diff_is_read_whole_and_a_larger_one_says_why_it_is_not_shown() {
+        let repo = Repo::new("dense");
+        let original: String = (1..=10_000)
+            .map(|i| format!("{{\"id\": {i}, \"state\": \"original\", \"data\": \"{}\"}}", "x".repeat(800)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(original.len() > 8 * 1024 * 1024 && original.len() < DIFF_LIMIT);
+        repo.write("wide.jsonl", &original);
+        repo.git(&["add", "."]);
+        repo.git(&["commit", "-q", "-m", "fixture"]);
+        repo.write("wide.jsonl", &original.replace("original", "modified"));
+        let file = ChangedFile { path: "wide.jsonl".into(), status: Status::Modified, previous_path: None, staged: false, unstaged: true };
+        let whole = diff(&repo.path(), &file, &DiffSide::Unstaged);
+        assert_eq!((whole.added(), whole.removed()), (10_000, 10_000));
+        let last = whole.hunks.last().and_then(|hunk| hunk.lines.iter().rev().find_map(|line| line.new_number));
+        assert_eq!(last, Some(10_000), "down to the last line");
+        // The same answer against a smaller allowance is not shown, and says why.
+        let over = diff_within(&repo.path(), &file, &DiffSide::Unstaged, 4 * 1024 * 1024);
+        assert_eq!((over.added(), over.removed()), (0, 0));
+        assert_eq!(over.hunks[0].header, "This change is larger than 4 MiB, too large to show here.");
     }
 
     #[test]

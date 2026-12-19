@@ -363,6 +363,8 @@ pub struct Editor {
     /// The minimap's blocks for the rows it last drew, and what they were drawn from: the text's
     /// edit count, the folds, the wrap width, the rows. Built again when any of these changes.
     minimap_blocks: Option<(MinimapKey, std::rc::Rc<Vec<Block>>)>,
+    /// The rows the last frame laid out: the ones on screen, never the whole text.
+    drawn: Range<usize>,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
@@ -465,6 +467,7 @@ impl Editor {
             minimap_hover: false,
             minimap_drag: None,
             minimap_blocks: None,
+            drawn: 0..0,
         }
     }
 
@@ -868,6 +871,11 @@ impl Editor {
         self.buffer.text()
     }
 
+    /// The rows the last frame laid out.
+    pub fn drawn_rows(&self) -> Range<usize> {
+        self.drawn.clone()
+    }
+
     /// A file with a line too long to lay out is read here and edited elsewhere.
     pub fn too_wide(&self) -> bool {
         self.buffer.longest_line() > LINE_LIMIT
@@ -886,12 +894,12 @@ impl Editor {
         cx.notify();
     }
 
-    /// Puts the caret on a line (counted from one) and brings it into view.
     /// The line the cursor is on, counted from one.
     pub fn cursor_line(&self) -> usize {
         self.buffer.line_of(self.buffer.selection().end) + 1
     }
 
+    /// Puts the caret on a line (counted from one) and brings it into view.
     pub fn go_to_line(&mut self, line: usize, cx: &mut Context<Self>) {
         let line = line.saturating_sub(1).min(self.buffer.line_count() - 1);
         self.buffer.move_to(self.buffer.line_start(line), false);
@@ -1756,6 +1764,7 @@ impl Element for EditorElement {
 
         let first = (scroll.y / line_height).floor() as usize;
         let last = (first + (height / line_height).ceil() as usize + 1).min(count);
+        self.editor.update(cx, |editor, _| editor.drawn = first..last);
 
         // The minimap: the rows around the ones on screen, at two pixels a row. When the whole
         // text does not fit in it, it scrolls too, in step with the text, so its first row is to

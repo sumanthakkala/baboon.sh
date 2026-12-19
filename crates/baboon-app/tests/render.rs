@@ -2761,7 +2761,7 @@ fn live_project(label: &str) -> (baboon_server::api::Api, std::path::PathBuf) {
         "projects": [{
             "id": "11111111-1111-1111-1111-111111111111", "name": "Demo", "rootPath": root, "createdAt": "2026-12-18T00:00:00Z",
             "copyEnvFiles": true, "fetchBeforeCreate": false, "worktreesSuffix": ".worktrees",
-            "repos": [{ "name": "api", "includeByDefault": true, "setupCommand": "true" }, { "name": "web", "includeByDefault": false }]
+            "repos": [{ "name": "api", "includeByDefault": true }, { "name": "web", "includeByDefault": false }]
         }],
         "pods": []
     });
@@ -7189,6 +7189,30 @@ fn the_stash_thread_groups_runs_pages_back_and_hands_things_back_out() {
     let pasted = window.read(|shell| shell.grotto.board.draft[0].clone());
     assert!(pasted.is_image() && pasted.name.starts_with("Pasted image ") && pasted.width == Some(900));
     window.picture("stash-draft-picture");
+    // Copied files are the files, not their names: the name beside them on the clipboard is
+    // not typed.
+    let copied = base.join("doc.txt");
+    std::fs::write(&copied, "x").unwrap();
+    let paths = gpui::ExternalPaths(std::iter::once(copied.clone()).collect());
+    window.cx.update(|cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem {
+            entries: vec![
+                gpui::ClipboardEntry::ExternalPaths(paths),
+                gpui::ClipboardEntry::String(gpui::ClipboardString::new("doc.txt".into())),
+            ],
+        })
+    });
+    window.keys("cmd-v");
+    window.until("the pasted file", |shell| shell.grotto.board.draft.len() == 2);
+    let typed = |window: &mut Driven| window.update(|shell, cx| shell.grotto.composer.as_ref().unwrap().read(cx).text().to_string());
+    assert_eq!(window.read(|shell| shell.grotto.board.draft[1].name.clone()), "doc.txt");
+    assert_eq!(typed(&mut window), "");
+    // Words are words.
+    window.cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("just words".into())));
+    window.keys("cmd-v");
+    assert_eq!(typed(&mut window), "just words");
+    assert_eq!(window.read(|shell| shell.grotto.board.draft.len()), 2, "nothing more attached");
+    window.update(|shell, cx| shell.grotto.composer.as_ref().unwrap().update(cx, |field, cx| field.set_text("", cx)));
     // Deleting a message lets go of its thumbnail.
     window.run(baboon_app::Act::Grotto(GrottoAct::Delete(chart.id)));
     window.until("the message gone", |shell| shell.grotto.board.messages.len() == THREAD_PAGE + 23);
@@ -8703,4 +8727,179 @@ fn a_hosted_terminal_on_screen_is_as_seen_as_its_conversation() {
     window.run(baboon_app::Act::Open { page: terminal, beside: false });
     window.run(baboon_app::Act::Tick);
     assert!(window.read(|shell| shell.snapshot.attention.is_empty()));
+}
+
+#[test]
+fn a_crush_conversation_sees_a_reply_rewritten_in_place() {
+    use baboon_core::conversation::Item;
+    const WORKING: &str = "f236970e-f378-413a-95d6-e9eb9f0c6a1f";
+    let folder = std::env::temp_dir().join(format!("baboon-app-crush-talk-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let database = folder.join(".crush").join(baboon_core::crush::FILE_NAME);
+    assert!(baboon_core::crush::write_fixture(&database));
+    let mut snapshot = busy("cursor-dark");
+    let api = snapshot.running.keys().next().unwrap().clone();
+    let session = snapshot.running.get_mut(&api).unwrap()[0].session.as_mut().unwrap();
+    session.provider = Provider::Crush;
+    session.session_id = WORKING.into();
+    session.transcript = Some(database.clone());
+    let id = session.id();
+    let target = pod_target(&snapshot);
+    let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+    window.run(baboon_app::Act::Open { page: Page::Agent { id: id.clone() }, beside: false });
+    let at = id.clone();
+    window.until("the conversation", move |shell| shell.talks.get(&at).is_some_and(|talk| talk.loaded));
+    // What the page holds: the prompts, the last reply's text, and whether the turn is open.
+    let shape = |window: &mut Driven| {
+        let at = id.clone();
+        window.read(move |shell| {
+            let turns = &shell.talks[&at].read.turns;
+            let reply = turns.last().and_then(|turn| {
+                turn.items.iter().rev().find_map(|item| if let Item::Reply(entry) = item { Some(entry.text.clone()) } else { None })
+            });
+            let prompts: Vec<String> = turns.iter().filter_map(|turn| turn.prompt.as_ref().map(|entry| entry.text.clone())).collect();
+            (prompts, reply, turns.last().is_some_and(|turn| turn.open))
+        })
+    };
+    assert_eq!(shape(&mut window), (vec!["Add a dark mode toggle".to_string()], None, true));
+
+    // Crush writes the reply as it streams, then rewrites the same row when it finishes.
+    let writer = baboon_core::crush::Writer::open(&database).unwrap();
+    assert!(writer.exec(&format!(
+        "INSERT INTO messages (id, session_id, role, parts, model, created_at, updated_at)
+         VALUES ('reply', '{WORKING}', 'assistant', '[{{\"type\":\"text\",\"data\":{{\"text\":\"Adding\"}}}}]', 'claude-fable-5-1', strftime('%s','now'), strftime('%s','now'))"
+    )));
+    let at = id.clone();
+    let read = move |shell: &baboon_app::Shell, text: &str| {
+        shell.talks[&at]
+            .read
+            .turns
+            .last()
+            .is_some_and(|turn| turn.items.iter().any(|item| matches!(item, Item::Reply(entry) if entry.text == text)))
+    };
+    let streaming = read.clone();
+    window.run(baboon_app::Act::Tick);
+    window.until("the streamed reply", move |shell| streaming(shell, "Adding"));
+    assert!(shape(&mut window).2, "no finish yet: still streaming");
+    assert!(writer.exec(
+        "UPDATE messages SET parts = '[{\"type\":\"text\",\"data\":{\"text\":\"Added the toggle.\"}},{\"type\":\"finish\",\"data\":{\"reason\":\"end_turn\",\"time\":1}}]' WHERE id = 'reply'"
+    ));
+    let finished = read.clone();
+    window.run(baboon_app::Act::Tick);
+    window.until("the rewritten reply", move |shell| finished(shell, "Added the toggle."));
+    let (prompts, reply, open) = shape(&mut window);
+    assert_eq!((prompts.len(), reply.as_deref(), open), (1, Some("Added the toggle."), false), "one turn, finished, its row rewritten");
+    drop(writer);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// Ten thousand wide JSON lines, and ten thousand with one line of a megabyte: read whole, shown
+/// a screen at a time, and scrolled to the end with only the rows on screen laid out.
+#[test]
+fn large_files_are_read_whole_and_laid_out_a_screen_at_a_time() {
+    let (api, base) = live_project("large-files");
+    let folder = base.join("proj/api");
+    let path = folder.to_str().unwrap().to_string();
+    let mut window = Driven::open_live(1400.0, 880.0, api);
+    window.run(baboon_app::Act::OpenWorktree { path: path.clone() });
+
+    let check = |window: &mut Driven, name: &str, text: &str| {
+        let file = folder.join(name);
+        std::fs::write(&file, text).unwrap();
+        let file = file.to_str().unwrap().to_string();
+        window.run(baboon_app::Act::OpenFile { path: file.clone(), beside: false, keep: false });
+        let at = file.clone();
+        window.until("the file's editor", move |shell| shell.files.editors.contains_key(&at));
+        let at = file.clone();
+        let editor = move |shell: &Shell| shell.files.editors[&at].clone();
+        let read = window.update({
+            let editor = editor.clone();
+            move |shell, cx| {
+                let editor = editor(shell).read(cx);
+                (editor.text().len(), editor.buffer.line_count(), editor.drawn_rows())
+            }
+        });
+        assert_eq!(read.0, text.len(), "{name}: read whole");
+        assert_eq!(read.1, 10_000, "{name}");
+        assert!(read.2.start == 0 && read.2.len() < 100, "{name}: the first screen, not the file: {:?}", read.2);
+        // To the end: the last line is on screen, and still only a screen's rows are laid out.
+        window.update({
+            let editor = editor.clone();
+            move |shell, cx| editor(shell).update(cx, |editor, cx| editor.go_to_line(10_000, cx))
+        });
+        window.settle();
+        let drawn = window.update({
+            let editor = editor.clone();
+            move |shell, cx| editor(shell).read(cx).drawn_rows()
+        });
+        assert!(drawn.contains(&9_999) && drawn.len() < 100, "{name}: {drawn:?}");
+        window.update(move |shell, cx| {
+            let editor = editor(shell).read(cx);
+            (editor.buffer.line(9_999).to_string(), editor.buffer.line(0).len(), editor.too_wide())
+        })
+    };
+
+    let rows: Vec<String> = (1..=9_998)
+        .map(|i| {
+            format!(
+                "  {{\"id\": {i}, \"description\": \"{}\", \"enabled\": true}}{}",
+                "payload ".repeat(30),
+                if i == 9_998 { "" } else { "," }
+            )
+        })
+        .collect();
+    let json = ["[".to_string()].into_iter().chain(rows).chain(["]".to_string()]).collect::<Vec<_>>().join("\n");
+    let (last, _, wide) = check(&mut window, "wide.json", &json);
+    assert_eq!((last.as_str(), wide), ("]", false));
+    window.picture("large-json-end");
+
+    let long = format!("const longValue = '{}';", "x".repeat(1024 * 1024));
+    let text = std::iter::once(long.clone()).chain((2..=10_000).map(|i| format!("const value{i} = {i};"))).collect::<Vec<_>>().join("\n");
+    let (last, first, wide) = check(&mut window, "long-line.js", &text);
+    assert_eq!((last.as_str(), first), ("const value10000 = 10000;", long.len()), "the long line is kept whole");
+    assert!(wide, "a line past the limit is cut on screen, and the file is not typed into");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// An eight-megabyte file with every line changed: the Changes page reads the diff whole, off
+/// the main thread, and draws it a screen at a time.
+#[test]
+fn a_dense_eight_megabyte_diff_is_shown_whole() {
+    let (api, base) = live_project("dense-diff");
+    let folder = base.join("proj/api");
+    let path = folder.to_str().unwrap().to_string();
+    let original: String = (1..=10_000)
+        .map(|i| format!("{{\"id\": {i}, \"state\": \"original\", \"data\": \"{}\"}}", "x".repeat(800)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(folder.join("wide.jsonl"), &original).unwrap();
+    git(&folder, &["add", "."]);
+    git(&folder, &["commit", "-q", "-m", "fixture"]);
+    std::fs::write(folder.join("wide.jsonl"), original.replace("original", "modified")).unwrap();
+
+    let mut window = Driven::open_live(1400.0, 880.0, api);
+    window.run(baboon_app::Act::OpenWorktree { path: path.clone() });
+    window.run(baboon_app::Act::ToggleChanges { path: path.clone() });
+    let at = path.clone();
+    window.until("the list of changes", move |shell| shell.changes.get(&at).is_some_and(|state| state.list.is_some()));
+    let file = window.update({
+        let at = path.clone();
+        move |shell, _| shell.changes[&at].unstaged().into_iter().find(|file| file.path == "wide.jsonl").cloned().unwrap()
+    });
+    let started = std::time::Instant::now();
+    window.run(baboon_app::Act::SelectChange { path: path.clone(), file, side: baboon_core::changes::DiffSide::Unstaged, beside: false });
+    let at = path.clone();
+    window.until("the dense diff", move |shell| shell.changes[&at].shown.as_ref().is_some_and(|shown| shown.diff.path == "wide.jsonl"));
+    eprintln!("dense diff, 2 × {} bytes, read and prepared in {:?}", original.len(), started.elapsed());
+    let at = path.clone();
+    let counts = window.update(move |shell, _| {
+        let shown = shell.changes[&at].shown.as_ref().unwrap();
+        let first = &shown.rows[0];
+        (shown.added, shown.removed, shown.rows.len(), first.left.is_some() && first.right.is_some())
+    });
+    assert_eq!((counts.0, counts.1), (10_000, 10_000), "every line, out and in");
+    // Side by side, each old line faces its new one: a row a pair, not one a side.
+    assert_eq!((counts.2, counts.3), (10_000, true));
+    window.picture("dense-diff");
+    let _ = std::fs::remove_dir_all(&base);
 }

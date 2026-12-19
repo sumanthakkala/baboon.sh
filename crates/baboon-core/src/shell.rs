@@ -409,8 +409,13 @@ pub fn git_checked(args: &[&str], cwd: &str, timeout_seconds: u64) -> Result<She
 
 /// Runs a command through the user's login shell so its path (nvm, brew, …) is available.
 pub fn login(command: &str, cwd: &str, timeout_seconds: u64) -> std::io::Result<ShellResult> {
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-    run(&shell, &["-lc", command], Some(cwd), Duration::from_secs(timeout_seconds))
+    // This crate's own tests never start the user's login shell or read their profile: a plain
+    // shell runs the command. (Other crates' tests set `SHELL` and `HOME` in a binary of their own.)
+    #[cfg(test)]
+    let (shell, flag) = ("/bin/sh".to_string(), "-c");
+    #[cfg(not(test))]
+    let (shell, flag) = (std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into()), "-lc");
+    run(&shell, &[flag, command], Some(cwd), Duration::from_secs(timeout_seconds))
 }
 
 #[cfg(test)]
