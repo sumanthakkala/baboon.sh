@@ -1725,6 +1725,19 @@ fn a_pod_is_made_from_the_sheet_opened_and_deleted_again() {
     }
     window.until("the pod in the picture", move |shell| shell.pod(project, "fix-login").is_some());
     window.picture("sheet-operation-done");
+    // Hidden, the operation is still there behind the top bar's Activity button, whose list
+    // shows it again.
+    window.run(act(SheetAct::HideOperation));
+    assert!(window.read(|shell| shell.sheet.is_none() && shell.operations.list().len() == 1));
+    window.picture("activity-button");
+    window.run(act(SheetAct::Activity));
+    let listed =
+        window.read(|shell| shell.menu.as_ref().map(|menu| menu.items.iter().map(|item| item.title().to_string()).collect::<Vec<_>>()));
+    assert!(listed.is_some_and(
+        |titles| titles.iter().any(|title| title.starts_with("Pod created")) && titles.contains(&"Clear Finished".to_string())
+    ));
+    window.run(act(SheetAct::ShowOperation(made.id)));
+    assert!(window.read(|shell| matches!(shell.sheet, Some(Sheet::Operation))));
     // Open Pod is what the finished sheet offers first.
     window.run(act(SheetAct::OpenMade));
     assert!(window.read(|shell| shell.sheet.is_none()));

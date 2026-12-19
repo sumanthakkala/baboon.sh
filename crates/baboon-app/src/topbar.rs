@@ -48,7 +48,8 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
     let strip = |widths: &[f32]| if widths.is_empty() { 0.0 } else { widths.iter().sum::<f32>() + 26.0 };
     // The terminal button is there with a project.
     let terminal = if shell.snapshot.selected().is_some() { 34.0 } else { 0.0 };
-    let (left, right) = (TRAFFIC_LIGHTS + 250.0, terminal + if has_filter { 430.0 } else { 240.0 });
+    let activity = if shell.operations.list().is_empty() { 0.0 } else { 34.0 };
+    let (left, right) = (TRAFFIC_LIGHTS + 250.0, terminal + activity + if has_filter { 430.0 } else { 240.0 });
     let side = (left + strip(&clock_widths[..clock_widths.len().min(1)])).max(right + strip(&stat_widths[..stat_widths.len().min(2)]));
     let folds = titled + 2.0 * side + SLACK > width;
     // Folded and still short of room: the filter becomes its glyph, as the More menu would hold it.
@@ -218,6 +219,57 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
                 this.open_menu(window.mouse_position(), items, cx);
             })),
     );
+    // Activity: there while anything slow is under way or finished and not yet cleared. Never
+    // folded: it is how a hidden operation is found again.
+    let operations = shell.operations.list();
+    if !operations.is_empty() {
+        let running = operations.iter().filter(|progress| !progress.is_finished).count();
+        let failed = operations.iter().any(|progress| progress.is_finished && (progress.has_failures() || progress.cancel_requested));
+        let tint = if running > 0 {
+            palette.accent
+        } else if failed {
+            palette.red()
+        } else {
+            palette.green()
+        };
+        let help = if running == 0 {
+            format!("Activity: {} finished", operations.len())
+        } else {
+            format!("Activity: {running} running\nShow their progress, or abort one")
+        };
+        actions = actions.child(
+            div()
+                .id("activity-button")
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(pt(28.0))
+                .rounded_full()
+                .cursor_pointer()
+                .hover(|style| style.bg(palette.primary(0.1)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(pt(17.0))
+                        .rounded_full()
+                        .border_2()
+                        .border_color(tint)
+                        .text_size(pt(9.5))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(tint)
+                        .map(|this| match (running, failed) {
+                            (0, true) => this.child("!"),
+                            (0, false) => this.child(icon("check").size(pt(9.0)).text_color(tint)),
+                            (count, _) => this.child(count.to_string()),
+                        }),
+                )
+                .tip(palette, help)
+                .on_click(cx.listener(|this, _, window, cx| this.run(Act::Sheet(crate::sheets::SheetAct::Activity), window, cx))),
+        );
+    }
     // A terminal at the project's root: the default one, or the chooser the first time.
     if let Some(root) = shell.snapshot.selected().map(|project| project.root_path.clone()).filter(|_| !tight) {
         let menu_root = root.clone();
