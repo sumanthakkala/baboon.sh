@@ -217,7 +217,6 @@ pub(crate) fn accessibility_banner(shell: &Shell, cx: &mut Context<Shell>) -> Op
     if !shell.asks_accessibility || shell.snapshot.windows_readable {
         return None;
     }
-    let settings = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
     Some(
         banner(
             palette,
@@ -227,7 +226,7 @@ pub(crate) fn accessibility_banner(shell: &Shell, cx: &mut Context<Shell>) -> Op
             "Click Grant…, switch on Baboon.sh in System Settings, then Re-check. If the switch is already on and this banner stays, macOS remembers an older build of the app: use Reset & Grant Again.",
             vec![
                 pill_button(palette, "accessibility-grant", None, "Grant…", true)
-                    .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenUrl(settings.into()), window, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.run(Act::RequestAccessibility, window, cx)))
                     .into_any_element(),
                 pill_button(
                     palette,

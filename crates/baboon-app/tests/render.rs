@@ -5267,17 +5267,43 @@ fn a_project_is_made_from_a_folder_edited_and_removed_without_touching_the_disk(
     let _ = std::fs::remove_dir_all(&base);
 }
 
-/// A desktop that moves nothing: it writes down what it was asked.
+/// What the stand-in desktop holds: which apps run (by name), the window server's list, the
+/// frames of windows left from before, what is missing, whether the permission is there.
+#[derive(Default)]
+struct World {
+    pids: std::collections::HashMap<String, i32>,
+    windows: Vec<baboon_core::docked::control::OnScreen>,
+    frames: std::collections::HashMap<i32, baboon_core::windows::Rect>,
+    no_window: std::collections::HashSet<i32>,
+    missing: std::collections::HashSet<String>,
+    untrusted: bool,
+}
+
+/// A desktop that moves nothing: it writes down what it was asked, and answers from `World`.
 struct WrittenDesktop {
     asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    world: std::sync::Arc<std::sync::Mutex<World>>,
+}
+
+impl WrittenDesktop {
+    fn new(asked: &std::sync::Arc<std::sync::Mutex<Vec<String>>>) -> WrittenDesktop {
+        WrittenDesktop { asked: asked.clone(), world: Default::default() }
+    }
 }
 
 impl baboon_app::docked::Desktop for WrittenDesktop {
-    fn running(&mut self, entry: &baboon_core::docked::Entry) -> bool {
-        self.asked.lock().unwrap().iter().any(|line| *line == format!("show {}", entry.name))
+    fn pid(&mut self, entry: &baboon_core::docked::Entry) -> Option<i32> {
+        self.world.lock().unwrap().pids.get(&entry.name).copied()
     }
-    fn show(&mut self, entry: &baboon_core::docked::Entry) {
+    fn show(&mut self, entry: &baboon_core::docked::Entry, _path: &str, _activate: bool) -> Result<i32, String> {
         self.asked.lock().unwrap().push(format!("show {}", entry.name));
+        let mut world = self.world.lock().unwrap();
+        let next = 500 + world.pids.len() as i32;
+        Ok(*world.pids.entry(entry.name.clone()).or_insert(next))
+    }
+    fn look(&mut self, pid: i32) -> (bool, bool) {
+        let world = self.world.lock().unwrap();
+        (!world.no_window.contains(&pid), world.pids.values().any(|each| *each == pid))
     }
     fn place(&mut self, entry: &baboon_core::docked::Entry, frame: baboon_core::windows::Rect) -> bool {
         self.asked.lock().unwrap().push(format!("place {} {:.0}x{:.0}", entry.name, frame.width, frame.height));
@@ -5285,6 +5311,53 @@ impl baboon_app::docked::Desktop for WrittenDesktop {
     }
     fn quit(&mut self, entry: &baboon_core::docked::Entry, force: bool) {
         self.asked.lock().unwrap().push(format!("quit {} {force}", entry.name));
+    }
+    fn trusted(&mut self) -> bool {
+        !self.world.lock().unwrap().untrusted
+    }
+    fn locate(&mut self, entry: &baboon_core::docked::Entry) -> Option<String> {
+        (!self.world.lock().unwrap().missing.contains(&entry.name)).then(|| entry.path.clone())
+    }
+    fn windows(&mut self) -> Vec<baboon_core::docked::control::OnScreen> {
+        self.world.lock().unwrap().windows.clone()
+    }
+    fn frame(&mut self, pid: i32) -> Option<baboon_core::windows::Rect> {
+        let world = self.world.lock().unwrap();
+        world.frames.get(&pid).copied().or_else(|| world.windows.iter().find(|window| window.pid == pid).map(|window| window.bounds))
+    }
+    fn watch(&mut self, pid: i32) {
+        self.asked.lock().unwrap().push(format!("watch {pid}"));
+    }
+}
+
+/// This window's side, written down: its number is 1, and whether this app is active is the
+/// test's to say.
+struct WrittenWindowing {
+    asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    active: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+impl baboon_app::docked_control::Windowing for WrittenWindowing {
+    fn number(&self, _: &gpui::Window) -> Option<u32> {
+        Some(1)
+    }
+    fn order(&self, _: &gpui::Window, order: baboon_core::ax::Order) {
+        self.asked.lock().unwrap().push(format!("order {order:?}"));
+    }
+    fn active(&self) -> bool {
+        self.active.get()
+    }
+    fn activate_self(&self) {
+        self.asked.lock().unwrap().push("activate self".into());
+    }
+    fn hand_activation(&self, pid: i32) {
+        self.asked.lock().unwrap().push(format!("hand {pid}"));
+    }
+    fn activate(&self, pid: i32) {
+        self.asked.lock().unwrap().push(format!("activate {pid}"));
+    }
+    fn app_active(&self, _: i32) -> bool {
+        true
     }
 }
 
@@ -5300,13 +5373,170 @@ fn made_up_app(base: &std::path::Path, name: &str, identifier: &str) -> String {
 }
 
 #[test]
+fn docked_apps_follow_what_the_apps_do_and_keep_this_window_beneath_them() {
+    use baboon_app::docked::DockedAct;
+    use baboon_core::docked::control::{Event, OnScreen, Phase};
+    use baboon_core::windows::Rect;
+    let (api, base) = live_project("docked-control");
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let desk = WrittenDesktop::new(&asked);
+    let world = desk.world.clone();
+    let active = std::rc::Rc::new(std::cell::Cell::new(true));
+    let windowing = WrittenWindowing { asked: asked.clone(), active: active.clone() };
+    let mut window = Driven::open_live(1400.0, 900.0, api);
+    window.update(move |shell, _| {
+        shell.docked.desktop = Some(std::sync::Arc::new(std::sync::Mutex::new(Box::new(desk) as Box<dyn baboon_app::docked::Desktop>)));
+        shell.docked.windowing = Some(std::rc::Rc::new(windowing));
+    });
+    let said = |start: &str| asked.lock().unwrap().iter().filter(|line| line.starts_with(start)).count();
+    let last_order = || asked.lock().unwrap().iter().rev().find(|line| line.starts_with("order")).cloned().unwrap_or_default();
+    let phase = |window: &mut Driven, id: &'static str| window.read(move |shell| shell.docked.status(id).phase);
+    let hear = |window: &mut Driven, event: Event| {
+        window.update(move |shell, cx| shell.docked_event_now(event, cx));
+        window.settle();
+    };
+
+    window.run(baboon_app::Act::Docked(DockedAct::Add(made_up_app(&base, "Notes", "test.notes"))));
+    window.run(baboon_app::Act::Docked(DockedAct::Add(made_up_app(&base, "Mail", "test.mail"))));
+    window.until("both docked", |shell| shell.docked.is_docked("test.notes") && shell.docked.is_docked("test.mail"));
+    let (notes, mail) = {
+        let world = world.lock().unwrap();
+        (world.pids["Notes"], world.pids["Mail"])
+    };
+    let me = std::process::id() as i32;
+    let on_screen = |number: u32, pid: i32| OnScreen { number, pid, layer: 0, bounds: Rect::new(40.0, 120.0, 1300.0, 700.0) };
+    world.lock().unwrap().windows = vec![on_screen(21, mail), on_screen(20, notes), on_screen(1, me)];
+
+    // On the tab, this window goes directly beneath the docked window showing, and every docked
+    // app's window is watched.
+    window.run(baboon_app::Act::ShowMainView(MainView::DockedApps));
+    window.until("this window beneath Mail", |_| last_order() == "order Below(21)");
+    assert_eq!(phase(&mut window, "test.mail"), Phase::Docked);
+    assert!(said(&format!("watch {mail}")) > 0 && said(&format!("watch {notes}")) > 0);
+    window.picture("docked-control");
+
+    // Our own placement's echo is not a hand; a move heard later is put back once let go.
+    window.until("placed", |_| said("place Mail") > 0);
+    // Each launch places its window again a moment later, as an app just unhidden moves it back.
+    window.pass(std::time::Duration::from_millis(600));
+    let placed = said("place Mail");
+    hear(&mut window, Event::WindowMoved(mail));
+    window.pass(std::time::Duration::from_millis(400));
+    assert_eq!(said("place Mail"), placed, "the echo of our own placement is left alone");
+    window.pass(std::time::Duration::from_secs(1));
+    hear(&mut window, Event::WindowMoved(mail));
+    hear(&mut window, Event::WindowResized(mail));
+    window.pass(std::time::Duration::from_millis(100));
+    assert_eq!(said("place Mail"), placed, "not while the hand still holds it");
+    window.pass(std::time::Duration::from_millis(300));
+    window.until("put back", |_| said("place Mail") > placed);
+
+    // A menu of this app's over the area lifts this window over the docked ones; gone, it goes
+    // back beneath.
+    window.run(baboon_app::Act::Docked(DockedAct::Menu("test.mail".into())));
+    window.until("over the docked windows", |_| last_order() == "order Above(21)");
+    window.update(|shell, _| shell.menu = None);
+    window.until("back beneath", |_| last_order() == "order Below(21)");
+
+    // A click in the window, locked, tucks it back beneath them.
+    let orders = said("order");
+    window.click(700.0, 600.0);
+    window.until("the tuck", |_| said("order") > orders);
+    assert_eq!(last_order(), "order Below(21)");
+
+    // A third app's window over the docked one: the docked app is brought forward, and this
+    // app takes the activation straight back before going beneath it.
+    world.lock().unwrap().windows = vec![on_screen(30, 999), on_screen(21, mail), on_screen(20, notes), on_screen(1, me)];
+    window.run(baboon_app::Act::Docked(DockedAct::Menu("test.mail".into())));
+    window.until("over", |_| last_order() == "order Above(30)" || last_order() == "order Above(21)");
+    window.update(|shell, _| shell.menu = None);
+    window.until("the docked app brought forward", |_| said(&format!("activate {mail}")) > 0);
+    window.pass(std::time::Duration::from_millis(200));
+    window.until("activation taken back", |_| said("activate self") > 0);
+    world.lock().unwrap().windows = vec![on_screen(21, mail), on_screen(20, notes), on_screen(1, me)];
+
+    // The docked window closed: the pane says so, and Open a Window brings it back.
+    hear(&mut window, Event::WindowDestroyed(mail));
+    assert_eq!(phase(&mut window, "test.mail"), Phase::NoWindow);
+    window.picture("docked-no-window");
+    let shows = said("show Mail");
+    window.run(baboon_app::Act::Docked(DockedAct::OpenApp("test.mail".into())));
+    window.until("docked again", |shell| shell.docked.is_docked("test.mail") && said("show Mail") > shows);
+    assert_eq!(phase(&mut window, "test.mail"), Phase::Docked);
+
+    // Hidden from inside the app, and shown again.
+    hear(&mut window, Event::Hidden(mail));
+    assert_eq!(phase(&mut window, "test.mail"), Phase::HiddenByUser);
+    hear(&mut window, Event::Unhidden(mail));
+    assert_eq!(phase(&mut window, "test.mail"), Phase::Docked);
+
+    // Notes brought forward by the user's own hand: the pick follows it, and this window comes
+    // up beneath it.
+    world.lock().unwrap().windows = vec![on_screen(20, notes), on_screen(21, mail), on_screen(1, me)];
+    hear(&mut window, Event::Activated(notes));
+    window.until("the pick to follow", |shell| shell.docked.settings.selected_id.as_deref() == Some("test.notes"));
+    window.until("beneath Notes", |_| last_order() == "order Below(20)");
+
+    // Notes quits: its dot goes out, the pane says so.
+    world.lock().unwrap().pids.remove("Notes");
+    hear(&mut window, Event::Terminated(notes));
+    assert_eq!(phase(&mut window, "test.notes"), Phase::Quit);
+    assert!(window.read(|shell| !shell.docked.running.contains("test.notes") && !shell.docked.is_docked("test.notes")));
+    window.picture("docked-quit");
+
+    // Running again from an earlier launch with its window over the area, it is taken back in
+    // at the next look without being picked; a window elsewhere would be left alone.
+    let area = window.read(|shell| shell.docked_area()).expect("the area is known");
+    {
+        let mut world = world.lock().unwrap();
+        world.pids.insert("Notes".into(), 777);
+        world.frames.insert(777, Rect::new(area.x + 10.0, area.y + 10.0, area.width - 40.0, area.height - 40.0));
+    }
+    window.run(baboon_app::Act::Docked(DockedAct::LookAgain));
+    window.until("adopted", |shell| shell.docked.is_docked("test.notes"));
+
+    // Moved away from where it was chosen and nowhere else: not on this Mac any more.
+    world.lock().unwrap().missing.insert("Mail".into());
+    world.lock().unwrap().pids.remove("Mail");
+    hear(&mut window, Event::Terminated(mail));
+    window.run(baboon_app::Act::Docked(DockedAct::LookAgain));
+    window.until("missing", |shell| shell.docked.status("test.mail").phase == Phase::NotInstalled);
+    window.run(baboon_app::Act::Docked(DockedAct::Pick("test.mail".into())));
+    window.until("picked", |shell| shell.docked.settings.selected_id.as_deref() == Some("test.mail"));
+    window.settle();
+    assert_eq!(phase(&mut window, "test.mail"), Phase::NotInstalled);
+    window.picture("docked-not-installed");
+
+    // Back where it was, but the permission is missing: the pane asks for it; granted, Re-check
+    // docks the app.
+    {
+        let mut world = world.lock().unwrap();
+        world.missing.clear();
+        world.untrusted = true;
+    }
+    window.run(baboon_app::Act::Docked(DockedAct::LookAgain));
+    window.until("the permission asked for", |shell| shell.docked.status("test.mail").phase == Phase::NeedsAccessibility);
+    window.picture("docked-accessibility");
+    world.lock().unwrap().untrusted = false;
+    window.run(baboon_app::Act::Docked(DockedAct::Recheck));
+    window.until("docked once allowed", |shell| shell.docked.status("test.mail").phase == Phase::Docked);
+
+    // Off the tab, this window goes over every docked window.
+    window.run(baboon_app::Act::ShowMainView(MainView::Pods));
+    window.until("covering", |_| last_order().starts_with("order Above"));
+    assert!(window.read(|shell| shell.docked.status("test.mail").phase == Phase::Idle));
+    drop(active);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
 fn docked_apps_are_laid_out_from_the_row_reordered_by_drag_and_kept_as_presets() {
     use baboon_app::docked::DockedAct;
     use baboon_core::docked::{Edge, Layout};
     let (api, base) = live_project("docked-layout");
     let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let mut window = Driven::open_live(1400.0, 900.0, api);
-    let desk: Box<dyn baboon_app::docked::Desktop> = Box::new(WrittenDesktop { asked: asked.clone() });
+    let desk: Box<dyn baboon_app::docked::Desktop> = Box::new(WrittenDesktop::new(&asked));
     window.update(move |shell, _| shell.docked.desktop = Some(std::sync::Arc::new(std::sync::Mutex::new(desk))));
     for (name, id) in [("Notes", "test.notes"), ("Mail", "test.mail"), ("Slack", "test.slack")] {
         window.run(baboon_app::Act::Docked(DockedAct::Add(made_up_app(&base, name, id))));
@@ -5404,13 +5634,16 @@ fn docked_apps_keep_their_windows_over_their_panes_only_while_locked_and_showing
     let (api, base) = live_project("docked");
     let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let mut window = Driven::open_live(1400.0, 900.0, api);
-    let desk: Box<dyn baboon_app::docked::Desktop> = Box::new(WrittenDesktop { asked: asked.clone() });
+    let desk: Box<dyn baboon_app::docked::Desktop> = Box::new(WrittenDesktop::new(&asked));
     // Icons are made up too: Notes has one, Mail has none and stays its letter. Each app is
     // asked for once, however often the list is read again.
     let reads = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let read_log = reads.clone();
+    let ordered = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let windowing = WrittenWindowing { asked: ordered.clone(), active: Default::default() };
     window.update(move |shell, _| {
         shell.docked.desktop = Some(std::sync::Arc::new(std::sync::Mutex::new(desk)));
+        shell.docked.windowing = Some(std::rc::Rc::new(windowing));
         shell.app_icons.reader = Some(std::sync::Arc::new(move |path: &str| {
             read_log.lock().unwrap().push(path.to_string());
             path.contains("Notes").then(|| {
@@ -5433,32 +5666,42 @@ fn docked_apps_keep_their_windows_over_their_panes_only_while_locked_and_showing
     // Nothing was placed: the page is not showing.
     assert_eq!(said(&asked, "place"), 0);
 
-    // On the page, locked, the picked app's window is put over the area.
+    // On the page, locked, every docked window is put over the area — the one picked in front,
+    // the other waiting behind it for its pick — and the picked app is handed the activation.
     window.run(baboon_app::Act::ShowMainView(MainView::DockedApps));
     window.settle();
     window.run(baboon_app::Act::Tick);
-    window.until("the window to be placed", |_| said(&asked, "place Mail") > 0);
-    assert_eq!(said(&asked, "place Notes"), 0);
+    window.until("the windows to be placed", |_| said(&asked, "place Mail") > 0 && said(&asked, "place Notes") > 0);
+    let full = asked.lock().unwrap().iter().find(|line| line.starts_with("place Mail")).cloned().unwrap();
+    let hands = |ordered: &std::sync::Arc<std::sync::Mutex<Vec<String>>>| {
+        ordered.lock().unwrap().iter().filter(|line| line.starts_with("hand")).count()
+    };
+    assert!(hands(&ordered) > 0, "the pick hands the activation: {:?}", ordered.lock().unwrap());
     window.until("the running dots", |shell| shell.docked.running.len() == 2);
 
     // Beside: both apps have a pane and both windows are placed, each narrower than the area.
     window.run(baboon_app::Act::Docked(DockedAct::Beside { id: "test.notes".into(), edge: Edge::Right }));
     window.until("a split", |shell| shell.docked.settings.layout.is_split());
     window.run(baboon_app::Act::Tick);
-    window.until("both windows to be placed", |_| said(&asked, "place Notes") > 0);
+    let narrower = full.replace("Mail", "Notes");
+    window.until("both windows to be placed in their panes", |_| {
+        asked.lock().unwrap().iter().any(|line| line.starts_with("place Notes") && *line != narrower)
+    });
     window.picture("docked-apps");
 
-    // Unlocked, nothing more is placed; a pick still brings the app forward (docking it and
-    // showing it beside were the first two times).
+    // Unlocked, nothing more is placed; a pick still brings the app forward — handed the
+    // activation, not launched again.
     window.run(baboon_app::Act::Docked(DockedAct::Lock(false)));
     window.until("the lock to be off", |shell| !shell.docked.settings.locked);
     window.settle();
     let placed = said(&asked, "place");
+    let handed = hands(&ordered);
     window.run(baboon_app::Act::Docked(DockedAct::Pick("test.notes".into())));
     window.run(baboon_app::Act::Tick);
-    window.until("the pick", |_| said(&asked, "show Notes") == 3);
+    window.until("the pick", |_| hands(&ordered) > handed);
     window.settle();
     assert_eq!(said(&asked, "place"), placed);
+    assert_eq!(said(&asked, "show Notes"), 1, "an app docked already is not launched again");
 
     // Chosen for the top bar, an app stands beside the switcher from any page, and the bar's
     // fit counts it; a click there opens the tab on it.
@@ -5489,9 +5732,9 @@ fn docked_apps_keep_their_windows_over_their_panes_only_while_locked_and_showing
     window.run(baboon_app::Act::ShowMainView(MainView::Pods));
     let places = window.read(|shell| shell.launchers.places());
     assert_eq!(places.len(), 1, "the top bar's one launcher: {places:?}");
-    let shown = said(&asked, "show Notes");
+    let shown = hands(&ordered);
     window.first_click(f32::from(places[0].center().x), f32::from(places[0].center().y));
-    window.until("the launcher's pick", |_| said(&asked, "show Notes") == shown + 1);
+    window.until("the launcher's pick", |_| hands(&ordered) > shown);
     assert!(window.read(|shell| shell.selection.main_view == MainView::DockedApps && shell.selection.workbench.is_none()));
     window.run(baboon_app::Act::Docked(DockedAct::BarMenu("test.notes".into())));
     let menu: Vec<String> = window.read(|shell| shell.menu.as_ref().unwrap().items.iter().map(|item| item.title().to_string()).collect());

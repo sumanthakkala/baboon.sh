@@ -771,13 +771,7 @@ fn header(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                 .child(icon("lock").size(pt(10.0)).text_color(palette.orange()))
                 .child("Accessibility")
                 .tip(palette, "Allow Accessibility access\nSo pods can minimize and restore Cursor's windows")
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.run(
-                        Act::OpenUrl("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility".into()),
-                        window,
-                        cx,
-                    )
-                })),
+                .on_click(cx.listener(|this, _, window, cx| this.run(Act::RequestAccessibility, window, cx))),
         );
     }
     bar.child(

@@ -219,3 +219,221 @@ char *bbn_app_path(const char *identifier) {
         return path ? strdup(path) : NULL;
     }
 }
+
+// MARK: Docked apps: the window server, what apps do on their own, and this app's own window
+
+// The on-screen windows, frontmost first: number, owner, layer and bounds (x, y, w, h each).
+int bbn_window_list(unsigned int *numbers, int *pids, int *layers, double *bounds, int max) {
+    @autoreleasepool {
+        CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
+        if (!list) return 0;
+        int count = 0;
+        for (CFIndex i = 0; i < CFArrayGetCount(list) && count < max; i++) {
+            NSDictionary *entry = (__bridge NSDictionary *)CFArrayGetValueAtIndex(list, i);
+            NSNumber *number = entry[(__bridge NSString *)kCGWindowNumber];
+            NSNumber *pid = entry[(__bridge NSString *)kCGWindowOwnerPID];
+            NSNumber *layer = entry[(__bridge NSString *)kCGWindowLayer];
+            CGRect rect;
+            if (!number || !pid || !layer) continue;
+            if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)entry[(__bridge NSString *)kCGWindowBounds], &rect)) continue;
+            numbers[count] = number.unsignedIntValue;
+            pids[count] = pid.intValue;
+            layers[count] = layer.intValue;
+            bounds[count * 4] = rect.origin.x;
+            bounds[count * 4 + 1] = rect.origin.y;
+            bounds[count * 4 + 2] = rect.size.width;
+            bounds[count * 4 + 3] = rect.size.height;
+            count++;
+        }
+        CFRelease(list);
+        return count;
+    }
+}
+
+// One callback for everything a docked app and the system report: the kind (activated 0,
+// terminated 1, launched 2, hidden 3, unhidden 4, window destroyed 5, created 6, moved 7,
+// resized 8) and the process. It is called on the main thread.
+typedef void (*bbn_event_fn)(int kind, int pid);
+static bbn_event_fn bbn_events = NULL;
+
+void bbn_events_install(bbn_event_fn callback) {
+    static dispatch_once_t once;
+    bbn_events = callback;
+    dispatch_once(&once, ^{
+        NSNotificationCenter *center = [[NSWorkspace sharedWorkspace] notificationCenter];
+        NSArray<NSNotificationName> *names = @[
+            NSWorkspaceDidActivateApplicationNotification, NSWorkspaceDidTerminateApplicationNotification,
+            NSWorkspaceDidLaunchApplicationNotification, NSWorkspaceDidHideApplicationNotification,
+            NSWorkspaceDidUnhideApplicationNotification
+        ];
+        for (int kind = 0; kind < (int)names.count; kind++) {
+            int each = kind;
+            [center addObserverForName:names[kind] object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *note) {
+                NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
+                if (app && bbn_events) bbn_events(each, app.processIdentifier);
+            }];
+        }
+    });
+}
+
+static void bbn_ax_callback(AXObserverRef observer, AXUIElementRef element, CFStringRef name, void *refcon) {
+    (void)observer;
+    (void)element;
+    int pid = (int)(intptr_t)refcon;
+    int kind = -1;
+    if (CFEqual(name, kAXUIElementDestroyedNotification)) kind = 5;
+    else if (CFEqual(name, kAXWindowCreatedNotification)) kind = 6;
+    else if (CFEqual(name, kAXWindowMovedNotification)) kind = 7;
+    else if (CFEqual(name, kAXWindowResizedNotification)) kind = 8;
+    if (kind >= 0 && bbn_events) bbn_events(kind, pid);
+}
+
+// Hears a process open a window, and its docked window (when there is one) close, move or
+// resize; the callbacks arrive on the main run loop. Released with bbn_ax_unobserve.
+void *bbn_ax_observe(int pid, void *window) {
+    AXObserverRef observer = NULL;
+    if (AXObserverCreate(pid, bbn_ax_callback, &observer) != kAXErrorSuccess || !observer) return NULL;
+    void *refcon = (void *)(intptr_t)pid;
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    AXObserverAddNotification(observer, app, kAXWindowCreatedNotification, refcon);
+    CFRelease(app);
+    if (window) {
+        CFStringRef names[] = {kAXUIElementDestroyedNotification, kAXWindowMovedNotification, kAXWindowResizedNotification};
+        for (int i = 0; i < 3; i++) AXObserverAddNotification(observer, (AXUIElementRef)window, names[i], refcon);
+    }
+    CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), kCFRunLoopCommonModes);
+    return (void *)observer;
+}
+
+void bbn_ax_unobserve(void *observer) {
+    if (!observer) return;
+    CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource((AXObserverRef)observer), kCFRunLoopCommonModes);
+    CFRelease((CFTypeRef)observer);
+}
+
+// Launches the app at `path`, bringing it forward or not; the new process, or -1 with the
+// reason in `error` (malloc'd). Waits for the launch: never call it on the main thread.
+int bbn_open_app(const char *path, int activates, char **error) {
+    @autoreleasepool {
+        NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
+        NSWorkspaceOpenConfiguration *configuration = [NSWorkspaceOpenConfiguration configuration];
+        configuration.activates = activates ? YES : NO;
+        __block int pid = -1;
+        __block NSString *message = nil;
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        [[NSWorkspace sharedWorkspace] openApplicationAtURL:url configuration:configuration
+                                          completionHandler:^(NSRunningApplication *app, NSError *failure) {
+            if (app) pid = app.processIdentifier;
+            else message = failure.localizedDescription ?: @"The app did not start.";
+            dispatch_semaphore_signal(done);
+        }];
+        if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC)) != 0) message = @"The app took too long to start.";
+        if (pid < 0 && error) *error = strdup((message ?: @"The app did not start.").UTF8String);
+        return pid;
+    }
+}
+
+int bbn_app_hidden(int pid) {
+    @autoreleasepool { return [NSRunningApplication runningApplicationWithProcessIdentifier:pid].hidden ? 1 : 0; }
+}
+
+int bbn_app_unhide(int pid) {
+    @autoreleasepool { return [[NSRunningApplication runningApplicationWithProcessIdentifier:pid] unhide] ? 1 : 0; }
+}
+
+int bbn_app_active(int pid) {
+    @autoreleasepool { return [NSRunningApplication runningApplicationWithProcessIdentifier:pid].active ? 1 : 0; }
+}
+
+// Whether the process is still running.
+int bbn_app_alive(int pid) {
+    @autoreleasepool {
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        return app && !app.terminated ? 1 : 0;
+    }
+}
+
+int bbn_self_active(void) { return [NSApp isActive] ? 1 : 0; }
+
+void bbn_activate_self(void) {
+    [NSApp activateIgnoringOtherApps:YES];
+}
+
+// Hands the activation to a docked app: from this app while it is active, as the system
+// intends; while some other app is in charge, this app takes the activation first and hands it
+// on, which is allowed too. Main thread.
+void bbn_hand_activation(int pid) {
+    @autoreleasepool {
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        if (!app) return;
+        if (![NSApp isActive]) [NSApp activateIgnoringOtherApps:YES];
+        BOOL handed = NO;
+        if (@available(macOS 14.0, *)) handed = [app activateFromApplication:[NSRunningApplication currentApplication] options:0];
+        if (!handed) [app activateWithOptions:0];
+    }
+}
+
+// This app's window holding `view`: its window-server number, and ordering it — above (1) or
+// below (0) another app's window by number, or to the front regardless (2). Main thread.
+int bbn_view_window_number(void *view) {
+    NSWindow *window = [(__bridge NSView *)view window];
+    return window ? (int)window.windowNumber : -1;
+}
+
+void bbn_view_window_order(void *view, int mode, int relative) {
+    NSWindow *window = [(__bridge NSView *)view window];
+    if (!window) return;
+    if (mode == 2) [window orderFrontRegardless];
+    else [window orderWindow:(mode == 1 ? NSWindowAbove : NSWindowBelow) relativeTo:relative];
+}
+
+// Asks for the Accessibility permission with the system's own prompt; whether it is granted.
+int bbn_ax_ask_trust(void) {
+    NSDictionary *options = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES};
+    return AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options) ? 1 : 0;
+}
+
+// The window to dock: the app's main window if it has one, else its focused one, else the first
+// ordinary window that is not minimized. Retained, or NULL while it has none.
+void *bbn_ax_dock_window(int pid) {
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    if (!app) return NULL;
+    AXUIElementSetMessagingTimeout(app, 1.0);
+    CFTypeRef value = NULL;
+    void *found = NULL;
+    if (AXUIElementCopyAttributeValue(app, kAXWindowsAttribute, &value) == kAXErrorSuccess && value && CFGetTypeID(value) == CFArrayGetTypeID()) {
+        CFArrayRef list = (CFArrayRef)value;
+        CFMutableArrayRef ordinary = CFArrayCreateMutable(kCFAllocatorDefault, 0, &kCFTypeArrayCallBacks);
+        for (CFIndex i = 0; i < CFArrayGetCount(list); i++) {
+            AXUIElementRef window = (AXUIElementRef)CFArrayGetValueAtIndex(list, i);
+            CFTypeRef subrole = NULL, minimized = NULL;
+            BOOL standard = AXUIElementCopyAttributeValue(window, kAXSubroleAttribute, &subrole) == kAXErrorSuccess && subrole
+                && CFGetTypeID(subrole) == CFStringGetTypeID() && CFEqual(subrole, kAXStandardWindowSubrole);
+            BOOL small = AXUIElementCopyAttributeValue(window, kAXMinimizedAttribute, &minimized) == kAXErrorSuccess && minimized
+                && CFGetTypeID(minimized) == CFBooleanGetTypeID() && CFBooleanGetValue(minimized);
+            if (subrole) CFRelease(subrole);
+            if (minimized) CFRelease(minimized);
+            if (standard && !small) CFArrayAppendValue(ordinary, window);
+        }
+        for (CFIndex i = 0; i < CFArrayGetCount(ordinary) && !found; i++) {
+            AXUIElementRef window = (AXUIElementRef)CFArrayGetValueAtIndex(ordinary, i);
+            CFTypeRef main = NULL;
+            if (AXUIElementCopyAttributeValue(window, kAXMainAttribute, &main) == kAXErrorSuccess && main
+                && CFGetTypeID(main) == CFBooleanGetTypeID() && CFBooleanGetValue(main)) found = (void *)CFRetain(window);
+            if (main) CFRelease(main);
+        }
+        if (!found) {
+            CFTypeRef focused = NULL;
+            if (AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, &focused) == kAXErrorSuccess && focused) {
+                for (CFIndex i = 0; i < CFArrayGetCount(ordinary) && !found; i++)
+                    if (CFEqual(CFArrayGetValueAtIndex(ordinary, i), focused)) found = (void *)CFRetain(focused);
+                CFRelease(focused);
+            }
+        }
+        if (!found && CFArrayGetCount(ordinary) > 0) found = (void *)CFRetain(CFArrayGetValueAtIndex(ordinary, 0));
+        CFRelease(ordinary);
+    }
+    if (value) CFRelease(value);
+    CFRelease(app);
+    return found;
+}

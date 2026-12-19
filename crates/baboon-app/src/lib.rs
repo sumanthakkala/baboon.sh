@@ -21,6 +21,7 @@ pub mod columns;
 pub mod controls;
 pub mod conversation;
 pub mod docked;
+pub mod docked_control;
 pub mod drag_native;
 pub mod editor;
 pub mod files;

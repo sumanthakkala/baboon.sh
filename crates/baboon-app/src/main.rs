@@ -128,6 +128,8 @@ fn main() {
                     let wait = std::time::Duration::from_secs(20);
                     let _ =
                         baboon_core::shell::run("/usr/bin/tccutil", &["reset", "Accessibility", baboon_ipc::BUNDLE_IDENTIFIER], None, wait);
+                    // Asked again with the system's own prompt, as a fresh grant is.
+                    baboon_core::ax::ask_trust();
                     let settings = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
                     let _ = baboon_core::shell::run("/usr/bin/open", &[settings], None, wait);
                 }));
@@ -146,7 +148,10 @@ fn main() {
                         Some(std::sync::Arc::new(baboon_core::commit_message::Agents::installed_for(std::path::Path::new(&home))));
                 }
                 shell.app_icons.reader = Some(std::sync::Arc::new(baboon_app::app_icon_native::png));
-                shell.docked.desktop = Some(std::sync::Arc::new(std::sync::Mutex::new(Box::new(baboon_app::docked::Mac))));
+                shell.docked.desktop = Some(std::sync::Arc::new(std::sync::Mutex::new(Box::new(baboon_app::docked::Mac::default()))));
+                // This window ordered against the docked ones, and what the apps do on their own.
+                shell.docked.windowing = Some(std::rc::Rc::new(baboon_app::docked_control::NativeWindowing));
+                shell.docked_listen(baboon_app::docked_control::native_events(), cx);
                 shell.pulse.reader = Some(Box::new(|| Box::new(baboon_core::system::Reader::default())));
                 shell.pulse.battery_reader = Some(std::sync::Arc::new(baboon_core::bluetooth::system_profile));
                 // The fans' owner: the helper's client and registration, and a reader of its own for

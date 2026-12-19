@@ -368,6 +368,8 @@ pub enum Act {
         force: bool,
     },
     OpenUrl(String),
+    /// The system's own Accessibility prompt, then its pane in System Settings.
+    RequestAccessibility,
     /// Forgets the Accessibility grant macOS holds for an older build, then asks again.
     ResetAccessibility,
     SetGraphScope {
@@ -859,6 +861,7 @@ impl Shell {
             MainView::DockedApps => {
                 self.docked_icons(cx);
                 self.docked_change(cx, |_| {});
+                self.docked_later(cx, |shell, window, cx| shell.docked_refresh(window, cx));
             }
         }
     }
@@ -1565,6 +1568,13 @@ impl Shell {
                 self.stop_process(pid, force, cx);
                 return;
             }
+            Act::RequestAccessibility => {
+                // Only the app asks; a test never brings up the system's prompt.
+                if self.asks_accessibility {
+                    baboon_core::ax::ask_trust();
+                }
+                self.run(Act::OpenUrl("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility".into()), window, cx);
+            }
             Act::OpenUrl(url) => {
                 cx.open_url(&url);
                 return;
@@ -1923,6 +1933,7 @@ impl Render for Shell {
             self.tint_fields(cx);
         }
         self.sync_scripts(cx);
+        self.docked_frame(window, cx);
         if let Some(view) = self.focus_terminal.take().and_then(|id| self.screens.get(&id).cloned()) {
             let handle = view.read(cx).focus.clone();
             window.focus(&handle, cx);
@@ -1957,7 +1968,13 @@ impl Render for Shell {
                 None => self.main_page(self.selection.main_view, window, cx),
             },
         };
-        let root = div().id("shell").key_context(CONTEXT).track_focus(&self.focus).child(crate::first_click::guard(self));
+        let root = div()
+            .id("shell")
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            // Locked, a click anywhere in the window leaves the docked windows over it.
+            .capture_any_mouse_down(cx.listener(|this, _, window, cx| this.docked_tuck(window, cx)))
+            .child(crate::first_click::guard(self));
         let tree = crate::app_menu::answer(root, cx)
             .on_action(cx.listener(|this, _: &ZoomIn, window, cx| this.run(Act::ZoomBy(1), window, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, window, cx| this.run(Act::ZoomBy(-1), window, cx)))

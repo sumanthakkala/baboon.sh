@@ -818,5 +818,7 @@ impl crate::engine::Engine {
     }
 }
 
+pub mod control;
+
 #[cfg(test)]
 mod tests;

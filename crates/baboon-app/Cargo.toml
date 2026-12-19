@@ -18,6 +18,7 @@ baboon-core = { path = "../baboon-core" }
 baboon-ipc = { path = "../baboon-ipc" }
 baboon-server = { path = "../baboon-server" }
 futures = "0.3"
+raw-window-handle = "0.6"
 gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["runtime_shaders"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp"] }

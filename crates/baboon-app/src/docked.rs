@@ -23,33 +23,74 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
-/// What the page asks of the Mac. The app's is Accessibility and LaunchServices; a test's
-/// writes down what it was asked and touches nothing.
+/// What the page asks of the Mac, off the window's thread. The app's is Accessibility, the window
+/// server and LaunchServices; a test's writes down what it was asked and touches nothing.
 pub trait Desktop: Send {
-    fn running(&mut self, entry: &Entry) -> bool;
-    /// Launches the app if need be and brings it forward.
-    fn show(&mut self, entry: &Entry);
+    /// The app's process, while it runs.
+    fn pid(&mut self, entry: &Entry) -> Option<i32>;
+    fn running(&mut self, entry: &Entry) -> bool {
+        self.pid(entry).is_some()
+    }
+    /// The app at `path` launched if need be (bringing it forward or not) and unhidden; its process.
+    fn show(&mut self, entry: &Entry, path: &str, activate: bool) -> Result<i32, String>;
+    /// Whether the process has a window to dock now, and whether it still runs.
+    fn look(&mut self, _pid: i32) -> (bool, bool) {
+        (true, true)
+    }
     /// Puts the app's window at a frame in screen coordinates; false when it has no window yet.
     fn place(&mut self, entry: &Entry, frame: Rect) -> bool;
     fn quit(&mut self, entry: &Entry, force: bool);
+    /// Whether macOS lets this app move other apps' windows.
+    fn trusted(&mut self) -> bool {
+        true
+    }
+    /// Where the app is: where it was chosen while it is there, else where its bundle identifier
+    /// is registered; nil when neither.
+    fn locate(&mut self, entry: &Entry) -> Option<String> {
+        Some(entry.path.clone())
+    }
+    /// The on-screen windows, frontmost first.
+    fn windows(&mut self) -> Vec<baboon_core::docked::control::OnScreen> {
+        Vec::new()
+    }
+    /// The frame of the window the process would dock.
+    fn frame(&mut self, _pid: i32) -> Option<Rect> {
+        None
+    }
+    /// Starts hearing what the process's windows do, in place of any earlier watch of it.
+    fn watch(&mut self, _pid: i32) {}
+    fn unwatch(&mut self, _pid: i32) {}
 }
 
 /// The Mac itself.
-pub struct Mac;
+#[derive(Default)]
+pub struct Mac {
+    observers: HashMap<i32, baboon_core::ax::Observer>,
+}
 
 impl Mac {
     fn pids(entry: &Entry) -> Vec<i32> {
-        entry.bundle_id.as_deref().map(baboon_core::ax::running_bundle).unwrap_or_default()
+        entry.bundle_id.as_deref().map(baboon_core::ax::running_bundle).unwrap_or_else(|| baboon_core::ax::running_pids(&entry.path))
     }
 }
 
 impl Desktop for Mac {
-    fn running(&mut self, entry: &Entry) -> bool {
-        !Mac::pids(entry).is_empty()
+    fn pid(&mut self, entry: &Entry) -> Option<i32> {
+        Mac::pids(entry).into_iter().next()
     }
 
-    fn show(&mut self, entry: &Entry) {
-        let _ = baboon_core::shell::run("/usr/bin/open", &["-a", &entry.path], None, std::time::Duration::from_secs(10));
+    fn show(&mut self, entry: &Entry, path: &str, activate: bool) -> Result<i32, String> {
+        if let Some(pid) = self.pid(entry) {
+            if baboon_core::ax::app_hidden(pid) {
+                baboon_core::ax::unhide(pid);
+            }
+            return Ok(pid);
+        }
+        baboon_core::ax::open_app(path, activate)
+    }
+
+    fn look(&mut self, pid: i32) -> (bool, bool) {
+        (baboon_core::ax::dock_window(pid).is_some(), baboon_core::ax::app_alive(pid))
     }
 
     fn place(&mut self, entry: &Entry, frame: Rect) -> bool {
@@ -57,9 +98,7 @@ impl Desktop for Mac {
             return false;
         }
         for pid in Mac::pids(entry) {
-            let Some(app) = baboon_core::ax::Element::application(pid) else { continue };
-            let window = app.element("AXMainWindow").or_else(|| app.elements("AXWindows").into_iter().next());
-            if let Some(window) = window {
+            if let Some(window) = baboon_core::ax::dock_window(pid) {
                 if window.frame() != Some(frame) {
                     window.set_frame(frame);
                 }
@@ -74,6 +113,34 @@ impl Desktop for Mac {
             let signal = if force { "-KILL" } else { "-TERM" };
             let _ = baboon_core::shell::run("/bin/kill", &[signal, &pid.to_string()], None, std::time::Duration::from_secs(5));
         }
+    }
+
+    fn trusted(&mut self) -> bool {
+        baboon_core::ax::is_trusted()
+    }
+
+    fn locate(&mut self, entry: &Entry) -> Option<String> {
+        let home = std::env::var("HOME").unwrap_or_default();
+        baboon_core::docked::locate(entry, &home, |identifier| baboon_core::ax::app_path(identifier).into_iter().collect())
+    }
+
+    fn windows(&mut self) -> Vec<baboon_core::docked::control::OnScreen> {
+        baboon_core::ax::window_list()
+    }
+
+    fn frame(&mut self, pid: i32) -> Option<Rect> {
+        baboon_core::ax::dock_window(pid)?.frame()
+    }
+
+    fn watch(&mut self, pid: i32) {
+        let window = baboon_core::ax::dock_window(pid);
+        if let Some(observer) = baboon_core::ax::observe(pid, window.as_ref()) {
+            self.observers.insert(pid, observer);
+        }
+    }
+
+    fn unwatch(&mut self, pid: i32) {
+        self.observers.remove(&pid);
     }
 }
 
@@ -130,6 +197,13 @@ pub enum DockedAct {
     NamePreset,
     SavePreset,
     CancelPreset,
+    /// The page's button: open the app (again) — after it quit, hid, failed or closed its window.
+    OpenApp(String),
+    /// The page's button for an app not found: look for it again.
+    LookAgain,
+    /// Asks for the Accessibility permission and opens its settings.
+    GrantAccess,
+    Recheck,
 }
 
 /// A tile on its way somewhere: along the row to another slot, or into a pane of the area.
@@ -153,12 +227,39 @@ pub struct DockedView {
     pub desktop: Option<Arc<Mutex<Box<dyn Desktop>>>>,
     /// Which docked apps are running, by id, as last looked.
     pub running: std::collections::HashSet<String>,
+    /// Ordering this app's own window against the docked ones; none under test unless given.
+    pub windowing: Option<crate::docked_control::SharedWindowing>,
+    /// Where each app stands, for the page.
+    pub statuses: HashMap<String, crate::docked_control::Status>,
+    /// The apps whose windows this window keeps.
+    pub(crate) apps: HashMap<String, crate::docked_control::Docked>,
+    /// The app in front: the one picked, while the tab shows it.
+    pub(crate) front: Option<String>,
+    pub(crate) launching: std::collections::HashSet<String>,
+    /// A launch per app: one that comes back after a newer one began is dropped.
+    pub(crate) generations: HashMap<String, u64>,
+    /// The latest move heard per app; the put-back waits on it.
+    pub(crate) snaps: HashMap<String, u64>,
+    /// Something of this app's is over the area: this window goes over the docked windows.
+    pub obstructed: bool,
+    pub(crate) looked: bool,
+    pub(crate) trusted: bool,
+    /// The settings the controller last took on, to see what changed.
+    pub(crate) configured: Settings,
+    /// The window the page is in, for work that finishes later.
+    pub(crate) window: Option<gpui::WindowHandle<Shell>>,
+    /// The window's place on screen and whether it is full screen, as last drawn.
+    pub(crate) origin: Option<gpui::Point<Pixels>>,
+    pub(crate) bounds_seen: Option<Bounds<Pixels>>,
+    pub(crate) area_seen: Option<Bounds<Pixels>>,
+    pub(crate) fullscreen: bool,
     /// The area under the row in the window's own coordinates, as last drawn.
     area: Arc<Mutex<Option<Bounds<Pixels>>>>,
     /// A placement is under way; a change during it keeps one more pass.
-    placing: bool,
-    again: bool,
-    showing: bool,
+    pub(crate) placing: bool,
+    pub(crate) again: bool,
+    pub(crate) again_force: bool,
+    pub(crate) showing: bool,
     /// Each tile's place in the window as last drawn, for a drag along the row to find its slot.
     tiles: Arc<Mutex<HashMap<String, Bounds<Pixels>>>>,
     /// The row's order while a tile is dragged along it: the tile already in the slot it would
@@ -191,10 +292,16 @@ impl Shell {
                 shell.docked.settings = settings;
                 shell.docked.loaded = true;
                 shell.docked_icons(cx);
-                shell.docked_place(None, cx);
+                shell.docked_later(cx, |shell, window, cx| shell.docked_configured(window, cx));
                 cx.notify();
             },
         );
+    }
+
+    /// Takes on the settings as they are now, against those last taken on.
+    pub(crate) fn docked_configured(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let before = std::mem::replace(&mut self.docked.configured, self.docked.settings.clone());
+        self.docked_configure(before, window, cx);
     }
 
     /// The apps chosen, read once, for a list of them outside the page.
@@ -204,72 +311,53 @@ impl Shell {
         }
     }
 
-    /// The page is on screen, or left it.
-    pub fn docked_visible(&mut self, visible: bool, window: &Window, cx: &mut Context<Self>) {
+    /// The page is on screen, or left it; at every tick while it shows, which apps run is
+    /// looked at again (notifications carry the news first; this is the net under them).
+    pub fn docked_visible(&mut self, visible: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.docked.window = window.window_handle().downcast::<Shell>();
         if visible && !self.docked.loaded && self.has_engine() {
             self.docked_change(cx, |_| {});
         }
-        self.docked.showing = visible;
-        if visible {
-            self.docked_place(Some(window), cx);
+        let fullscreen = window.is_fullscreen();
+        if self.docked.showing != visible || self.docked.fullscreen != fullscreen {
+            let picked = self.docked.showing != visible && visible;
+            self.docked.showing = visible;
+            self.docked.fullscreen = fullscreen;
+            self.docked_evaluate(picked, window, cx);
+        } else if visible {
+            self.docked_look(cx);
+        }
+    }
+
+    /// The window moved, resized or changed what is over the area: the windows follow, and
+    /// this window goes over them or back under.
+    pub(crate) fn docked_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let bounds = window.bounds();
+        self.docked.origin = Some(bounds.origin);
+        let area = self.docked_area_bounds();
+        if self.docked.bounds_seen != Some(bounds) || self.docked.area_seen != area {
+            self.docked.bounds_seen = Some(bounds);
+            self.docked.area_seen = area;
+            if self.docked.showing {
+                self.docked_place(false, cx);
+            }
+        }
+        let obstructed = self.sheet.is_some() || self.jump.is_some() || self.menu.is_some() || self.docked.naming.is_some();
+        if self.docked.showing || self.docked.obstructed {
+            self.docked_obstruct(obstructed, cx);
         }
     }
 
     /// The area under the row, in screen coordinates.
-    fn docked_area(&self, window: &Window) -> Option<Rect> {
+    pub fn docked_area(&self) -> Option<Rect> {
         let area = (*self.docked.area.lock().ok()?)?;
-        let origin = window.bounds().origin;
+        let origin = self.docked.origin?;
         Some(Rect::new(
             f64::from(f32::from(origin.x + area.origin.x)),
             f64::from(f32::from(origin.y + area.origin.y)),
             f64::from(f32::from(area.size.width)),
             f64::from(f32::from(area.size.height)),
         ))
-    }
-
-    /// Puts every showing app's window over its pane and looks at which apps run: one pass at
-    /// a time on a background thread, with one trailing pass for a change that came during it.
-    /// Unlocked, nothing is moved.
-    pub fn docked_place(&mut self, window: Option<&Window>, cx: &mut Context<Self>) {
-        let Some(desktop) = self.docked.desktop.clone() else { return };
-        if self.docked.placing {
-            self.docked.again = true;
-            return;
-        }
-        let settings = &self.docked.settings;
-        let area = window.and_then(|window| self.docked_area(window));
-        let targets: Vec<(Entry, Rect)> = match area {
-            Some(area) if self.docked.showing && settings.locked => baboon_core::docked::targets(&self.docked_layout(), area)
-                .into_iter()
-                .filter_map(|(id, frame)| Some((settings.apps.iter().find(|app| app.id() == id)?.clone(), frame)))
-                .collect(),
-            _ => Vec::new(),
-        };
-        let apps = settings.apps.clone();
-        self.docked.placing = true;
-        cx.spawn(async move |this, cx| {
-            let running = cx
-                .background_executor()
-                .spawn(async move {
-                    let mut desktop = desktop.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                    for (entry, frame) in &targets {
-                        desktop.place(entry, *frame);
-                    }
-                    apps.iter().filter(|app| desktop.running(app)).map(|app| app.id().to_string()).collect::<std::collections::HashSet<_>>()
-                })
-                .await;
-            let _ = this.update(cx, |shell: &mut Shell, cx| {
-                shell.docked.placing = false;
-                if shell.docked.running != running {
-                    shell.docked.running = running;
-                    cx.notify();
-                }
-                if std::mem::take(&mut shell.docked.again) {
-                    shell.docked_place(None, cx);
-                }
-            });
-        })
-        .detach();
     }
 
     /// A tile as last drawn, in the window's coordinates.
@@ -284,7 +372,7 @@ impl Shell {
 
     /// The layout as laid out now: a divider's drag before it is written back, else the settings'.
     pub fn docked_layout(&self) -> Layout {
-        self.docked.dividing.as_ref().map_or_else(|| self.docked.settings.effective_layout(), |dividing| dividing.layout.clone())
+        self.docked.current_layout()
     }
 
     /// The area as last drawn, in the window's coordinates.
@@ -305,7 +393,7 @@ impl Shell {
     }
 
     /// The held divider follows the pointer, and the windows with it.
-    pub fn docked_drag_divider(&mut self, point: gpui::Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+    pub fn docked_drag_divider(&mut self, point: gpui::Point<Pixels>, cx: &mut Context<Self>) {
         let Some(area) = self.docked_area_in_window() else { return };
         let Some(dividing) = self.docked.dividing.as_mut() else { return };
         let at = (f64::from(f32::from(point.x)), f64::from(f32::from(point.y)));
@@ -313,7 +401,7 @@ impl Shell {
         let next = dividing.layout.with_ratio(ratio, &dividing.path);
         if next != dividing.layout {
             dividing.layout = next;
-            self.docked_place(Some(window), cx);
+            self.docked_place(true, cx);
             cx.notify();
         }
     }
@@ -413,18 +501,31 @@ impl Shell {
                         shell.docked.settings = settings;
                         shell.docked.loaded = true;
                         shell.docked_icons(cx);
+                        // Docked at once: launched and brought forward, its window kept from now on.
                         if let Some(entry) = entry {
-                            shell.docked_desktop(cx, move |desktop| desktop.show(&entry));
+                            shell.docked_show(entry, true, cx);
                         }
-                        shell.docked_place(None, cx);
+                        shell.docked_later(cx, |shell, window, cx| shell.docked_configured(window, cx));
                         cx.notify();
                     },
                 );
             }
             DockedAct::Pick(id) => {
-                // A pick is the one moment activation is handed to the docked app.
-                if let Some(entry) = entry(self, &id) {
-                    self.docked_desktop(cx, move |desktop| desktop.show(&entry));
+                // A pick is the one moment activation is handed to the docked app: the
+                // controller sees the pick change and hands it over.
+                if self.docked.settings.selected_id.as_deref() == Some(id.as_str()) {
+                    // The one in front picked again: brought forward again.
+                    if self.docked.showing {
+                        self.docked_evaluate(true, window, cx);
+                    } else if let Some(entry) = entry(self, &id) {
+                        self.docked_show(entry, true, cx);
+                    }
+                    return;
+                }
+                if !self.docked.showing {
+                    if let Some(entry) = entry(self, &id) {
+                        self.docked_show(entry, true, cx);
+                    }
                 }
                 self.docked.settings.select(&id);
                 self.docked_change(cx, move |settings| settings.select(&id));
@@ -436,9 +537,6 @@ impl Shell {
                 self.docked_change(cx, move |settings| settings.locked = locked);
             }
             DockedAct::Beside { id, edge } => {
-                if let Some(entry) = entry(self, &id) {
-                    self.docked_desktop(cx, move |desktop| desktop.show(&entry));
-                }
                 self.docked_change(cx, move |settings| {
                     let current = settings.effective_layout();
                     let anchor = settings.selected_id.clone().and_then(|selected| current.path_of(&selected)).unwrap_or_default();
@@ -475,9 +573,6 @@ impl Shell {
             DockedAct::Place { id, path, edge } => {
                 self.docked.row_preview = None;
                 self.docked.drop_zone = None;
-                if let Some(entry) = entry(self, &id) {
-                    self.docked_desktop(cx, move |desktop| desktop.show(&entry));
-                }
                 self.docked_change(cx, move |settings| {
                     let current = settings.effective_layout();
                     // Either way the app leaves the pane it was in, so it is in one pane at most.
@@ -624,6 +719,14 @@ impl Shell {
                 self.docked.naming = None;
                 self.docked.naming_subscription = None;
             }
+            DockedAct::OpenApp(id) => self.docked_open(&id, cx),
+            DockedAct::LookAgain => self.docked_refresh(window, cx),
+            DockedAct::GrantAccess => {
+                // The system's own prompt, then its settings: only the app asks, never a test.
+                self.run(Act::RequestAccessibility, window, cx);
+                self.docked_recheck(cx);
+            }
+            DockedAct::Recheck => self.docked_recheck(cx),
             DockedAct::BarMenu(id) => {
                 let Some(app) = entry(self, &id) else { return };
                 let mut items = vec![MenuItem::action(format!("Open {}", app.name), Act::Docked(DockedAct::Open(id.clone())))];
@@ -678,7 +781,6 @@ impl Shell {
                 return;
             }
         }
-        self.docked_place(Some(window), cx);
         cx.notify();
     }
 }
@@ -902,6 +1004,66 @@ fn naming_card(palette: &Palette, field: &Entity<TextInput>, cx: &mut Context<Sh
         )
 }
 
+/// What a pane says while its app's window is not over it — opening, gone, quit, hidden, the
+/// permission missing — with the buttons that put it right; or that it is docked there.
+fn pane_words(shell: &Shell, app: &Entry) -> (String, String, Vec<(String, Act)>) {
+    use baboon_core::docked::control::Phase;
+    let name = &app.name;
+    let id = app.id().to_string();
+    let open = |label: String| (label, Act::Docked(DockedAct::OpenApp(id.clone())));
+    match shell.docked.status(&id).phase {
+        Phase::Idle | Phase::Launching => (
+            format!("Opening {name}…"),
+            format!("{name}'s own window goes here, and follows this window when it moves or resizes."),
+            Vec::new(),
+        ),
+        Phase::Docked if shell.docked.settings.locked => (
+            format!("{name} is docked here"),
+            "Its window sits over this area, locked to it, and follows this window wherever it goes. Unlock (the lock at the end of the row, or a double-click on the tab) to move it freely.".into(),
+            Vec::new(),
+        ),
+        Phase::Docked => (
+            format!("{name} is open, unlocked"),
+            "Its window is wherever you put it. Lock (the lock at the end of the row, or a double-click on the tab) to bring every docked window back here.".into(),
+            vec![("Lock".into(), Act::Docked(DockedAct::Lock(true)))],
+        ),
+        Phase::NotInstalled => (
+            format!("{name} isn't on this Mac any more"),
+            format!(
+                "It was at {}{}. Put it back, then Refresh (⌘R), or remove it in Settings.",
+                app.path,
+                app.bundle_id.as_deref().map(|bundle| format!(" ({bundle})")).unwrap_or_default()
+            ),
+            vec![("Look Again".into(), Act::Docked(DockedAct::LookAgain)), ("Remove".into(), Act::Docked(DockedAct::Remove(id.clone())))],
+        ),
+        Phase::NeedsAccessibility => (
+            "Baboon.sh needs Accessibility access".into(),
+            format!("Placing {name}'s window here means moving another app's window, which macOS allows only with the Accessibility permission (System Settings → Privacy & Security → Accessibility). Nothing else is read or sent."),
+            vec![
+                ("Open Accessibility Settings".into(), Act::Docked(DockedAct::GrantAccess)),
+                ("Re-check".into(), Act::Docked(DockedAct::Recheck)),
+            ],
+        ),
+        Phase::NoWindow => (
+            format!("{name} has no window open"),
+            "The app is running without a window to dock — its window was closed.".into(),
+            vec![open("Open a Window".into())],
+        ),
+        Phase::Quit => (format!("{name} quit"), "It was docked here and has exited.".into(), vec![open(format!("Open {name}"))]),
+        Phase::HiddenByUser => (
+            format!("{name} is hidden"),
+            format!("It was hidden from inside {name} (⌘H). Showing it puts its window back here."),
+            vec![open(format!("Show {name}"))],
+        ),
+        Phase::FullScreen => (
+            format!("Leave full screen to dock {name}"),
+            format!("A full-screen window has a Space of its own that another app's window cannot join. {name}'s window comes back here when this window leaves full screen."),
+            Vec::new(),
+        ),
+        Phase::Failed(reason) => (format!("{name} could not be opened"), reason, vec![open("Try Again".into())]),
+    }
+}
+
 /// A pane of the area: the app docked there and how it is, or an empty place to fill.
 fn pane_placeholder(shell: &Shell, pane: &baboon_core::docked::Pane, split: bool, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
@@ -928,14 +1090,16 @@ fn pane_placeholder(shell: &Shell, pane: &baboon_core::docked::Pane, split: bool
         );
     match app {
         Some(app) => {
-            let words = match (running, settings.locked) {
-                (true, true) => format!("{} is docked here", app.name),
-                (true, false) => format!("{} is in front; unlocked, its window is where you left it", app.name),
-                (false, _) => format!("{} is not running — click it in the row to launch it", app.name),
-            };
+            let (title, message, buttons) = pane_words(shell, app);
+            let _ = running;
             card = card
                 .child(icon("dock").size(pt(22.0)).text_color(palette.tertiary()))
-                .child(div().text_size(pt(12.5)).text_color(palette.secondary()).child(words));
+                .child(div().text_size(pt(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(palette.text()).child(title))
+                .child(div().max_w(pt(440.0)).text_center().text_size(pt(12.0)).text_color(palette.secondary()).child(message))
+                .child(div().flex().gap(pt(8.0)).children(buttons.into_iter().enumerate().map(|(index, (label, act))| {
+                    pill_button(palette, SharedString::from(format!("docked-pane-act-{}-{index}", app.id())), None, label, index == 0)
+                        .on_click(cx.listener(move |this, _, window, cx| this.run(act.clone(), window, cx)))
+                })));
         }
         None => {
             let (fill_path, close_path) = (pane.path.clone(), pane.path.clone());
@@ -1082,9 +1246,13 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     // The area's place in the window is read where it is drawn, for the real windows.
     let cell = view.area.clone();
     let probe = canvas(
-        move |bounds: Bounds<Pixels>, _, _| {
+        move |bounds: Bounds<Pixels>, window, _| {
             if let Ok(mut area) = cell.lock() {
-                *area = Some(bounds);
+                // Moved or first drawn: one more frame, in which the windows follow it.
+                if *area != Some(bounds) {
+                    *area = Some(bounds);
+                    window.refresh();
+                }
             }
         },
         |_, _, _, _| (),
@@ -1192,13 +1360,13 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<Div> {
             .left_0()
             .size_full()
             .map(|this| if stacked { this.cursor_row_resize() } else { this.cursor_col_resize() })
-            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
                 if event.pressed_button != Some(MouseButton::Left) {
                     // Let go outside the window: the release never arrived.
                     this.docked_drop_divider(cx);
                     return;
                 }
-                this.docked_drag_divider(event.position, window, cx);
+                this.docked_drag_divider(event.position, cx);
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.docked_drop_divider(cx))),
     )

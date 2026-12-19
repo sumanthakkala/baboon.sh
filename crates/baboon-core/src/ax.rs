@@ -29,6 +29,22 @@ extern "C" {
     fn bbn_frontmost_pid() -> c_int;
     fn bbn_keystroke(pid: c_int, key: c_int, flags: u64);
     fn bbn_app_path(identifier: *const c_char) -> *mut c_char;
+    fn bbn_window_list(numbers: *mut u32, pids: *mut c_int, layers: *mut c_int, bounds: *mut f64, max: c_int) -> c_int;
+    fn bbn_events_install(callback: extern "C" fn(c_int, c_int));
+    fn bbn_ax_observe(pid: c_int, window: *mut c_void) -> *mut c_void;
+    fn bbn_ax_unobserve(observer: *mut c_void);
+    fn bbn_open_app(path: *const c_char, activates: c_int, error: *mut *mut c_char) -> c_int;
+    fn bbn_app_hidden(pid: c_int) -> c_int;
+    fn bbn_app_unhide(pid: c_int) -> c_int;
+    fn bbn_app_active(pid: c_int) -> c_int;
+    fn bbn_app_alive(pid: c_int) -> c_int;
+    fn bbn_self_active() -> c_int;
+    fn bbn_activate_self();
+    fn bbn_hand_activation(pid: c_int);
+    fn bbn_view_window_number(view: *mut c_void) -> c_int;
+    fn bbn_view_window_order(view: *mut c_void, mode: c_int, relative: c_int);
+    fn bbn_ax_ask_trust() -> c_int;
+    fn bbn_ax_dock_window(pid: c_int) -> *mut c_void;
 }
 
 /// One Accessibility element, kept alive for as long as this is.
@@ -179,6 +195,150 @@ pub fn app_path(identifier: &str) -> Option<String> {
     let path = unsafe { CStr::from_ptr(raw) }.to_string_lossy().into_owned();
     unsafe { libc::free(raw.cast()) };
     Some(path)
+}
+
+/// The on-screen windows, frontmost first, as the window server lists them.
+pub fn window_list() -> Vec<crate::docked::control::OnScreen> {
+    const MAX: usize = 512;
+    let (mut numbers, mut pids, mut layers) = (vec![0u32; MAX], vec![0 as c_int; MAX], vec![0 as c_int; MAX]);
+    let mut bounds = vec![0f64; MAX * 4];
+    let count = unsafe { bbn_window_list(numbers.as_mut_ptr(), pids.as_mut_ptr(), layers.as_mut_ptr(), bounds.as_mut_ptr(), MAX as c_int) }
+        .max(0) as usize;
+    (0..count)
+        .map(|i| crate::docked::control::OnScreen {
+            number: numbers[i],
+            pid: pids[i],
+            layer: layers[i],
+            bounds: Rect::new(bounds[i * 4], bounds[i * 4 + 1], bounds[i * 4 + 2], bounds[i * 4 + 3]),
+        })
+        .collect()
+}
+
+/// Hands every workspace notification about another app (activated, terminated, launched,
+/// hidden, unhidden) and every observed window's news to `callback`, on the main thread, as
+/// `(kind, pid)` — see `docked::control::Event::from_native`. Installed once, by the app.
+pub fn install_events(callback: extern "C" fn(c_int, c_int)) {
+    unsafe { bbn_events_install(callback) }
+}
+
+/// Hears a process open a window, and its docked window close, move or resize, until dropped.
+pub struct Observer(*mut c_void);
+
+// SAFETY: an AXObserverRef is a CF object; its run-loop source is added to and removed from the
+// main run loop, which CFRunLoop allows from any thread.
+unsafe impl Send for Observer {}
+
+impl Drop for Observer {
+    fn drop(&mut self) {
+        unsafe { bbn_ax_unobserve(self.0) }
+    }
+}
+
+pub fn observe(pid: i32, window: Option<&Element>) -> Option<Observer> {
+    let raw = unsafe { bbn_ax_observe(pid, window.map_or(std::ptr::null_mut(), |window| window.0)) };
+    (!raw.is_null()).then_some(Observer(raw))
+}
+
+/// The window an app's docking takes: its main window, else its focused one, else its first
+/// ordinary window that is not minimized.
+pub fn dock_window(pid: i32) -> Option<Element> {
+    let raw = unsafe { bbn_ax_dock_window(pid) };
+    (!raw.is_null()).then_some(Element(raw))
+}
+
+/// Launches an app, bringing it forward or not; its process. Waits for the launch.
+pub fn open_app(path: &str, activates: bool) -> Result<i32, String> {
+    let mut error: *mut c_char = std::ptr::null_mut();
+    let pid = unsafe { bbn_open_app(name(path).as_ptr(), c_int::from(activates), &mut error) };
+    if pid > 0 {
+        return Ok(pid);
+    }
+    let reason = if error.is_null() {
+        "The app did not start.".to_string()
+    } else {
+        let text = unsafe { CStr::from_ptr(error) }.to_string_lossy().into_owned();
+        unsafe { libc::free(error.cast()) };
+        text
+    };
+    Err(reason)
+}
+
+pub fn app_hidden(pid: i32) -> bool {
+    unsafe { bbn_app_hidden(pid) == 1 }
+}
+
+pub fn unhide(pid: i32) -> bool {
+    unsafe { bbn_app_unhide(pid) == 1 }
+}
+
+pub fn app_active(pid: i32) -> bool {
+    unsafe { bbn_app_active(pid) == 1 }
+}
+
+pub fn app_alive(pid: i32) -> bool {
+    unsafe { bbn_app_alive(pid) == 1 }
+}
+
+/// The processes of the app at this bundle path.
+pub fn running_pids(app_path: &str) -> Vec<i32> {
+    let mut out = [0 as c_int; 64];
+    let count = unsafe { bbn_running_pids(name(app_path).as_ptr(), out.as_mut_ptr(), 64) }.max(0) as usize;
+    out[..count].to_vec()
+}
+
+/// Brings another app forward.
+pub fn activate(pid: i32) -> bool {
+    unsafe { bbn_activate(pid) == 1 }
+}
+
+/// Whether this app is the active one. Main thread.
+pub fn self_active() -> bool {
+    unsafe { bbn_self_active() == 1 }
+}
+
+/// Takes the activation for this app. Main thread.
+pub fn activate_self() {
+    unsafe { bbn_activate_self() }
+}
+
+/// Hands the activation to another app, from this one. Main thread.
+pub fn hand_activation(pid: i32) {
+    unsafe { bbn_hand_activation(pid) }
+}
+
+/// How this app's window is ordered against another app's window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Order {
+    Above(u32),
+    Below(u32),
+    FrontRegardless,
+}
+
+/// The window-server number of the window holding an AppKit view. Main thread.
+///
+/// # Safety
+/// `view` is a live `NSView`.
+pub unsafe fn view_window_number(view: *mut c_void) -> Option<u32> {
+    u32::try_from(unsafe { bbn_view_window_number(view) }).ok()
+}
+
+/// Orders the window holding an AppKit view. Main thread.
+///
+/// # Safety
+/// `view` is a live `NSView`.
+pub unsafe fn order_view_window(view: *mut c_void, order: Order) {
+    let (mode, relative) = match order {
+        Order::Above(number) => (1, number as c_int),
+        Order::Below(number) => (0, number as c_int),
+        Order::FrontRegardless => (2, 0),
+    };
+    unsafe { bbn_view_window_order(view, mode, relative) }
+}
+
+/// Asks for the Accessibility permission with the system's own prompt (once per launch at most,
+/// macOS's rule); whether it is granted now. Never under `BABOON_NO_ACCESSIBILITY`.
+pub fn ask_trust() -> bool {
+    std::env::var_os("BABOON_NO_ACCESSIBILITY").is_none() && unsafe { bbn_ax_ask_trust() == 1 }
 }
 
 /// Whether macOS lets this process drive other apps' windows. `BABOON_NO_ACCESSIBILITY` answers
