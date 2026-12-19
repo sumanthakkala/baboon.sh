@@ -473,6 +473,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "baboon-fan-helper"
+version = "0.8.3"
+dependencies = [
+ "baboon-core",
+]
+
+[[package]]
 name = "baboon-ipc"
 version = "0.8.3"
 dependencies = [

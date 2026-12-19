@@ -12,6 +12,12 @@ fn main() {
     // What the Pulse Deck reads of the Mac, and Keep Awake's power assertions.
     println!("cargo:rerun-if-changed=csrc/system.m");
     cc::Build::new().file("csrc/system.m").flag("-fobjc-arc").warnings(true).compile("baboon_system");
+    // The fan helper's connection and its registration with macOS.
+    println!("cargo:rerun-if-changed=csrc/fans.m");
+    cc::Build::new().file("csrc/fans.m").flag("-fobjc-arc").warnings(true).compile("baboon_fans");
+    println!("cargo:rustc-link-lib=framework=Security");
+    println!("cargo:rustc-link-lib=framework=ServiceManagement");
+    println!("cargo:rustc-link-lib=bsm");
     println!("cargo:rustc-link-lib=framework=IOKit");
     println!("cargo:rustc-link-lib=framework=Foundation");
     println!("cargo:rustc-link-lib=framework=AppKit");

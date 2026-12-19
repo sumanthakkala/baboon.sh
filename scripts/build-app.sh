@@ -46,19 +46,19 @@ if [[ "${BABOON_UNIVERSAL:-0}" == "1" ]]; then
       echo "a universal build needs the $target target: rustup target add $target" >&2
       exit 1
     fi
-    echo "▸ cargo build ${PROFILE[*]:-} --target $target (baboon-app, baboon)"
-    cargo build "${PROFILE[@]}" --target "$target" -p baboon-app -p baboon-cli 2>&1 | tail -n 5
+    echo "▸ cargo build ${PROFILE[*]:-} --target $target (baboon-app, baboon, baboon-fan-helper)"
+    cargo build "${PROFILE[@]}" --target "$target" -p baboon-app -p baboon-cli -p baboon-fan-helper 2>&1 | tail -n 5
   done
   JOINED="target/universal/${CONFIG}"
   mkdir -p "$JOINED"
-  for bin in baboon-app baboon; do
+  for bin in baboon-app baboon baboon-fan-helper; do
     lipo -create "target/aarch64-apple-darwin/${BIN_DIR#target/}/$bin" "target/x86_64-apple-darwin/${BIN_DIR#target/}/$bin" -output "$JOINED/$bin"
   done
   BIN_DIR="$JOINED"
   echo "▸ joined: $(lipo -archs "$BIN_DIR/baboon-app")"
 else
-  echo "▸ cargo build ${PROFILE[*]:-} (baboon-app, baboon)"
-  cargo build "${PROFILE[@]}" -p baboon-app -p baboon-cli 2>&1 | tail -n 5
+  echo "▸ cargo build ${PROFILE[*]:-} (baboon-app, baboon, baboon-fan-helper)"
+  cargo build "${PROFILE[@]}" -p baboon-app -p baboon-cli -p baboon-fan-helper 2>&1 | tail -n 5
 fi
 
 echo "▸ assembling $APP"
@@ -67,6 +67,11 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN_DIR/baboon-app" "$APP/Contents/MacOS/baboon-app"
 # `baboon`: the command line and MCP server, shipped inside the bundle so agents find it next to the app.
 cp "$BIN_DIR/baboon" "$APP/Contents/MacOS/baboon"
+# The fan helper: the one privileged process, started by launchd from the plist beside it only
+# after the user turns fan control on. It answers the app alone, signed as it is.
+cp "$BIN_DIR/baboon-fan-helper" "$APP/Contents/MacOS/baboon-fan-helper"
+mkdir -p "$APP/Contents/Library/LaunchDaemons"
+cp resources/LaunchDaemons/*.plist "$APP/Contents/Library/LaunchDaemons/"
 cp resources/Info.plist "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $(git rev-list --count HEAD 2>/dev/null || echo 1)" "$APP/Contents/Info.plist"
@@ -102,6 +107,7 @@ elif [[ "${BABOON_HARDENED:-0}" == "1" ]]; then
 fi
 if security find-identity -v -p codesigning 2>/dev/null | grep -q "$IDENTITY"; then
   codesign "${SIGN_FLAGS[@]}" --sign "$IDENTITY" --identifier sh.baboon.app.rust.baboon "$APP/Contents/MacOS/baboon"
+  codesign "${SIGN_FLAGS[@]}" --sign "$IDENTITY" --identifier sh.baboon.app.rust.fans "$APP/Contents/MacOS/baboon-fan-helper"
   codesign "${SIGN_FLAGS[@]}" --sign "$IDENTITY" --identifier sh.baboon.app.rust "$APP"
   echo "▸ signed with \"$IDENTITY\"${SIGN_FLAGS[(r)runtime]:+ (hardened runtime)}"
 elif [[ "${BABOON_REQUIRE_IDENTITY:-0}" == "1" ]]; then
@@ -110,6 +116,8 @@ elif [[ "${BABOON_REQUIRE_IDENTITY:-0}" == "1" ]]; then
   exit 1
 else
   codesign --force --sign - --identifier sh.baboon.app.rust.baboon "$APP/Contents/MacOS/baboon"
+  # Ad-hoc, the helper has no certificate to recognise the app by, and answers nobody.
+  codesign --force --sign - --identifier sh.baboon.app.rust.fans "$APP/Contents/MacOS/baboon-fan-helper"
   codesign --force --sign - --identifier sh.baboon.app.rust "$APP"
   echo "▸ signed ad-hoc (run scripts/make-signing-cert.sh once to keep Accessibility across rebuilds)"
 fi

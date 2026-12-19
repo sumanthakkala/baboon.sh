@@ -1,0 +1,13 @@
+[package]
+name = "baboon-fan-helper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "baboon-fan-helper"
+path = "src/main.rs"
+
+[dependencies]
+baboon-core = { path = "../baboon-core" }
