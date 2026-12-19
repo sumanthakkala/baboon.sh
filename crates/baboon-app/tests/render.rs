@@ -4167,6 +4167,27 @@ fn a_repository_head_offers_its_strip_reads_itself_again_and_a_removed_worktree_
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// In a pod of two repositories a tab says which one its page belongs to, and two files of one
+/// name say their folders.
+#[test]
+fn tabs_in_a_pod_of_two_say_their_repository() {
+    let (mut api, base) = live_project("tab-detail");
+    api.call_tool("create_pod", json!({ "name": "both", "repos": ["api", "web"] }).as_object().unwrap()).unwrap();
+    let project = Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap();
+    let mut window = Driven::open_live(1400.0, 700.0, api);
+    window.until("the pod", move |shell| shell.pod(project, "both").is_some_and(|pod| pod.members.len() == 2));
+    window.run(baboon_app::Act::OpenPod { project, slug: "both".into() });
+    let paths =
+        window.read(move |shell| shell.pod(project, "both").unwrap().members.iter().map(|m| m.worktree.path.clone()).collect::<Vec<_>>());
+    for path in &paths {
+        window.run(baboon_app::Act::Open { page: baboon_core::panes::Page::File { path: format!("{path}/README.md") }, beside: false });
+        window.run(baboon_app::Act::Open { page: baboon_core::panes::Page::Changes { path: path.clone() }, beside: false });
+    }
+    window.settle();
+    window.picture("pane-tabs-repository-detail");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 #[test]
 fn launch_at_login_is_kept_only_once_the_system_has_the_login_item() {
     use baboon_app::settings::SettingsAct;

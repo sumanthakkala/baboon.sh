@@ -181,6 +181,14 @@ fn strip(shell: &Shell, layout: &Layout, pane: &Pane, worktrees: &[Worktree], ma
         };
         let (select, close, middle, menu) = (page.clone(), page.clone(), page.clone(), page.clone());
         let lines = layout.tab_menu(page, pane_id);
+        // The Finder's lines, under the layout's: where the tab's file or folder is, and its
+        // path from the repository's root when it is inside one.
+        let finder = super::tab_path(&shell.snapshot, worktrees, page).map(|path| {
+            let root =
+                super::tab_worktree(&shell.snapshot, worktrees, page).map(|worktree| worktree.path.clone()).filter(|root| *root != path);
+            crate::pod_menu::finder(&path, root.as_deref())
+        });
+        let detail = super::tab_detail(&shell.snapshot, worktrees, page, &pane.tabs);
         row = row.child(
             div()
                 .id(SharedString::from(format!("pane-tab-{pane_id}-{index}")))
@@ -214,6 +222,7 @@ fn strip(shell: &Shell, layout: &Layout, pane: &Pane, worktrees: &[Worktree], ma
                 .when(!selected, |this| this.bg(well).border_b_1().hover(|style| style.bg(palette.primary(0.1))))
                 .child(glyph)
                 .child(div().truncate().child(title))
+                .children(detail.map(|detail| div().flex_none().text_size(pt(10.5)).text_color(palette.secondary()).child(detail)))
                 // A file typed into and not saved wears the editor's dot.
                 .children(
                     matches!(page, Page::File { path } if shell.files.edits.is_dirty(path))
@@ -251,7 +260,7 @@ fn strip(shell: &Shell, layout: &Layout, pane: &Pane, worktrees: &[Worktree], ma
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, _, window, cx| {
-                        let items = lines
+                        let mut items: Vec<MenuItem> = lines
                             .iter()
                             .map(|line| match line {
                                 MenuLine::Divider => MenuItem::Separator,
@@ -264,6 +273,10 @@ fn strip(shell: &Shell, layout: &Layout, pane: &Pane, worktrees: &[Worktree], ma
                                 },
                             })
                             .collect();
+                        if let Some(finder) = &finder {
+                            items.push(MenuItem::Separator);
+                            items.extend(finder.iter().cloned());
+                        }
                         this.open_menu(window.mouse_position(), items, cx);
                     }),
                 ),

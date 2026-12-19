@@ -56,6 +56,19 @@ pub enum PodAct {
 /// A project's own menu, the same from its section's right-click and from the empty space of
 /// a page that shows one project: what can be started in it, its routines, the way to its
 /// folder, and its settings.
+/// Anything with a path reaches the Finder in one wording: "Reveal in Finder", "Copy Path",
+/// and the path from `root` when it is inside it.
+pub fn finder(path: &str, root: Option<&str>) -> Vec<MenuItem> {
+    let mut items = vec![
+        MenuItem::action("Reveal in Finder", Act::RevealInFinder(path.to_string())),
+        MenuItem::action("Copy Path", Act::CopyText(path.to_string())),
+    ];
+    if let Some(relative) = root.and_then(|root| path.strip_prefix(&format!("{root}/"))) {
+        items.push(MenuItem::action("Copy Relative Path", Act::CopyText(relative.to_string())));
+    }
+    items
+}
+
 pub fn project(shell: &Shell, project: &baboon_core::models::Project) -> Vec<MenuItem> {
     use crate::project_sheet::ProjectAct;
     use crate::repo_sheets::RepoAct;

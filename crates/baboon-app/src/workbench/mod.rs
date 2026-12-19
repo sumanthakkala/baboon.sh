@@ -41,6 +41,74 @@ pub fn live_item<'a>(snapshot: &'a Snapshot, worktrees: &[Worktree], page: &Page
     worktrees.iter().filter_map(|worktree| snapshot.running.get(&worktree.path)).flatten().find(|item| item.face_for(page).is_some())
 }
 
+/// The file or folder a tab stands for, for its Finder entries: a document's own path, a
+/// terminal's or a conversation's folder; nothing for the Overview or a process.
+pub fn tab_path(snapshot: &Snapshot, worktrees: &[Worktree], page: &Page) -> Option<String> {
+    match page {
+        Page::File { path } | Page::Changes { path } | Page::Graph { path } => Some(path.clone()),
+        Page::Terminal { .. } => {
+            live_item(snapshot, worktrees, page).and_then(|item| item.terminal.as_ref()).map(|terminal| terminal.cwd.clone())
+        }
+        Page::Agent { id } => live_item(snapshot, worktrees, page)
+            .and_then(|item| {
+                item.session.as_ref().map(|session| session.cwd.clone()).or_else(|| item.terminal.as_ref().map(|t| t.cwd.clone()))
+            })
+            .or_else(|| {
+                worktrees
+                    .iter()
+                    .filter_map(|worktree| snapshot.past.get(&worktree.path))
+                    .flatten()
+                    .find(|session| session.id() == *id)
+                    .map(|session| session.cwd.clone())
+            }),
+        Page::Overview | Page::Process { .. } | Page::Output { .. } => None,
+    }
+}
+
+/// The worktree of the tab a page belongs to: the one it names, the one holding its file, or
+/// the one its running thing (or past conversation) was found in.
+pub fn tab_worktree<'a>(snapshot: &Snapshot, worktrees: &'a [Worktree], page: &Page) -> Option<&'a Worktree> {
+    let holding = |path: &str| {
+        worktrees
+            .iter()
+            .filter(|worktree| path == worktree.path || path.starts_with(&format!("{}/", worktree.path)))
+            .max_by_key(|worktree| worktree.path.len())
+    };
+    match page {
+        Page::Changes { path } | Page::Graph { path } | Page::File { path } => holding(path),
+        Page::Terminal { .. } | Page::Agent { .. } => {
+            let running = worktrees.iter().find(|worktree| {
+                snapshot.running.get(&worktree.path).is_some_and(|items| items.iter().any(|item| item.face_for(page).is_some()))
+            });
+            running.or_else(|| match page {
+                Page::Agent { id } => worktrees.iter().find(|worktree| {
+                    snapshot.past.get(&worktree.path).is_some_and(|sessions| sessions.iter().any(|session| session.id() == *id))
+                }),
+                _ => None,
+            })
+        }
+        Page::Overview | Page::Process { .. } | Page::Output { .. } => None,
+    }
+}
+
+/// What stands beside a tab's name: the folder, when another tab in the strip has the same file
+/// name (as an editor tells two `index.ts` apart); else the repository, in a tab of several, for
+/// a page that belongs to one.
+pub fn tab_detail(snapshot: &Snapshot, worktrees: &[Worktree], page: &Page, strip: &[Page]) -> Option<String> {
+    let name = |path: &str| path.rsplit('/').next().unwrap_or(path).to_string();
+    if let Page::File { path } = page {
+        let clashes =
+            strip.iter().any(|other| matches!(other, Page::File { path: theirs } if theirs != path && name(theirs) == name(path)));
+        if clashes {
+            return path.rsplit_once('/').map(|(folder, _)| name(folder));
+        }
+    }
+    if worktrees.len() < 2 {
+        return None;
+    }
+    tab_worktree(snapshot, worktrees, page).map(|worktree| worktree.repo_name.clone())
+}
+
 /// What a page is called on its tab.
 pub fn page_title(snapshot: &Snapshot, worktrees: &[Worktree], page: &Page) -> String {
     page.title(|page| match page {
@@ -90,4 +158,51 @@ pub fn page(shell: &Shell, target: &Target, width: f32, height: f32, window: &mu
         .child(div().flex_none().h(gpui::px(1.0)).w_full().bg(palette.primary(0.12)))
         .child(body)
         .text_size(pt(13.0))
+}
+
+#[cfg(test)]
+mod tab_tests {
+    use super::*;
+
+    fn worktree(repo: &str, path: &str) -> Worktree {
+        Worktree {
+            repo_name: repo.into(),
+            path: path.into(),
+            head: String::new(),
+            branch: Some("b".into()),
+            is_main: false,
+            is_locked: false,
+            is_prunable: false,
+            is_repository: true,
+        }
+    }
+
+    #[test]
+    fn a_tab_names_its_repository_in_a_pod_of_several_and_its_folder_when_names_clash() {
+        let snapshot = Snapshot::default();
+        let both = [worktree("api", "/w/api.fix"), worktree("web", "/w/web.fix")];
+        let file = |path: &str| Page::File { path: path.into() };
+        let a = file("/w/web.fix/src/index.ts");
+        let b = file("/w/api.fix/lib/index.ts");
+        let readme = file("/w/api.fix/README.md");
+        // The repository a page belongs to, when the tab has two.
+        assert_eq!(tab_detail(&snapshot, &both, &readme, std::slice::from_ref(&readme)), Some("api".into()));
+        assert_eq!(tab_detail(&snapshot, &both, &Page::Changes { path: "/w/web.fix".into() }, &[]), Some("web".into()));
+        // Two index.ts in one strip: each says its folder instead.
+        let strip = [a.clone(), b.clone()];
+        assert_eq!(tab_detail(&snapshot, &both, &a, &strip), Some("src".into()));
+        assert_eq!(tab_detail(&snapshot, &both, &b, &strip), Some("lib".into()));
+        // A tab of one repository says nothing more; neither does the Overview.
+        assert_eq!(tab_detail(&snapshot, &both[..1], &readme, std::slice::from_ref(&readme)), None);
+        assert_eq!(tab_detail(&snapshot, &both, &Page::Overview, &[]), None);
+        // The Finder's path and the root a relative path is taken from.
+        assert_eq!(tab_path(&snapshot, &both, &readme).as_deref(), Some("/w/api.fix/README.md"));
+        assert_eq!(tab_worktree(&snapshot, &both, &readme).map(|w| w.path.as_str()), Some("/w/api.fix"));
+        assert_eq!(tab_path(&snapshot, &both, &Page::Overview), None);
+        let items = crate::pod_menu::finder("/w/api.fix/README.md", Some("/w/api.fix"));
+        let titles: Vec<_> = items.iter().map(|item| item.title().to_string()).collect();
+        assert_eq!(titles, ["Reveal in Finder", "Copy Path", "Copy Relative Path"]);
+        assert!(matches!(&items[2], crate::menu::MenuItem::Action { act: crate::shell::Act::CopyText(text), .. } if text == "README.md"));
+        assert_eq!(crate::pod_menu::finder("/w/api.fix", None).len(), 2);
+    }
 }
