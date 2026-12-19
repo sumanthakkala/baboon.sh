@@ -80,6 +80,11 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
             if !items.is_empty() {
                 items.push(MenuItem::Separator);
             }
+            if let Some(id) = this.snapshot.selected_project {
+                items.push(MenuItem::action("Edit Project…", Act::Project(crate::project_sheet::ProjectAct::Edit(id))));
+            }
+            items.push(MenuItem::action("New Project…", Act::Project(crate::project_sheet::ProjectAct::New)));
+            items.push(MenuItem::Separator);
             items.push(MenuItem::action("Refresh", Act::Refresh));
             this.open_menu(window.mouse_position(), items, cx);
         }));

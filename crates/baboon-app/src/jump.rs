@@ -446,10 +446,10 @@ impl Shell {
             Action::ZoomReset => go(self, Act::SetZoom(1.0), window, cx),
             Action::NextFavouriteTheme => go(self, Act::CycleTheme, window, cx),
             Action::SetTheme(id) => go(self, Act::SetTheme(id), window, cx),
-            // The window does not split into columns yet, has no project sheet and no pets:
+            // The window does not split into columns yet and has no pets:
             // their commands are listed by the core and do nothing here until those arrive.
-            Action::NewProject
-            | Action::OpenToSide(_)
+            Action::NewProject => go(self, Act::Project(crate::project_sheet::ProjectAct::New), window, cx),
+            Action::OpenToSide(_)
             | Action::CloseColumn(_)
             | Action::CloseOtherColumns
             | Action::TogglePetsStage

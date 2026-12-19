@@ -255,6 +255,29 @@ impl Engine {
         id
     }
 
+    /// Saves a project as edited, or adds it; either way it becomes the selected one.
+    pub fn upsert_project(&mut self, project: Project) {
+        let id = project.id;
+        match self.state.projects.iter_mut().find(|existing| existing.id == id) {
+            Some(existing) => *existing = project,
+            None => self.state.projects.push(project),
+        }
+        self.state.selected_project_id = Some(id);
+        self.save_quietly();
+        self.refresh();
+    }
+
+    /// Forgets a project and its pods' records. Nothing on disk is touched.
+    pub fn remove_project(&mut self, id: Uuid) {
+        self.state.projects.retain(|project| project.id != id);
+        self.state.pods.retain(|record| record.project_id != id);
+        self.scans.remove(&id);
+        if self.state.selected_project_id == Some(id) {
+            self.state.selected_project_id = self.state.projects.first().map(|project| project.id);
+        }
+        self.save_quietly();
+    }
+
     /// Selects the project named (by name or id, case ignored) when it is not the selected one.
     /// Makes a project the current one. False for a project that is not there, or already is.
     pub fn select_project(&mut self, id: Uuid) -> bool {

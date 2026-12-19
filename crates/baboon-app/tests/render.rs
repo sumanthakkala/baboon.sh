@@ -2089,6 +2089,69 @@ fn a_backup_is_written_to_one_file_and_read_back_by_the_restore_sheet() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+#[test]
+fn a_project_is_made_from_a_folder_edited_and_removed_without_touching_the_disk() {
+    use baboon_app::project_sheet::ProjectAct;
+    let (api, base) = live_project("project-sheet");
+    // A second root with one repository in it.
+    let other = base.join("other");
+    std::fs::create_dir_all(other.join("tools")).unwrap();
+    git(&other.join("tools"), &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(other.join("notes")).unwrap();
+    let mut window = Driven::open_live(1400.0, 1000.0, api);
+    let act = |act: ProjectAct| baboon_app::Act::Project(act);
+
+    // New: the folder names the project and its repositories are found; a plain folder is not one.
+    window.run(act(ProjectAct::New));
+    window.run(act(ProjectAct::Root(other.to_string_lossy().into_owned())));
+    window.until("the repositories", |shell| !shell.project_sheet.as_ref().unwrap().project.repos.is_empty());
+    let (name, repos) = window.read(|shell| {
+        let sheet = shell.project_sheet.as_ref().unwrap();
+        (sheet.project.root_path.clone(), sheet.project.repos.iter().map(|repo| repo.name.clone()).collect::<Vec<_>>())
+    });
+    assert!(name.ends_with("/other"));
+    assert_eq!(repos, ["tools"]);
+    window.run(act(ProjectAct::Include("tools".into())));
+    window.update(|shell, cx| {
+        let sheet = shell.project_sheet.as_ref().unwrap();
+        let (base, setup) = sheet.fields["tools"].clone();
+        base.update(cx, |input, cx| input.set_text("develop", cx));
+        setup.update(cx, |input, cx| input.set_text("make deps", cx));
+    });
+    window.picture("project-sheet");
+    window.run(act(ProjectAct::Save));
+    window.until("the project", |shell| shell.snapshot.projects.len() == 2);
+    let made = window.read(|shell| shell.snapshot.projects.iter().find(|project| project.name == "other").cloned().unwrap());
+    assert_eq!(window.read(|shell| shell.snapshot.selected_project), Some(made.id), "a new project is the one selected");
+    assert_eq!(
+        (made.repos[0].include_by_default, made.repos[0].base_branch.as_str(), made.repos[0].setup_command.as_str()),
+        (true, "develop", "make deps")
+    );
+
+    // Edit: an option changed and kept.
+    window.run(act(ProjectAct::Edit(made.id)));
+    assert!(window.read(|shell| shell.project_sheet.as_ref().unwrap().is_edit));
+    window.run(act(ProjectAct::CopyEnv));
+    window.run(act(ProjectAct::Save));
+    window.until("the option", |shell| shell.snapshot.projects.iter().any(|project| project.id == made.id && !project.copy_env_files));
+
+    // Remove asks first; Esc backs out of the question, then the entry goes and the folder stays.
+    window.run(act(ProjectAct::Edit(made.id)));
+    window.run(act(ProjectAct::AskRemove));
+    window.picture("project-remove");
+    window.run(act(ProjectAct::Cancel));
+    assert!(window.read(|shell| shell.project_sheet.as_ref().is_some_and(|sheet| !sheet.confirming_remove)));
+    window.run(act(ProjectAct::AskRemove));
+    window.run(act(ProjectAct::Remove));
+    window.until("the removal", |shell| shell.snapshot.projects.len() == 1);
+    assert!(other.join("tools/.git").exists());
+    assert_eq!(
+        window.read(|shell| shell.snapshot.selected_project),
+        window.read(|shell| shell.snapshot.projects.first().map(|project| project.id))
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A desktop that moves nothing: it writes down what it was asked.
 struct WrittenDesktop {
     asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,

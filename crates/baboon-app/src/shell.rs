@@ -225,6 +225,7 @@ pub enum Act {
     Repo(crate::repo_sheets::RepoAct),
     Backup(crate::backup_sheets::BackupAct),
     Jump(crate::jump::JumpAct),
+    Project(crate::project_sheet::ProjectAct),
     /// Opens folders in Cursor, or brings their windows forward.
     OpenInCursor(Vec<String>),
     /// A window of the chosen terminal app in each folder.
@@ -325,6 +326,7 @@ pub struct Shell {
     pub backup_setup: Option<crate::backup_sheets::Setup>,
     /// Jump to Anything, while it is open.
     pub jump: Option<crate::jump::Jump>,
+    pub project_sheet: Option<crate::project_sheet::ProjectSheet>,
     /// How many answers have been asked of the worker, how many applied, and those that
     /// came back ahead of their turn (see `ask_then`).
     pub(crate) asked: std::cell::Cell<u64>,
@@ -407,6 +409,7 @@ impl Shell {
             backup_sheet: None,
             backup_setup: None,
             jump: None,
+            project_sheet: None,
             asked: std::cell::Cell::new(0),
             answered: 0,
             answers: std::collections::BTreeMap::new(),
@@ -826,6 +829,10 @@ impl Shell {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                 return;
             }
+            Act::Project(act) => {
+                self.project_act(act, window, cx);
+                return;
+            }
             Act::Jump(act) => {
                 self.jump_act(act, window, cx);
                 return;
@@ -1241,6 +1248,7 @@ impl Render for Shell {
             .children(crate::reviews::overlay(self, cx))
             .children(crate::repo_sheets::overlay(self, cx))
             .children(crate::backup_sheets::overlay(self, cx))
+            .children(crate::project_sheet::overlay(self, cx))
             .children(crate::jump::overlay(self, cx))
             .children(self.menu.as_ref().map(|menu| crate::menu::overlay(menu, &palette, cx)))
     }
