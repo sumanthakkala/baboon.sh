@@ -1482,7 +1482,7 @@ fn head(shell: &Shell, session: &Session, cx: &mut Context<Shell>) -> Div {
         .px(pt(12.0))
         .border_b_1()
         .border_color(palette.primary(0.09))
-        .child(crate::workbench::sidebar::provider_mark(session.provider, 16.0))
+        .child(crate::workbench::sidebar::provider_mark_live(session.provider, 16.0, session.state == State::Working, &shell.motion))
         .child(div().flex_initial().min_w_0().truncate().text_size(pt(13.0)).font_weight(FontWeight::SEMIBOLD).child(session.title.clone()))
         .child(crate::controls::chip(state, tint))
         .child(div().flex_1())

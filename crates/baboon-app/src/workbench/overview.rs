@@ -83,7 +83,7 @@ fn running_row(shell: &Shell, id: String, item: &LiveItem, now: f64, cx: &mut Co
         .px(pt(6.0))
         .rounded(pt(7.0))
         .hover(|style| style.bg(palette.primary(0.07)))
-        .child(div().flex().flex_none().items_center().justify_center().w(pt(18.0)).child(live_glyph(palette, item, 13.0)))
+        .child(div().flex().flex_none().items_center().justify_center().w(pt(18.0)).child(live_glyph(palette, &shell.motion, item, 13.0)))
         .child(
             div()
                 .flex()

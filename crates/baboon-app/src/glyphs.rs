@@ -92,6 +92,117 @@ impl Shape {
         self.0.push(Seg::Close);
         self
     }
+    /// An SVG elliptical arc from the current point to (`x`, `y`), as cubic pieces of at most a
+    /// quarter turn (the endpoint parameterisation of SVG 1.1, appendix F.6).
+    #[allow(clippy::too_many_arguments)]
+    pub fn arc_to(mut self, x: f32, y: f32, rx: f32, ry: f32, rotation_degrees: f32, large: bool, sweep: bool) -> Shape {
+        let (x1, y1) = self.current();
+        if (x1 - x).abs() < 1e-6 && (y1 - y).abs() < 1e-6 {
+            return self;
+        }
+        if rx == 0.0 || ry == 0.0 {
+            return self.line_to(x, y);
+        }
+        let (sin, cos) = rotation_degrees.to_radians().sin_cos();
+        let (dx, dy) = ((x1 - x) / 2.0, (y1 - y) / 2.0);
+        let (x1p, y1p) = (cos * dx + sin * dy, -sin * dx + cos * dy);
+        let (mut rx, mut ry) = (rx, ry);
+        let lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+        if lambda > 1.0 {
+            rx *= lambda.sqrt();
+            ry *= lambda.sqrt();
+        }
+        let numerator = (rx * rx * ry * ry - rx * rx * y1p * y1p - ry * ry * x1p * x1p).max(0.0);
+        let denominator = rx * rx * y1p * y1p + ry * ry * x1p * x1p;
+        let mut root = if denominator > 0.0 { (numerator / denominator).sqrt() } else { 0.0 };
+        if large == sweep {
+            root = -root;
+        }
+        let (cxp, cyp) = (root * rx * y1p / ry, -root * ry * x1p / rx);
+        let (cx, cy) = (cos * cxp - sin * cyp + (x1 + x) / 2.0, sin * cxp + cos * cyp + (y1 + y) / 2.0);
+        let angle = |ux: f32, uy: f32, vx: f32, vy: f32| (ux * vy - uy * vx).atan2(ux * vx + uy * vy);
+        let start = angle(1.0, 0.0, (x1p - cxp) / rx, (y1p - cyp) / ry);
+        let mut delta = angle((x1p - cxp) / rx, (y1p - cyp) / ry, (-x1p - cxp) / rx, (-y1p - cyp) / ry);
+        if !sweep && delta > 0.0 {
+            delta -= std::f32::consts::TAU;
+        } else if sweep && delta < 0.0 {
+            delta += std::f32::consts::TAU;
+        }
+        let pieces = (delta.abs() / std::f32::consts::FRAC_PI_2).ceil().max(1.0) as usize;
+        let step = delta / pieces as f32;
+        let k = 4.0 / 3.0 * (step / 4.0).tan();
+        let at = |t: f32| {
+            let (s, c) = t.sin_cos();
+            (cx + rx * c * cos - ry * s * sin, cy + rx * c * sin + ry * s * cos)
+        };
+        let tangent = |t: f32| {
+            let (s, c) = t.sin_cos();
+            (-rx * s * cos - ry * c * sin, -rx * s * sin + ry * c * cos)
+        };
+        for piece in 0..pieces {
+            let (t0, t1) = (start + step * piece as f32, start + step * (piece + 1) as f32);
+            let (p0, p1) = (at(t0), at(t1));
+            let (d0, d1) = (tangent(t0), tangent(t1));
+            let end = if piece + 1 == pieces { (x, y) } else { p1 };
+            self = self.cubic_to(end.0, end.1, (p0.0 + k * d0.0, p0.1 + k * d0.1), (p1.0 - k * d1.0, p1.1 - k * d1.1));
+        }
+        self
+    }
+
+    /// Where the outline's pen stands: the end of its last piece, or the start of the contour
+    /// a close returned to.
+    fn current(&self) -> (f32, f32) {
+        let mut start = (0.0, 0.0);
+        let mut at = (0.0, 0.0);
+        for seg in &self.0 {
+            match *seg {
+                Seg::Move(x, y) => {
+                    start = (x, y);
+                    at = start;
+                }
+                Seg::Line(x, y) => at = (x, y),
+                Seg::Quad(to, _) | Seg::Cubic(to, _, _) => at = to,
+                Seg::Close => at = start,
+            }
+        }
+        at
+    }
+
+    /// The number of pieces in the outline.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The smallest and largest corner of the points the outline passes through or is pulled by.
+    pub fn extent(&self) -> ((f32, f32), (f32, f32)) {
+        let mut min = (f32::MAX, f32::MAX);
+        let mut max = (f32::MIN, f32::MIN);
+        let mut take = |(x, y): (f32, f32)| {
+            min = (min.0.min(x), min.1.min(y));
+            max = (max.0.max(x), max.1.max(y));
+        };
+        for seg in &self.0 {
+            match *seg {
+                Seg::Move(x, y) | Seg::Line(x, y) => take((x, y)),
+                Seg::Quad(to, c) => {
+                    take(to);
+                    take(c);
+                }
+                Seg::Cubic(to, c1, c2) => {
+                    take(to);
+                    take(c1);
+                    take(c2);
+                }
+                Seg::Close => {}
+            }
+        }
+        (min, max)
+    }
+
     pub fn polygon(mut self, points: &[(f32, f32)]) -> Shape {
         for (index, (x, y)) in points.iter().copied().enumerate() {
             self = if index == 0 { self.move_to(x, y) } else { self.line_to(x, y) };

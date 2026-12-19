@@ -25,6 +25,9 @@ use std::time::{Duration, Instant};
 
 /// Frames a second while something moves.
 pub const FPS: f64 = 30.0;
+/// The pace of what loops for as long as it lasts — a breath, a spinner, a trace — which may
+/// be hours: half the frames, since each one redraws the window.
+pub const LOOP_FPS: f64 = 15.0;
 /// How long a tab's glyph plays after its tab is chosen.
 pub const FLOURISH: f64 = 1.6;
 /// The attention mark's breath, one way.
@@ -136,6 +139,8 @@ pub struct Motion {
     played: Option<(MainView, bool)>,
     flourish_started: Option<f64>,
     pub splash: Option<Splash>,
+    /// When the brush was last pressed: it dips and springs back.
+    pub dipped: Option<f64>,
     slides: std::cell::RefCell<std::collections::HashMap<&'static str, std::rc::Rc<std::cell::RefCell<Slide>>>>,
 }
 
@@ -151,6 +156,7 @@ impl Default for Motion {
             played: None,
             flourish_started: None,
             splash: None,
+            dipped: None,
             slides: Default::default(),
         }
     }
@@ -211,6 +217,23 @@ impl Motion {
     }
 
     /// How far the chosen tab's flourish has run (0…1), or None when it is not playing.
+    /// How far the brush leans, 0 to 1 and a little past on the way back: a dip of a fifth of a
+    /// second, then a spring. None once it has settled, or where nothing moves.
+    pub fn dip(&self) -> Option<f32> {
+        const DOWN: f64 = 0.2;
+        const SETTLE: f64 = 0.65;
+        let t = self.now() - self.dipped?;
+        if !self.moving() || !(0.0..SETTLE).contains(&t) {
+            return None;
+        }
+        Some(if t < DOWN {
+            (t / DOWN * std::f64::consts::FRAC_PI_2).sin() as f32
+        } else {
+            let after = t - DOWN;
+            ((-after * 9.0).exp() * (after * 16.0).cos()) as f32
+        })
+    }
+
     pub fn flourish(&self) -> Option<f64> {
         if !self.moving() {
             return None;
@@ -249,18 +272,21 @@ impl Shell {
         self.motion.ticking = true;
         cx.spawn_in(window, async move |this, cx| {
             let mut frames = 0u32;
+            let mut fps = FPS;
             loop {
-                cx.background_executor().timer(Duration::from_secs_f64(1.0 / FPS)).await;
+                cx.background_executor().timer(Duration::from_secs_f64(1.0 / fps)).await;
                 let going = this.update_in(cx, |shell, window, cx| {
                     shell.motion.active = window.is_window_active();
-                    // Reduce Motion is the user's to change at any time: looked at every two
+                    // Reduce Motion is the user's to change at any time: looked at every few
                     // seconds, and only by the running clock.
                     if frames.is_multiple_of(60) {
                         shell.motion.reduce = baboon_core::system::reduce_motion();
                     }
                     frames = frames.wrapping_add(1);
                     shell.motion_splash_step();
-                    let wanted = shell.motion_wanted();
+                    let pace = shell.motion_fps();
+                    let wanted = pace.is_some();
+                    fps = pace.unwrap_or(FPS);
                     if !wanted {
                         shell.motion.ticking = false;
                     }
@@ -278,22 +304,41 @@ impl Shell {
 
     /// Whether anything on screen moves now.
     pub fn motion_wanted(&self) -> bool {
+        self.motion_fps().is_some()
+    }
+
+    /// The frames a second what moves now needs: something in flight wants every frame,
+    /// something that only loops half of them; none, nothing moves.
+    pub fn motion_fps(&self) -> Option<f64> {
         let motion = &self.motion;
         // A theme on its way finishes arriving whatever else is true: it has a swap to make.
         if motion.splash.is_some() {
-            return true;
+            return Some(FPS);
         }
         if !motion.moving() {
-            return false;
+            return None;
+        }
+        if motion.flourish().is_some() || motion.sliding() || motion.dip().is_some() {
+            return Some(FPS);
         }
         let on_page = |view: MainView| {
             self.selection.workbench.is_none() && !self.settings.open && self.selection.main_view == view && !self.menu_bar.alone
         };
-        !self.snapshot.attention.is_empty()
-            || motion.flourish().is_some()
-            || motion.sliding()
+        let looping = !self.snapshot.attention.is_empty()
             || on_page(MainView::PulseDeck)
             || (self.snapshot.reviews_at_work > 0 && self.selection.available.contains(&MainView::GitOps))
+            || self.agent_working_in_view();
+        looping.then_some(LOOP_FPS)
+    }
+
+    /// An agent at work in the tab showing, whose mark spins in its rows and heads.
+    fn agent_working_in_view(&self) -> bool {
+        let Some(target) = self.selection.workbench.as_ref().filter(|_| !self.settings.open && !self.menu_bar.alone) else {
+            return false;
+        };
+        crate::workbench::worktrees(&self.snapshot, target)
+            .iter()
+            .any(|worktree| self.snapshot.live.get(&worktree.path).is_some_and(|live| live.working_agents > 0))
     }
 
     /// A theme asked for from the brush, the menu or its key: arriving as a wash where the

@@ -170,7 +170,7 @@ fn strip(shell: &Shell, layout: &Layout, pane: &Pane, worktrees: &[Worktree], ma
         let ink = if selected { palette.text() } else { palette.secondary() };
         let title = page_title(&shell.snapshot, worktrees, page);
         let glyph: AnyElement = match live_item(&shell.snapshot, worktrees, page) {
-            Some(item) if matches!(page, Page::Agent { .. }) => live_glyph(palette, item, 11.0),
+            Some(item) if matches!(page, Page::Agent { .. }) => live_glyph(palette, &shell.motion, item, 11.0),
             // A file's tab wears the file's own icon when the theme has one.
             _ if matches!(page, Page::File { path } if shell.file_icons.as_ref().is_some_and(|icons| icons.picture(path.rsplit('/').next().unwrap_or(path), false, false).is_some())) =>
             {

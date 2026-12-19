@@ -11,6 +11,7 @@ use crate::input::{InputEvent, TextInput};
 use crate::menu::MenuItem;
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
+use crate::tip::Tipped;
 use baboon_core::settings_catalog::{self as catalog, Group, Tab};
 use baboon_core::window::MainView;
 use gpui::{div, prelude::*, AnyElement, Context, Div, Entity, FontWeight, SharedString, Subscription, Window};
@@ -637,10 +638,78 @@ fn row(shell: &Shell, index: usize, row: Row, cx: &mut Context<Shell>) -> AnyEle
     }
 }
 
+/// A theme in a dot: its ground, ringed and centred in its accent.
+pub fn theme_dot(theme: &baboon_core::themes::Theme, size: f32) -> Div {
+    let colours = crate::theme::Palette::of(theme, true);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(pt(size))
+        .rounded_full()
+        .bg(colours.background.first().copied().unwrap_or(colours.surface))
+        .border(pt((size * 0.09).max(1.2)))
+        .border_color(colours.accent)
+        .child(div().size(pt(size * 0.36)).rounded_full().bg(colours.accent))
+}
+
+/// The favourites in the order the brush goes through them, the current one in bold.
+fn favourites(shell: &Shell, cx: &mut Context<Shell>) -> Div {
+    let palette = &shell.palette;
+    let snapshot = &shell.snapshot;
+    let list: Vec<&baboon_core::themes::Theme> = snapshot.favorite_themes.iter().filter_map(|id| baboon_core::themes::find(id)).collect();
+    let head = div()
+        .flex()
+        .items_center()
+        .gap(pt(8.0))
+        .child(icon("star").size(pt(13.0)).text_color(palette.yellow()))
+        .child(div().flex_1().text_size(pt(13.0)).font_weight(FontWeight::SEMIBOLD).child("Favourites"))
+        .child(
+            pill_button(palette, "next-favourite", None, "Next Favourite", false)
+                .when(list.len() < 2, |this| this.opacity(0.45))
+                .tip(palette, "What the toolbar's theme button does (⌥⌘T)")
+                .when(list.len() >= 2, |this| this.on_click(cx.listener(|this, _, window, cx| this.run(Act::CycleTheme, window, cx)))),
+        );
+    let note = |text: &'static str| div().text_size(pt(11.0)).text_color(palette.secondary()).child(text);
+    let mut section = div().flex().flex_col().gap(pt(8.0)).w_full().child(head);
+    if list.is_empty() {
+        return section.child(note("None yet. Pin a theme below; the theme button in the toolbar cycles through the pinned ones."));
+    }
+    let mut chain = div().flex().flex_wrap().items_center().gap(pt(6.0));
+    for (index, theme) in list.iter().enumerate() {
+        let current = theme.id == snapshot.theme_id;
+        if index > 0 {
+            chain = chain.child(icon("arrow-right").size(pt(10.0)).text_color(palette.tertiary()));
+        }
+        chain = chain.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(pt(5.0))
+                .px(pt(8.0))
+                .py(pt(3.0))
+                .rounded_full()
+                .bg(palette.primary(if current { 0.12 } else { 0.06 }))
+                .child(theme_dot(theme, 12.0))
+                .child(
+                    div()
+                        .text_size(pt(12.0))
+                        .font_weight(if current { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                        .child(theme.name),
+                ),
+        );
+    }
+    section = section.child(chain).child(note(
+        "The theme button in the toolbar cycles through these, in this order (⌥⌘T); right-click it to pick one. Pin and unpin themes below.",
+    ));
+    section
+}
+
 fn appearance(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
     let snapshot = &shell.snapshot;
-    let mut body = div().flex().flex_col().gap(pt(14.0)).w_full();
+    let mut body = div().flex().flex_col().gap(pt(14.0)).w_full().child(favourites(shell, cx));
     for group in baboon_core::themes::Group::ALL {
         let mut grid = div().flex().flex_wrap().gap(pt(10.0));
         for theme in baboon_core::themes::ALL.iter().filter(|theme| theme.group == group) {
@@ -716,7 +785,7 @@ fn appearance(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         div()
             .text_size(pt(11.5))
             .text_color(palette.secondary())
-            .child("The pin marks a favourite: the brush in the top bar, and ⌘⇧T, cycle through them."),
+            .child("The pin marks a favourite: the brush in the top bar, and ⌥⌘T, cycle through them."),
     )
     .child(zoom)
 }

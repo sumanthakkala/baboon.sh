@@ -344,21 +344,14 @@ pub fn provider_tint(provider: Provider) -> Hsla {
     crate::theme::hex(u32::from_str_radix(provider.accent(), 16).unwrap_or(0x888888))
 }
 
-/// A provider's mark: its colour, its initial.
+/// A provider's mark in its colour, still: the starburst, the knot, the chip, the heart.
 pub fn provider_mark(provider: Provider, size: f32) -> Div {
-    let tint = provider_tint(provider);
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(pt(size))
-        .rounded(pt(size * 0.28))
-        .bg(tint.opacity(0.2))
-        .text_color(tint)
-        .text_size(pt(size * 0.62))
-        .font_weight(FontWeight::BOLD)
-        .child(provider.title().chars().next().unwrap_or('A').to_string())
+    crate::brand::mark(provider, size, false, None, provider_tint(provider))
+}
+
+/// A provider's mark that moves while its agent works, as the CLI's own spinner does.
+pub fn provider_mark_live(provider: Provider, size: f32, working: bool, motion: &crate::motion::Motion) -> Div {
+    crate::brand::mark(provider, size, working, Some(motion), provider_tint(provider))
 }
 
 pub fn state_tint(palette: &Palette, state: State) -> Hsla {
@@ -371,12 +364,12 @@ pub fn state_tint(palette: &Palette, state: State) -> Hsla {
 
 /// The leading glyph of something running: the agent's mark with its state dot, else the
 /// terminal, network or shell symbol.
-pub fn live_glyph(palette: &Palette, item: &LiveItem, size: f32) -> AnyElement {
+pub fn live_glyph(palette: &Palette, motion: &crate::motion::Motion, item: &LiveItem, size: f32) -> AnyElement {
     if let Some(session) = &item.session {
         return div()
             .relative()
             .flex_none()
-            .child(provider_mark(session.provider, size + 3.0))
+            .child(provider_mark_live(session.provider, size + 3.0, item.is_working(), motion))
             .child(
                 div()
                     .absolute()
@@ -1696,7 +1689,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 m::TWO_LINE_ROW,
                 1,
                 None,
-                live_glyph(palette, &item, 13.0),
+                live_glyph(palette, &shell.motion, &item, 13.0),
                 two_lines(palette, title.clone(), detail, selected),
                 ring,
                 selected,

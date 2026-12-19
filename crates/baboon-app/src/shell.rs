@@ -503,6 +503,10 @@ pub struct Shell {
     pub pets: crate::pets::PetsView,
     /// What moves in the window, and its clock.
     pub motion: crate::motion::Motion,
+    /// Where launchers were drawn this frame: the only places a first click acts.
+    pub launchers: crate::first_click::Launchers,
+    /// A press on the top bar's empty part, waiting to see whether it becomes a window move.
+    pub(crate) bar_pressed: bool,
     /// Pods being chosen on the Pods page, to delete together.
     pub pod_selection: baboon_core::pod_selection::PodSelection,
     /// The Overview's "How this works" is open: shut until asked, and shut again at launch.
@@ -625,6 +629,8 @@ impl Shell {
         let mut shell = Shell {
             pets: crate::pets::PetsView::new(&snapshot.pets, 7),
             motion: Default::default(),
+            launchers: Default::default(),
+            bar_pressed: false,
             pod_selection: Default::default(),
             overview_note: false,
             snapshot: Arc::new(snapshot),
@@ -1705,10 +1711,17 @@ impl Shell {
                 }
             }
             Act::CycleThemeFrom(origin) => {
-                if let Some(next) = self.next_favorite_theme() {
-                    self.theme_with_splash(next, origin);
-                    cx.notify();
+                self.motion.dipped = Some(self.motion.now());
+                match self.next_favorite_theme() {
+                    Some(next) => self.theme_with_splash(next, origin),
+                    // Nothing to move to: the brush opens the favourites to choose some.
+                    None => self.run(
+                        Act::Settings(crate::settings::SettingsAct::Open(Some(baboon_core::settings_catalog::Tab::Appearance))),
+                        window,
+                        cx,
+                    ),
                 }
+                cx.notify();
             }
             Act::SetTheme(id) => self.set_theme_now(id),
             Act::Refresh => {
@@ -1756,7 +1769,7 @@ impl Shell {
 
     /// The favourite the cycle moves to: the one after the current theme, wrapping; the first
     /// when the current theme is not a favourite; none when there is nothing else.
-    fn next_favorite_theme(&self) -> Option<String> {
+    pub(crate) fn next_favorite_theme(&self) -> Option<String> {
         let favorites: Vec<&str> =
             self.snapshot.favorite_themes.iter().map(String::as_str).filter(|id| baboon_core::themes::find(id).is_some()).collect();
         match favorites.iter().position(|id| *id == self.snapshot.theme_id) {
@@ -1793,6 +1806,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The zoom is the window's rem: every length is written in points through `pt`.
         window.set_rem_size(px(16.0 * self.snapshot.zoom as f32));
+        self.launchers.clear();
         if std::mem::take(&mut self.theme_changed) {
             self.tint_fields(cx);
         }
@@ -1831,7 +1845,8 @@ impl Render for Shell {
                 None => self.main_page(self.selection.main_view, window, cx),
             },
         };
-        let tree = crate::app_menu::answer(div().id("shell").key_context(CONTEXT).track_focus(&self.focus), cx)
+        let root = div().id("shell").key_context(CONTEXT).track_focus(&self.focus).child(crate::first_click::guard(self));
+        let tree = crate::app_menu::answer(root, cx)
             .on_action(cx.listener(|this, _: &ZoomIn, window, cx| this.run(Act::ZoomBy(1), window, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, window, cx| this.run(Act::ZoomBy(-1), window, cx)))
             .on_action(cx.listener(|this, _: &ZoomReset, window, cx| this.run(Act::SetZoom(1.0), window, cx)))

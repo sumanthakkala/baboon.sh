@@ -85,6 +85,8 @@ fn drawing(name: &str) -> Option<&'static str> {
         "tab" => r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/>"#,
         "lock" => r#"<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>"#,
         "arrow-up" => r#"<path d="M12 19V5M5 12l7-7 7 7"/>"#,
+        "arrow-right" => r#"<path d="M5 12h14M12 5l7 7-7 7"/>"#,
+        "star" => r#"<path d="M12 3l2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.2-.9z"/>"#,
         "arrow-down" => r#"<path d="M12 5v14M19 12l-7 7-7-7"/>"#,
         "collapse" => r#"<path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/>"#,
         "fold-rows" => r#"<path d="M12 22v-6M12 8V2M4 12h16M15 19l-3-3-3 3M15 5l-3 3-3-3"/>"#,

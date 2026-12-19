@@ -66,7 +66,10 @@ pub fn head(shell: &Shell, facts: &Facts, cx: &mut Context<Shell>) -> Div {
     parts.push(abbreviated(&facts.cwd));
     parts.extend(facts.command.clone());
     let mark = match session {
-        Some(session) => crate::workbench::sidebar::provider_mark(session.provider, 16.0).into_any_element(),
+        Some(session) => {
+            crate::workbench::sidebar::provider_mark_live(session.provider, 16.0, session.state == State::Working, &shell.motion)
+                .into_any_element()
+        }
         None => {
             icon("terminal").size(pt(14.0)).text_color(if facts.running { palette.accent } else { palette.secondary() }).into_any_element()
         }

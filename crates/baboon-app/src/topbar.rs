@@ -420,14 +420,7 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
     if !folds {
         actions = actions.child(crate::awake_controls::button(shell, "awake-button", 16.0, false, cx));
         actions = actions
-            .child(
-                icon_button(palette, "theme-button", "brush", 16.0)
-                    .tip(palette, "Next theme\nEvery theme is in Settings → Appearance")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        let from = window.mouse_position();
-                        this.run(Act::CycleThemeFrom(from), window, cx)
-                    })),
-            )
+            .child(brush(shell, cx))
             .child(
                 icon_button(palette, "palette-button", "command", 16.0)
                     .tip(palette, "Jump to anything\n⌘P")
@@ -447,26 +440,53 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
         .pl(px(TRAFFIC_LIGHTS))
         .pr(pt(12.0))
         .gap(pt(10.0))
-        // The bar is the window's handle: a press on its empty part moves the window.
-        .on_mouse_down(MouseButton::Left, |event, window, _| {
-            if event.click_count == 2 {
-                window.titlebar_double_click();
-            } else {
+        .relative()
+        .child(handle(cx))
+        // The controls cover the handle where they stand; the gaps between them are the handle.
+        .child(
+            div().flex().flex_1().min_w_0().items_center().child(
+                div()
+                    .occlude()
+                    .flex()
+                    .min_w_0()
+                    .items_center()
+                    .gap(pt(8.0))
+                    .child(project)
+                    .when(clocks > 0, |this| this.child(crate::pulse::bar_clocks(shell, &faces[..clocks], cx))),
+            ),
+        )
+        .child(div().occlude().flex().flex_none().items_center().gap(pt(2.0)).child(switcher).children(bar_apps))
+        .child(div().flex().flex_1().min_w_0().items_center().justify_end().child(actions.occlude()))
+}
+
+/// The bar's empty part is the window's handle. A double-click there zooms the window as a
+/// title bar does. A press moves the window only once the pointer moves with it held: AppKit's
+/// window drag is a loop of its own that keeps the button's release, so starting it on the press
+/// would leave the click without its end.
+fn handle(cx: &mut Context<Shell>) -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|shell, event: &gpui::MouseDownEvent, window, _| {
+                if event.click_count == 2 {
+                    shell.bar_pressed = false;
+                    window.titlebar_double_click();
+                } else {
+                    shell.bar_pressed = true;
+                }
+            }),
+        )
+        .on_mouse_move(cx.listener(|shell, event: &gpui::MouseMoveEvent, window, _| {
+            if std::mem::take(&mut shell.bar_pressed) && event.pressed_button == Some(MouseButton::Left) {
                 window.start_window_move();
             }
-        })
-        .child(
-            div()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .items_center()
-                .gap(pt(8.0))
-                .child(project)
-                .when(clocks > 0, |this| this.child(crate::pulse::bar_clocks(shell, &faces[..clocks], cx))),
-        )
-        .child(div().flex().flex_none().items_center().gap(pt(2.0)).child(switcher).children(bar_apps))
-        .child(div().flex().flex_1().min_w_0().items_center().justify_end().child(actions))
+        }))
+        .on_mouse_up(MouseButton::Left, cx.listener(|shell, _, _, _| shell.bar_pressed = false))
+        .on_mouse_up_out(MouseButton::Left, cx.listener(|shell, _, _, _| shell.bar_pressed = false))
 }
 
 /// What a page's tab says under the pointer: its name when it has folded to a glyph, the
@@ -518,5 +538,72 @@ pub fn switcher_menu(shell: &Shell, view: MainView) -> Vec<MenuItem> {
         }
         items.push(MenuItem::action("Open to the Side", Act::Column(crate::columns::ColumnAct::OpenToSide(content))));
     }
+    items
+}
+
+/// The theme brush: a click paints the next favourite on from where it was pressed (or opens
+/// the favourites when there is none to move to), the right-click picks one, and the brush
+/// takes the theme's colour under the pointer and dips when pressed.
+fn brush(shell: &Shell, cx: &mut Context<Shell>) -> gpui::Stateful<Div> {
+    let palette = &shell.palette;
+    let current = baboon_core::themes::find(&shell.snapshot.theme_id);
+    let next = shell.next_favorite_theme().and_then(|id| baboon_core::themes::find(&id));
+    let mut help = format!("Theme: {}.", current.map_or("—", |theme| theme.name));
+    match next {
+        Some(next) => help.push_str(&format!(" Click to paint {} on, the next favourite (⌥⌘T).", next.name)),
+        None => help.push_str(" Click to choose favourites."),
+    }
+    help.push_str(" Right-click to pick one.");
+    let lean = shell.motion.dip().unwrap_or(0.0);
+    let glyph = crate::icons::icon("brush")
+        .size(pt(16.0))
+        .text_color(palette.secondary())
+        .group_hover("theme-brush", |style| style.text_color(palette.accent))
+        .with_transformation(
+            gpui::Transformation::rotate(gpui::radians(-14f32.to_radians() * lean))
+                .with_scaling(gpui::size(1.0 - 0.06 * lean, 1.0 - 0.06 * lean)),
+        );
+    div()
+        .id("theme-button")
+        .group("theme-brush")
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(pt(28.0))
+        .rounded_full()
+        .cursor_pointer()
+        .hover(|style| style.bg(palette.primary(0.1)))
+        .child(glyph)
+        .tip(palette, help)
+        .on_click(cx.listener(|this, _, window, cx| {
+            let from = window.mouse_position();
+            this.run(Act::CycleThemeFrom(from), window, cx)
+        }))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|this, _, window, cx| {
+                let items = brush_menu(this);
+                this.open_menu(window.mouse_position(), items, cx);
+            }),
+        )
+}
+
+/// The brush's right-click: the favourites, the current one ticked, and the way to edit them.
+pub fn brush_menu(shell: &Shell) -> Vec<MenuItem> {
+    let mut items: Vec<MenuItem> = shell
+        .snapshot
+        .favorite_themes
+        .iter()
+        .filter_map(|id| baboon_core::themes::find(id))
+        .map(|theme| MenuItem::checked(theme.name, theme.id == shell.snapshot.theme_id, Act::SetTheme(theme.id.to_string())))
+        .collect();
+    if !items.is_empty() {
+        items.push(MenuItem::Separator);
+    }
+    items.push(MenuItem::action(
+        "Edit Favourites…",
+        Act::Settings(crate::settings::SettingsAct::Open(Some(baboon_core::settings_catalog::Tab::Appearance))),
+    ));
     items
 }

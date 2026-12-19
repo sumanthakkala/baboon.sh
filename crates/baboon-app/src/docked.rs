@@ -391,7 +391,7 @@ fn tile(shell: &Shell, app: &Entry, cx: &mut Context<Shell>) -> AnyElement {
             .child(gpui::img(image).flex_none().size(pt(28.0))),
         None => letter_face(palette, &app.name, 30.0, showing),
     };
-    div()
+    let tile = div()
         .id(SharedString::from(format!("docked-tile-{id}")))
         .flex()
         .flex_col()
@@ -406,8 +406,9 @@ fn tile(shell: &Shell, app: &Entry, cx: &mut Context<Shell>) -> AnyElement {
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, _, window, cx| this.run(Act::Docked(DockedAct::Menu(menu.clone())), window, cx)),
-        )
-        .into_any_element()
+        );
+    // The click that brings the app forward picks the tile, too.
+    crate::first_click::launcher(shell, tile).into_any_element()
 }
 
 /// An app drawn as its first letter: what a tile is until its icon has been read.
@@ -451,7 +452,8 @@ pub fn bar_apps(shell: &Shell, cx: &mut Context<Shell>) -> Option<Div> {
             None => letter_face(palette, &app.name, 18.0, false).into_any_element(),
         };
         let (open, menu) = (id.clone(), id.clone());
-        row = row.child(
+        row = row.child(crate::first_click::launcher(
+            shell,
             div()
                 .id(SharedString::from(format!("docked-bar-{id}")))
                 .relative()
@@ -496,7 +498,7 @@ pub fn bar_apps(shell: &Shell, cx: &mut Context<Shell>) -> Option<Div> {
                     MouseButton::Right,
                     cx.listener(move |this, _, window, cx| this.run(Act::Docked(DockedAct::BarMenu(menu.clone())), window, cx)),
                 ),
-        );
+        ));
     }
     Some(row)
 }

@@ -372,6 +372,15 @@ impl Driven {
     }
 
     fn press(&mut self, x: f32, y: f32, button: gpui::MouseButton) {
+        self.press_with(x, y, button, false);
+    }
+
+    /// A press that is also the click bringing an inactive window forward.
+    fn first_click(&mut self, x: f32, y: f32) {
+        self.press_with(x, y, gpui::MouseButton::Left, true);
+    }
+
+    fn press_with(&mut self, x: f32, y: f32, button: gpui::MouseButton, first_mouse: bool) {
         let position = gpui::point(px(x), px(y));
         self.cx
             .update_window(self.window.into(), |_, window, cx| {
@@ -385,7 +394,7 @@ impl Driven {
                         position,
                         modifiers: Default::default(),
                         click_count: 1,
-                        first_mouse: false,
+                        first_mouse,
                     }),
                     cx,
                 );
@@ -4150,6 +4159,30 @@ fn settings_find_a_setting_by_name_and_write_it_where_the_state_file_keeps_it() 
         shell.snapshot.theme_id == "ember" && !shell.snapshot.favorite_themes.iter().any(|id| id == "ember")
     });
     window.picture("settings-appearance");
+    // The brush's menu: the favourites in their order, the current one ticked, then the way to
+    // edit them; and a pick from it is the theme.
+    let favourites = window.read(|shell| shell.snapshot.favorite_themes.clone());
+    assert!(favourites.len() >= 2, "the standard favourites: {favourites:?}");
+    let first = baboon_core::themes::find(&favourites[0]).unwrap();
+    let menu = window.read(baboon_app::topbar::brush_menu);
+    let titles: Vec<String> = menu.iter().map(|item| item.title().to_string()).collect();
+    assert_eq!(titles.last().map(String::as_str), Some("Edit Favourites…"));
+    assert_eq!(titles[0], first.name);
+    assert_eq!(titles.len(), favourites.len() + 2);
+    // Ember is not a favourite now, so the brush paints the first favourite on.
+    window.run(baboon_app::Act::Settings(SettingsAct::Close));
+    window.run(baboon_app::Act::CycleThemeFrom(gpui::point(px(900.0), px(20.0))));
+    window.until("the first favourite", |shell| shell.snapshot.theme_id == first.id);
+    // With none to move to, the brush opens the favourites instead.
+    for id in favourites.iter().skip(1) {
+        window.run(baboon_app::Act::Settings(SettingsAct::FavoriteTheme(id.clone())));
+    }
+    window.until("one favourite", |shell| shell.snapshot.favorite_themes.len() == 1);
+    window.run(baboon_app::Act::CycleThemeFrom(gpui::point(px(900.0), px(20.0))));
+    let seen = window
+        .read(|shell| (shell.settings.open, shell.settings.tab, shell.snapshot.favorite_themes.clone(), shell.snapshot.theme_id.clone()));
+    assert!(seen.0 && seen.1 == Some(Tab::Appearance), "the brush opens Appearance: {seen:?}");
+    window.picture("settings-appearance-one-favourite");
 
     // Going to a page puts the settings away; what was set is in the state file under its old keys.
     window.run(baboon_app::Act::ShowMainView(MainView::Repos));
@@ -4158,7 +4191,9 @@ fn settings_find_a_setting_by_name_and_write_it_where_the_state_file_keeps_it() 
     let settings = &kept["settings"];
     assert_eq!(settings["headroom"]["minimumFreeDiskGB"], json!(30));
     assert_eq!((settings["pulseDeck"]["enabled"].clone(), settings["pulseDeck"]["showSeconds"].clone()), (json!(true), json!(false)));
-    assert_eq!((settings["grotto"]["enabled"].clone(), settings["themeID"].clone()), (json!(false), json!("ember")));
+    // The brush painted the first favourite on over Ember.
+    assert_eq!((settings["grotto"]["enabled"].clone(), settings["themeID"].clone()), (json!(false), json!(first.id)));
+    assert_eq!(settings["favoriteThemes"], json!([first.id]));
     let _ = std::fs::remove_dir_all(&base);
 }
 
@@ -4758,8 +4793,21 @@ fn docked_apps_keep_their_windows_over_their_panes_only_while_locked_and_showing
     assert_eq!(fit.top_bar_apps, 1);
     assert!(fit.tab_titles.contains(&String::new()), "Docked Apps is its glyph alone beside its apps: {:?}", fit.tab_titles);
     window.picture("docked-bar-apps");
+    // The click that brings the window forward acts on a launcher and nowhere else: on the
+    // Repositories tab it only activates (FirstClick).
+    window.run(baboon_app::Act::ShowMainView(MainView::Repos));
+    let repos = window.read(|shell| shell.motion.slide_drawn("switcher")).expect("the capsule is drawn");
+    window.run(baboon_app::Act::ShowMainView(MainView::Pods));
+    let (rx, ry) = (f32::from(repos.center().x), f32::from(repos.center().y));
+    window.first_click(rx, ry);
+    assert_eq!(window.read(|shell| shell.selection.main_view), MainView::Pods, "a first click off a launcher only activates");
+    window.click(rx, ry);
+    assert_eq!(window.read(|shell| shell.selection.main_view), MainView::Repos, "the next click acts");
+    window.run(baboon_app::Act::ShowMainView(MainView::Pods));
+    let places = window.read(|shell| shell.launchers.places());
+    assert_eq!(places.len(), 1, "the top bar's one launcher: {places:?}");
     let shown = said(&asked, "show Notes");
-    window.run(baboon_app::Act::Docked(DockedAct::Open("test.notes".into())));
+    window.first_click(f32::from(places[0].center().x), f32::from(places[0].center().y));
     window.until("the launcher's pick", |_| said(&asked, "show Notes") == shown + 1);
     assert!(window.read(|shell| shell.selection.main_view == MainView::DockedApps && shell.selection.workbench.is_none()));
     window.run(baboon_app::Act::Docked(DockedAct::BarMenu("test.notes".into())));
@@ -7118,11 +7166,20 @@ fn every_tab_icon_is_drawn_still_and_in_flight() {
                 }
                 grid = grid.child(line);
             }
-            grid
+            // The agents' marks: still, then working at three moments of a turn.
+            let mut marks = gpui::div().flex().items_center().gap(px(22.0));
+            for provider in [Provider::ClaudeCode, Provider::Codex, Provider::Droid, Provider::Crush] {
+                marks = marks.child(baboon_app::workbench::sidebar::provider_mark(provider, 40.0));
+                for at in [10.0, 10.8, 11.6] {
+                    let motion = Motion::frozen_at(at);
+                    marks = marks.child(baboon_app::workbench::sidebar::provider_mark_live(provider, 40.0, true, &motion));
+                }
+            }
+            grid.child(marks)
         }
     }
     let mut cx = context();
-    let window = cx.open_window(size(px(820.0), px(640.0)), |_, cx| cx.new(|_| Gallery)).unwrap();
+    let window = cx.open_window(size(px(1100.0), px(720.0)), |_, cx| cx.new(|_| Gallery)).unwrap();
     cx.run_until_parked();
     cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
     let image = cx.capture_screenshot(window.into()).unwrap();
