@@ -134,6 +134,13 @@ impl Shell {
         );
     }
 
+    /// The apps chosen, read once, for a list of them outside the page.
+    pub(crate) fn docked_load(&mut self, cx: &mut Context<Self>) {
+        if !self.docked.loaded && self.has_engine() {
+            self.docked_change(cx, |_| {});
+        }
+    }
+
     /// The page is on screen, or left it.
     pub fn docked_visible(&mut self, visible: bool, window: &Window, cx: &mut Context<Self>) {
         if visible && !self.docked.loaded && self.has_engine() {

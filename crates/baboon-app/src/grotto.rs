@@ -49,6 +49,10 @@ pub enum GrottoAct {
     Rename(Uuid),
     RemoveSpace(Uuid),
     SpaceMenu(Uuid),
+    /// Keeps a finished note in the stash, whatever is being written in the composer.
+    Keep(String),
+    /// Keeps the text on the clipboard.
+    StashClipboard,
 }
 
 /// What the page draws, as the engine last handed it over.
@@ -73,6 +77,8 @@ pub struct GrottoView {
     /// The space whose name the composer's twin is taking.
     pub renaming: Option<Uuid>,
     pub rename: Option<Entity<TextInput>>,
+    /// The quick note of the menu bar's panel.
+    pub note: Option<Entity<TextInput>>,
     subscriptions: Vec<Subscription>,
     asked: bool,
     /// The clock the times are said against; a test fixes it.
@@ -148,6 +154,47 @@ impl Shell {
             self.grotto.asked = true;
             self.grotto_change(cx, |_| {});
         }
+    }
+
+    /// The menu bar's panel came to the Grotto: its note field is made and the stash read, once.
+    pub(crate) fn show_grotto_in_panel(&mut self, cx: &mut Context<Self>) {
+        if self.grotto.note.is_none() {
+            let (hint, caret, selection) = (self.palette.tertiary(), self.palette.accent, self.palette.accent.opacity(0.3));
+            let input = cx.new(|cx| {
+                let mut input = TextInput::new("A quick note for the stash — Return keeps it", cx);
+                input.colors(hint, caret, selection);
+                input
+            });
+            // No window in this: the panel's window comes and goes, and keeping a note needs none.
+            let subscription = cx.subscribe(&input, |this: &mut Shell, input, event: &InputEvent, cx| {
+                if let InputEvent::Submitted(text) = event {
+                    this.keep_in_stash(text.clone(), cx);
+                    input.update(cx, |input, cx| input.set_text("", cx));
+                }
+            });
+            self.grotto.subscriptions.push(subscription);
+            self.grotto.note = Some(input);
+        }
+        if !self.grotto.asked && self.has_engine() {
+            self.grotto.asked = true;
+            self.grotto_change(cx, |_| {});
+        }
+    }
+
+    /// A finished note into the stash; what is being written in the composer is put back after.
+    pub(crate) fn keep_in_stash(&mut self, text: String, cx: &mut Context<Self>) {
+        if text.trim().is_empty() {
+            return;
+        }
+        self.grotto_change(cx, move |api| {
+            if let Some(stash) = api.engine.stash.as_mut() {
+                let draft = std::mem::replace(&mut stash.draft, text);
+                let files = std::mem::take(&mut stash.draft_attachments);
+                stash.send(baboon_core::time::now_seconds());
+                stash.draft = draft;
+                stash.draft_attachments = files;
+            }
+        });
     }
 
     fn grotto_typed(&mut self, rename: bool, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -293,6 +340,12 @@ impl Shell {
             GrottoAct::OpenAttachment(id) => {
                 if let Some(path) = self.grotto.board.files.get(&id) {
                     cx.open_url(&format!("file://{}", path.display()));
+                }
+            }
+            GrottoAct::Keep(text) => self.keep_in_stash(text, cx),
+            GrottoAct::StashClipboard => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    self.keep_in_stash(text, cx);
                 }
             }
             GrottoAct::ChooseFolders => {
@@ -872,6 +925,155 @@ fn spaces_page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         .min_w_0()
         .h_full()
         .child(div().id("spaces-scroll").size_full().overflow_y_scroll().child(body.child(grid)))
+}
+
+/// What a message says in one line: its first line with words on it (not a code fence's
+/// opening), else the names of its files.
+pub fn summary(message: &Message) -> String {
+    let line = message.text.lines().map(str::trim).find(|line| !line.is_empty() && !line.starts_with("```"));
+    if let Some(line) = line {
+        return line.to_string();
+    }
+    match message.attachments.as_slice() {
+        [] => String::new(),
+        [only] => only.name.clone(),
+        [first, rest @ ..] => format!("{} +{}", first.name, rest.len()),
+    }
+}
+
+/// The Grotto at the menu bar panel's width: the clipboard or a quick note into the stash, the
+/// latest of the stash to copy back, and the spaces to open.
+pub(crate) fn menu_bar_section(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
+    use crate::menubar::{click, section_label, wide_button, MenuBarAct};
+    use crate::tip::Tipped;
+    let palette = &shell.palette;
+    let view = &shell.grotto;
+    let board = &view.board;
+    let mut body = div().flex().flex_col().gap(pt(8.0)).p(pt(12.0));
+    body = body.child(
+        div()
+            .flex()
+            .gap(pt(8.0))
+            .child(
+                wide_button("bar-grotto-clipboard", "clipboard", "Stash the Clipboard", palette.accent)
+                    .on_click(click(Act::Grotto(GrottoAct::StashClipboard), cx)),
+            )
+            .child(
+                wide_button("bar-grotto-folder", "folder", "Open Folder…", palette.secondary())
+                    .on_click(click(Act::MenuBar(MenuBarAct::OpenFolder), cx)),
+            ),
+    );
+    if let Some(note) = &view.note {
+        let keep = note.clone();
+        body = body.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(pt(6.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h(pt(26.0))
+                        .flex()
+                        .items_center()
+                        .px(pt(8.0))
+                        .rounded(pt(6.0))
+                        .border_1()
+                        .border_color(palette.primary(0.14))
+                        .text_size(pt(12.5))
+                        .child(note.clone()),
+                )
+                .child(
+                    crate::controls::icon_button(palette, "bar-grotto-keep", "send", 12.0).tip(palette, "Keep it in the stash").on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            let text = keep.read(cx).text().to_string();
+                            keep.update(cx, |input, cx| input.set_text("", cx));
+                            this.keep_in_stash(text, cx);
+                        }),
+                    ),
+                ),
+        );
+    }
+    if let Some(problem) = &board.problem {
+        body = body.child(div().text_size(pt(12.0)).text_color(palette.red()).child(problem.clone()));
+    }
+    let recent: Vec<&Message> = board.messages.iter().rev().take(5).collect();
+    if !recent.is_empty() {
+        let mut rows = div().flex().flex_col().gap(pt(2.0));
+        for message in recent {
+            let glyph = match message.attachments.first() {
+                None => "file-text",
+                Some(file) if file.is_image() => "photo",
+                Some(_) => "file",
+            };
+            let age = crate::graph::ago(view.now() as i64, message.date as i64);
+            rows = rows.child(
+                div()
+                    .id(SharedString::from(format!("bar-stash-{}", message.id)))
+                    .flex()
+                    .items_center()
+                    .gap(pt(8.0))
+                    .h(pt(26.0))
+                    .px(pt(8.0))
+                    .rounded(pt(6.0))
+                    .text_size(pt(12.5))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(palette.primary(0.07)))
+                    .child(icon(glyph).flex_none().size(pt(12.0)).text_color(palette.secondary()))
+                    .child(div().flex_1().min_w_0().truncate().child(summary(message)))
+                    .child(div().flex_none().text_size(pt(11.0)).text_color(palette.secondary()).child(age))
+                    .tip(palette, "Copy it back to the clipboard")
+                    .on_click(click(Act::CopyText(message.text.clone()), cx)),
+            );
+        }
+        body = body.child(section_label(palette, "inbox", "Stash", "latest first · click to copy").px(pt(0.0))).child(rows).child(
+            div()
+                .id("bar-grotto-open-stash")
+                .text_size(pt(12.5))
+                .text_color(palette.accent)
+                .cursor_pointer()
+                .child("Open the Stash")
+                .on_click(click(Act::MenuBar(MenuBarAct::ShowGrotto(Section::Stash)), cx)),
+        );
+    }
+    if !board.spaces.is_empty() {
+        let mut rows = div().flex().flex_col().gap(pt(2.0));
+        for space in board.spaces.iter().take(6) {
+            let folders = match space.folders.as_slice() {
+                [only] => abbreviated(only),
+                folders => format!("{} folders", folders.len()),
+            };
+            rows = rows.child(
+                div()
+                    .id(SharedString::from(format!("bar-space-{}", space.id)))
+                    .flex()
+                    .items_center()
+                    .gap(pt(8.0))
+                    .h(pt(26.0))
+                    .px(pt(8.0))
+                    .rounded(pt(6.0))
+                    .text_size(pt(12.5))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(palette.primary(0.07)))
+                    .child(icon(if space.pinned { "pin" } else { "folder" }).flex_none().size(pt(12.0)).text_color(palette.secondary()))
+                    .child(div().flex_none().max_w(gpui::relative(0.5)).truncate().child(space.name.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(pt(11.0))
+                            .font_family("Menlo")
+                            .text_color(palette.tertiary())
+                            .child(folders),
+                    )
+                    .on_click(click(Act::Grotto(GrottoAct::OpenSpace(space.id)), cx)),
+            );
+        }
+        body = body.child(section_label(palette, "grid", "Spaces", "").px(pt(0.0))).child(rows);
+    }
+    body.into_any_element()
 }
 
 pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {

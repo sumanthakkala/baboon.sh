@@ -126,7 +126,10 @@ pub fn install(shell: Entity<Shell>, main: gpui::AnyWindowHandle, icon: Option<s
 fn close(installed: &Rc<RefCell<Installed>>, cx: &mut App) {
     let Some(panel) = installed.borrow_mut().panel.take() else { return };
     installed.borrow_mut().closed = Some(Instant::now());
-    let _ = panel.update(cx, |_, window, _| window.remove_window());
+    let _ = panel.update(cx, |root, window, cx| {
+        root.shell().update(cx, |shell, _| shell.menu_bar.showing = false);
+        window.remove_window()
+    });
 }
 
 fn toggle(installed: &Rc<RefCell<Installed>>, shell: Entity<Shell>, cx: &mut App) {
@@ -173,6 +176,10 @@ fn toggle(installed: &Rc<RefCell<Installed>>, shell: Entity<Shell>, cx: &mut App
                     }
                 })
                 .detach();
+                shell.update(cx, |shell, cx| {
+                    shell.menu_bar.showing = true;
+                    cx.notify();
+                });
                 Root::new(shell, cx)
             })
         }

@@ -1329,6 +1329,121 @@ fn provider_page(shell: &Shell, provider: Provider, cx: &mut Context<Shell>) -> 
     )
 }
 
+/// Silicon Burn at the menu bar panel's width: what today has cost across every agent, how far
+/// the Token Billionaire counter has got, and the tightest quota window of each provider. The
+/// charts, sessions and per-model breakdowns need room the panel does not have: a provider's
+/// row opens its page in the window.
+pub(crate) fn menu_bar_section(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
+    use crate::controls::{divider, icon_button};
+    use crate::menubar::{click, list, section_label, MenuBarAct};
+    use crate::tip::Tipped;
+    let palette = &shell.palette;
+    let view = &shell.burn;
+    let days = view.combined_days();
+    let today = view.totals(&days, 1);
+    let window = view.settings.window.days();
+    let full = view.totals(&days, window);
+    let stats = TokenBillionaire::compute(&days, view.now(), view.calendar);
+    let tint = if stats.is_billionaire_today() { palette.yellow() } else { palette.accent };
+
+    let rescan = if view.scanning {
+        div().flex_none().text_size(pt(11.0)).text_color(palette.tertiary()).child("Reading logs…").into_any_element()
+    } else {
+        icon_button(palette, "bar-burn-rescan", "refresh", 12.0)
+            .tip(palette, "Re-read every provider's logs")
+            .on_click(click(Act::Burn(BurnAct::Rescan), cx))
+            .into_any_element()
+    };
+    let head = div()
+        .flex()
+        .items_center()
+        .gap(pt(8.0))
+        .px(pt(12.0))
+        .py(pt(6.0))
+        .child(div().text_size(pt(13.0)).font_weight(FontWeight::SEMIBOLD).child("Today"))
+        .child(div().flex_1())
+        .child(div().text_size(pt(13.0)).font_weight(FontWeight::SEMIBOLD).child(format::money(today.cost_usd, "USD")))
+        .child(div().text_size(pt(11.5)).text_color(palette.secondary()).child(format::tokens(today.tokens.total())))
+        .child(rescan);
+
+    let mut records = div().flex().gap(pt(14.0)).text_size(pt(10.5)).text_color(palette.tertiary());
+    records = records.child(format!("{} billionaire days", stats.billionaire_days));
+    if stats.current_streak > 0 {
+        records = records.child(format!("{}-day streak", stats.current_streak));
+    }
+    records = records.child(format!("{} over {window}d", format::money(full.cost_usd, "USD")));
+    let counter = div()
+        .flex()
+        .flex_col()
+        .gap(pt(5.0))
+        .px(pt(8.0))
+        .pb(pt(8.0))
+        .child(bar(palette, stats.progress, tint, 7.0))
+        .child(div().text_size(pt(11.5)).text_color(palette.secondary()).child(stats.headline()))
+        .child(records);
+
+    let mut rows = div();
+    rows = rows.child(section_label(
+        palette,
+        "flame",
+        stats.rank.title(),
+        if stats.is_billionaire_today() { "a billion tokens today" } else { "" },
+    ));
+    rows = rows.child(counter);
+    rows = rows.child(section_label(palette, "layers", "Providers", "today"));
+    for usage in &view.providers {
+        let provider = usage.provider;
+        let today = view.totals(&usage.days, 1);
+        let tightest = usage.limits.iter().min_by(|a, b| a.percent_left().total_cmp(&b.percent_left()));
+        let detail = if let Some(limit) = tightest {
+            let resets = limit.resets_at.map(|at| format!(" · {}", format::countdown(at, view.now()))).unwrap_or_default();
+            Some(format!("{} {} left{resets}", limit.label, format::percent(limit.percent_left())))
+        } else if !usage.detected {
+            Some("not installed".to_string())
+        } else if !provider.tracks_tokens() {
+            let what = if provider.tracks_cost() { "cost as recorded" } else { "tokens not logged" };
+            Some(format!("{} turns · {what}", today.requests))
+        } else {
+            None
+        };
+        let mut names = div().flex().flex_col().min_w_0().child(div().text_size(pt(13.0)).child(provider.title()));
+        if let Some(detail) = detail {
+            names = names.child(div().truncate().text_size(pt(10.5)).text_color(palette.tertiary()).child(detail));
+        }
+        let mut row = div()
+            .id(SharedString::from(format!("bar-burn-{}", provider.raw())))
+            .flex()
+            .items_center()
+            .gap(pt(8.0))
+            .px(pt(8.0))
+            .py(pt(6.0))
+            .rounded(pt(7.0))
+            .cursor_pointer()
+            .hover(|style| style.bg(palette.primary(0.06)))
+            .child(div().flex_none().size(pt(9.0)).rounded_full().bg(tint_of(provider)))
+            .child(names)
+            .child(div().flex_1());
+        if usage.detected && provider.tracks_tokens() {
+            row = row.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .flex_none()
+                    .child(div().text_size(pt(13.0)).child(format::money(today.cost_usd, "USD")))
+                    .child(div().text_size(pt(10.5)).text_color(palette.tertiary()).child(format::tokens(today.tokens.total()))),
+            );
+        } else if usage.detected && provider.tracks_cost() {
+            row = row.child(div().flex_none().text_size(pt(13.0)).child(format::money(today.cost_usd, "USD")));
+        }
+        rows = rows.child(
+            row.tip(palette, format!("Open {} in the window", provider.title()))
+                .on_click(click(Act::MenuBar(MenuBarAct::ShowProvider(provider)), cx)),
+        );
+    }
+    div().flex().flex_col().child(head).child(divider(palette)).child(list("bar-burn", rows)).into_any_element()
+}
+
 pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let content = match shell.burn.settings.page {
         Page::Overview => overview(shell, cx),

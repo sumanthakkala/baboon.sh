@@ -22,6 +22,8 @@ const CONSUMER: &str = "page";
 /// The top bar's readings: a second consumer of the same deck, which keeps it sampling while
 /// the page itself is not the one on screen.
 const BAR: &str = "bar";
+/// The menu bar panel's three figures: a third, while its Pulse Deck page is the one open.
+const PANEL: &str = "panel";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PulseAct {
@@ -66,6 +68,8 @@ pub struct PulseView {
     showing: bool,
     /// The top bar has readings to show, and the deck has been told so.
     bar_on: bool,
+    /// The menu bar's panel is showing its Pulse Deck page.
+    panel_on: bool,
     /// The engine has been asked for the deck's settings.
     asked: bool,
     watching: bool,
@@ -138,10 +142,16 @@ impl Shell {
         if wants {
             self.pulse_prepare(true, cx);
         }
-        if wants != self.pulse.bar_on && self.pulse.deck.is_some() {
+        let panel = enabled && self.menu_bar.section == baboon_core::window::MainView::PulseDeck && self.menu_bar.on_screen();
+        if panel {
+            self.pulse_prepare(true, cx);
+        }
+        if (wants != self.pulse.bar_on || panel != self.pulse.panel_on) && self.pulse.deck.is_some() {
             self.pulse.bar_on = wants;
+            self.pulse.panel_on = panel;
             self.pulse_apply_visibility();
         }
+        let wants = wants || panel;
         self.pulse_batteries(cx);
         // The page's own loop takes the readings while it shows.
         if wants && !self.pulse.showing {
@@ -197,6 +207,7 @@ impl Shell {
         if let Some(deck) = &view.deck {
             deck.set_visible(view.showing, CONSUMER, view.interval(), view.thermals_open);
             deck.set_visible(view.bar_on, BAR, view.settings.interval(), false);
+            deck.set_visible(view.panel_on, PANEL, view.settings.interval().max(2), false);
         }
     }
 
@@ -1106,6 +1117,51 @@ fn vitals_card(shell: &Shell) -> Div {
     body.child(line(palette, "Swap in use", bytes(snapshot.swap_used), Level::Unknown))
         .child(line(palette, "Memory comfort", snapshot.memory_comfort().to_string(), memory))
         .child(line(palette, "Uptime", format!("{}d {}h {}m", uptime / 86_400, uptime / 3_600 % 24, uptime / 60 % 60), Level::Unknown))
+}
+
+/// The Pulse Deck at the menu bar panel's width: the three loads, the thermals and the power,
+/// and the way to the deck itself.
+pub(crate) fn menu_bar_section(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
+    use crate::menubar::{click, MenuBarAct};
+    let palette = &shell.palette;
+    let snapshot = &shell.pulse.state.snapshot;
+    let figure = |stat: Stat| {
+        let tint = level_colour(palette, snapshot.level(stat, &shell.pulse.limits)).unwrap_or(palette.text());
+        div().flex().flex_col().gap(pt(5.0)).child(div().text_size(pt(11.5)).text_color(palette.secondary()).child(stat.title())).child(
+            div()
+                .text_size(pt(20.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(tint)
+                .child(snapshot.value(stat).unwrap_or_else(|| "—".into())),
+        )
+    };
+    let thermals = if snapshot.thermal_state.is_empty() { "Unknown".to_string() } else { snapshot.thermal_state.clone() };
+    div()
+        .flex()
+        .flex_col()
+        .gap(pt(14.0))
+        .p(pt(18.0))
+        .child(div().text_size(pt(15.0)).font_weight(FontWeight::SEMIBOLD).child("Pulse Deck"))
+        .child(div().flex().justify_between().child(figure(Stat::Cpu)).child(figure(Stat::Memory)).child(figure(Stat::Gpu)))
+        .child(div().text_size(pt(11.5)).text_color(palette.secondary()).child(format!("{thermals} thermals · {}", snapshot.power.label())))
+        .child(
+            div()
+                .id("bar-pulse-open")
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .h(pt(28.0))
+                .rounded(pt(7.0))
+                .bg(palette.primary(0.07))
+                .text_size(pt(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .cursor_pointer()
+                .hover(|style| style.bg(palette.primary(0.12)))
+                .child("Open Pulse Deck")
+                .on_click(click(Act::MenuBar(MenuBarAct::ShowInWindow(baboon_core::window::MainView::PulseDeck)), cx)),
+        )
+        .into_any_element()
 }
 
 pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {

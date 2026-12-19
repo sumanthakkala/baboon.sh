@@ -115,6 +115,13 @@ fn drawing(name: &str) -> Option<&'static str> {
         "coin" => {
             r#"<circle cx="12" cy="12" r="9"/><path d="M15 9.500c-.500-1-1.600-1.500-3-1.500-1.700 0-3 .800-3 2s1.300 1.700 3 2 3 .800 3 2-1.300 2-3 2c-1.400 0-2.500-.500-3-1.500M12 6v2M12 16v2"/>"#
         }
+        "clipboard" => {
+            r#"<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>"#
+        }
+        "send" => r#"<path d="M22 2L11 13M22 2l-7 20-4-9-9-4z"/>"#,
+        "inbox" => {
+            r#"<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.500 5.100L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.500-6.900A2 2 0 0 0 16.800 4H7.200a2 2 0 0 0-1.700 1.100z"/>"#
+        }
         "compact" => r#"<path d="M4 20l6-6M10 19v-5H5M20 4l-6 6M14 5v5h5"/>"#,
         "ring-track" => r#"<circle cx="12" cy="12" r="9"/>"#,
         _ => return None,
@@ -122,17 +129,17 @@ fn drawing(name: &str) -> Option<&'static str> {
 }
 
 /// The glyphs there are, for a test and a render of all of them.
-pub const NAMES: [&str; 55] = [
-    "person",
-    "photo",
-    "file-text",
+pub const NAMES: [&str; 76] = [
+    "plus",
     "bubble",
     "globe",
     "graph",
     "split-right",
     "split-down",
-    "plus",
     "minus",
+    "person",
+    "photo",
+    "file-text",
     "x",
     "check",
     "chevron-down",
@@ -157,10 +164,29 @@ pub const NAMES: [&str; 55] = [
     "refresh",
     "warning",
     "box",
+    "home",
+    "power",
+    "window",
+    "expand",
+    "trash",
+    "merge",
+    "link",
+    "tab",
     "lock",
     "arrow-up",
     "arrow-down",
     "sparkle-search",
+    "mouse",
+    "keyboard",
+    "headphones",
+    "gamepad",
+    "waves",
+    "cpu",
+    "memory",
+    "drive",
+    "thermometer",
+    "layers",
+    "battery",
     "clock",
     "play",
     "pull-request",
@@ -175,9 +201,11 @@ pub const NAMES: [&str; 55] = [
     "pie",
     "crown",
     "coin",
+    "clipboard",
+    "send",
+    "inbox",
     "compact",
-    "folder",
-    "file",
+    "ring-track",
 ];
 
 /// How many steps a ring's arc is drawn in: its share of the circle, in twentieths.

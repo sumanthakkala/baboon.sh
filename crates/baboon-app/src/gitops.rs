@@ -169,7 +169,8 @@ impl Shell {
                     MenuItem::Header(format!("Dispatches “{}” on {}.", deploy.workflow_name, state.default_branch)),
                     MenuItem::action(format!("Deploy to {}", env.label()), Act::GitOps(GitOpsAct::Deploy { repo, app, env })),
                 ];
-                self.open_menu(window.mouse_position(), items, cx);
+                // Asked where the button was pressed: in the menu bar's panel, there.
+                self.open_panel_menu(window, items, cx);
                 return;
             }
             GitOpsAct::Deploy { repo, app, env } => {
@@ -818,6 +819,84 @@ fn pane(shell: &Shell, name: &str, slug: &str, cx: &mut Context<Shell>) -> Div {
     } else {
         body.child(timeline(palette, state, now, cx))
     }
+}
+
+/// Git Ops at the menu bar panel's width: for the repository picked, where each app's int and
+/// prod sit and how far behind they are, with the same Deploy action. The commit timeline
+/// needs room the panel does not have, and stays in the window.
+pub(crate) fn menu_bar_section(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
+    use crate::controls::{divider, icon_button};
+    use crate::menubar::{click, list, section_label};
+    use crate::tip::Tipped;
+    let palette = &shell.palette;
+    let view = &shell.gitops;
+    let said = |text: String, tint: Hsla| div().p(pt(14.0)).text_size(pt(12.5)).text_color(tint).child(text).into_any_element();
+    let Some((name, slug)) = view.shown().cloned() else {
+        return said("No repository of this project has a GitHub remote, so there is nothing to deploy.".into(), palette.secondary());
+    };
+    let now = view.now();
+    let state = view.state(&slug);
+
+    let mut tabs = div().id("bar-gitops-repos").flex().flex_1().min_w_0().items_center().gap(pt(4.0)).overflow_x_scroll();
+    for (repo, repo_slug) in &view.board.repos {
+        let selected = *repo == name;
+        let mut tab = div()
+            .id(SharedString::from(format!("bar-gitops-repo-{repo}")))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(pt(5.0))
+            .px(pt(9.0))
+            .py(pt(4.0))
+            .rounded(pt(8.0))
+            .text_size(pt(12.5))
+            .cursor_pointer()
+            .child(repo.clone());
+        tab = if selected {
+            tab.bg(palette.accent.opacity(0.18)).font_weight(FontWeight::SEMIBOLD)
+        } else {
+            tab.text_color(palette.secondary()).hover(|style| style.bg(palette.primary(0.06)))
+        };
+        if view.state(repo_slug).is_some_and(|state| state.is_deploying()) {
+            tab = tab.child(div().flex_none().size(pt(5.0)).rounded_full().bg(palette.orange()));
+        }
+        tabs =
+            tabs.child(tab.tip(palette, format!("Deployments for {repo}")).on_click(click(Act::GitOps(GitOpsAct::Show(repo.clone())), cx)));
+    }
+    let reload = if view.loading.contains(&slug) {
+        div().flex_none().text_size(pt(11.0)).text_color(palette.tertiary()).child("Reading…").into_any_element()
+    } else {
+        icon_button(palette, "bar-gitops-reload", "refresh", 12.0)
+            .tip(palette, format!("Reload the deploys of {name} from GitHub"))
+            .on_click(click(Act::GitOps(GitOpsAct::Refresh), cx))
+            .into_any_element()
+    };
+    let head = div().flex().items_center().gap(pt(6.0)).px(pt(10.0)).py(pt(6.0)).child(tabs).child(reload);
+
+    let body = match state {
+        Some(state) if !state.targets.is_empty() => {
+            let mut rows = div();
+            if let Some(problem) = &view.problem {
+                rows = rows.child(div().px(pt(8.0)).py(pt(6.0)).text_size(pt(12.0)).text_color(palette.red()).child(problem.clone()));
+            }
+            for target in &state.targets {
+                let ahead = match target.int_ahead_of_prod {
+                    Some(0) => "in sync".to_string(),
+                    Some(ahead) => format!("{ahead} to ship"),
+                    None => String::new(),
+                };
+                rows = rows
+                    .child(section_label(palette, "box", &target.app, &ahead))
+                    .child(env_row(palette, Env::Int, target.int.as_ref(), state, now, cx).px(pt(8.0)).py(pt(4.0)))
+                    .child(env_row(palette, Env::Prod, target.prod.as_ref(), state, now, cx).px(pt(8.0)).py(pt(4.0)));
+            }
+            list("bar-gitops", rows).into_any_element()
+        }
+        _ if view.board.errors.contains_key(&slug) => said(view.board.errors[&slug].clone(), palette.red()),
+        Some(_) => said(format!("No int/prod deploy workflows were found in {slug}."), palette.secondary()),
+        None => said(format!("Reading the workflows of {slug}…"), palette.secondary()),
+    };
+    div().flex().flex_col().child(head).child(divider(palette)).child(body).into_any_element()
 }
 
 pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {

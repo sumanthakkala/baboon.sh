@@ -683,9 +683,28 @@ fn the_menu_bar_panel_lists_pods_and_repositories_and_acts_on_them() {
     window.run(baboon_app::Act::MenuBar(MenuBarAct::Section(MainView::Repos)));
     assert_eq!(window.read(|shell| (shell.menu_bar.section, shell.selection.main_view)), (MainView::Repos, MainView::Pods));
     window.picture("menubar-repos");
-    window.run(baboon_app::Act::MenuBar(MenuBarAct::Section(MainView::GitOps)));
-    window.picture("menubar-gitops");
-    // A page the popover has no room for is one click away, in the window.
+    // Silicon Burn: today across every agent, and each provider's tightest window.
+    let now = 1_795_000_000.0_f64 - 1_795_000_000.0_f64 % 86_400.0 + 43_200.0;
+    window.update(move |shell, _| {
+        use baboon_core::process::Provider;
+        shell.burn.now = Some(now);
+        shell.burn.calendar = baboon_core::usage::Calendar::Fixed(0);
+        shell.burn.generated_at = now - 240.0;
+        shell.burn.providers = vec![
+            burnt(Provider::Codex, now, 300_000),
+            burnt(Provider::ClaudeCode, now, 1_400_000),
+            baboon_core::usage::ProviderUsage::new(Provider::Droid),
+        ];
+    });
+    window.run(baboon_app::Act::MenuBar(MenuBarAct::Section(MainView::SiliconBurn)));
+    window.picture("menubar-burn");
+    window.run(baboon_app::Act::MenuBar(MenuBarAct::ShowProvider(baboon_core::process::Provider::Codex)));
+    assert_eq!(
+        window.read(|shell| (shell.selection.main_view, shell.burn.settings.page)),
+        (MainView::SiliconBurn, baboon_core::usage::Page::Provider(baboon_core::process::Provider::Codex))
+    );
+    window.run(baboon_app::Act::ShowMainView(MainView::Pods));
+    // The window's own pages are one act away from the panel.
     window.run(baboon_app::Act::MenuBar(MenuBarAct::ShowInWindow(MainView::GitOps)));
     assert_eq!(window.read(|shell| shell.selection.main_view), MainView::GitOps);
     window.run(baboon_app::Act::ShowMainView(MainView::Pods));
@@ -2162,6 +2181,17 @@ fn git_ops_reads_a_repositorys_deploys_and_ships_one_after_asking() {
     assert_eq!(target.prod.as_ref().unwrap().behind_by, Some(2));
     assert!(server.asked().iter().all(|asked| asked.header("authorization") == Some("Bearer ghp_test")));
     window.picture("gitops");
+    // The menu bar's panel has the same deploys without the timeline, and the same question.
+    window.update(|shell, cx| {
+        shell.menu_bar.alone = true;
+        cx.notify();
+    });
+    window.run(baboon_app::Act::MenuBar(baboon_app::menubar::MenuBarAct::Section(MainView::GitOps)));
+    window.picture("menubar-gitops");
+    window.update(|shell, cx| {
+        shell.menu_bar.alone = false;
+        cx.notify();
+    });
     // Shipping is asked first: the confirmation names the workflow and the branch.
     window.run(baboon_app::Act::GitOps(GitOpsAct::AskDeploy { app: "Api".into(), env: Env::Prod }));
     let asked = window.read(|shell| shell.menu.as_ref().map(|menu| menu.items.len()));
@@ -2418,6 +2448,26 @@ fn the_grotto_keeps_a_stash_and_opens_folders_as_spaces() {
     window.run(baboon_app::Act::Grotto(GrottoAct::OpenFolders(vec![folder])));
     window.until("still one space", |shell| shell.grotto.board.spaces.len() == 1);
     window.run(baboon_app::Act::ShowAll);
+    // The menu bar's panel: a quick note kept, the latest of the stash, the spaces.
+    use baboon_app::menubar::MenuBarAct;
+    let before = window.read(|shell| shell.grotto.board.messages.len());
+    window.update(|shell, cx| {
+        shell.menu_bar.alone = true;
+        cx.notify();
+    });
+    window.run(baboon_app::Act::MenuBar(MenuBarAct::Section(MainView::Grotto)));
+    assert!(window.read(|shell| shell.grotto.note.is_some()), "the panel's note field");
+    window.run(baboon_app::Act::Grotto(GrottoAct::Keep("  \nremember the milk\nand the eggs".into())));
+    window.until("the note kept", move |shell| shell.grotto.board.messages.len() == before + 1);
+    let kept = window.read(|shell| shell.grotto.board.messages.last().cloned().unwrap());
+    assert_eq!(baboon_app::grotto::summary(&kept), "remember the milk");
+    window.picture("menubar-grotto");
+    window.run(baboon_app::Act::MenuBar(MenuBarAct::ShowGrotto(Section::Stash)));
+    window.until("the stash in the window", |shell| shell.grotto.board.section == Section::Stash);
+    window.update(|shell, cx| {
+        shell.menu_bar.alone = false;
+        cx.notify();
+    });
     window.run(baboon_app::Act::Grotto(GrottoAct::Show(Section::Spaces)));
     window.run(baboon_app::Act::Grotto(GrottoAct::PinSpace { id, pinned: true }));
     window.until("the pin", |shell| shell.grotto.board.section == Section::Spaces && shell.grotto.board.spaces[0].pinned);
@@ -3352,6 +3402,27 @@ fn the_pulse_deck_reads_while_it_shows_and_pauses_when_it_does_not() {
     window.until("the sensors", |shell| shell.pulse.deck.as_ref().is_some_and(|deck| deck.state().snapshot.thermals.is_some()));
     window.update(|shell, cx| shell.pulse_read(cx));
     window.picture("pulse-deck");
+
+    // The menu bar's panel has the three loads, and keeps the deck reading for them while
+    // the window is on another page.
+    window.run(baboon_app::Act::ShowMainView(MainView::Pods));
+    window.until("the deck paused", |shell| shell.pulse.deck.as_ref().is_some_and(|deck| !deck.state().monitoring));
+    window.update(|shell, cx| {
+        shell.menu_bar.alone = true;
+        cx.notify();
+    });
+    window.run(baboon_app::Act::MenuBar(baboon_app::menubar::MenuBarAct::Section(MainView::PulseDeck)));
+    window.run(baboon_app::Act::Tick);
+    window.until("the deck reading for the panel", |shell| shell.pulse.deck.as_ref().is_some_and(|deck| deck.state().monitoring));
+    window.picture("menubar-pulse");
+    window.run(baboon_app::Act::MenuBar(baboon_app::menubar::MenuBarAct::Section(MainView::Pods)));
+    window.update(|shell, cx| {
+        shell.menu_bar.alone = false;
+        cx.notify();
+    });
+    window.run(baboon_app::Act::Tick);
+    window.until("the deck paused again", |shell| shell.pulse.deck.as_ref().is_some_and(|deck| !deck.state().monitoring));
+    window.run(baboon_app::Act::ShowMainView(MainView::PulseDeck));
 
     // The top bar: the deck's clocks after the project, and, once readouts are chosen in
     // Settings, the readings before the zoom; the deck goes on sampling for them when its

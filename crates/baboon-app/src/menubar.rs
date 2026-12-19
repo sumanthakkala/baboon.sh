@@ -38,6 +38,14 @@ pub enum MenuBarAct {
     ShowWindow,
     /// A page of the window, the window in front.
     ShowInWindow(MainView),
+    /// A section of the Grotto, in the window.
+    ShowGrotto(baboon_core::spaces::Section),
+    /// The Grotto's spaces in the window, and the question of which folder to open as one.
+    OpenFolder,
+    /// One docked app, in the window's Docked Apps tab.
+    ShowDocked(String),
+    /// One provider's page of Silicon Burn, in the window.
+    ShowProvider(baboon_core::process::Provider),
     /// The app ends, the menu bar item with it. (⌘Q in the window only hides it.)
     QuitCompletely,
 }
@@ -47,6 +55,8 @@ pub type Dismiss = Rc<dyn Fn(&mut App)>;
 
 /// What a button does when it is clicked.
 type Clicked = Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>;
+
+use crate::gitops::GitOpsAct;
 
 pub struct MenuBar {
     /// Which page the panel shows. Its own: looking at Repositories here moves nothing in the window.
@@ -59,13 +69,23 @@ pub struct MenuBar {
     pub dismiss: Option<Dismiss>,
     /// There is an item in the menu bar: closing the window hides the app instead of ending it.
     pub installed: bool,
+    /// The panel's own window is open now.
+    pub showing: bool,
     /// The menu that is open was opened in the panel, and is drawn there.
     pub menu_here: bool,
 }
 
 impl Default for MenuBar {
     fn default() -> Self {
-        MenuBar { section: MainView::Pods, alone: false, main_window: None, dismiss: None, installed: false, menu_here: false }
+        MenuBar {
+            section: MainView::Pods,
+            alone: false,
+            main_window: None,
+            dismiss: None,
+            installed: false,
+            showing: false,
+            menu_here: false,
+        }
     }
 }
 
@@ -85,7 +105,18 @@ pub fn is_quiet(act: &Act) -> bool {
             | Act::DismissMenu
             | Act::Tick
             | Act::MenuBar(MenuBarAct::Section(_))
+            // What these change is on the panel's own page.
+            | Act::Burn(crate::burn::BurnAct::Rescan)
+            | Act::Grotto(crate::grotto::GrottoAct::Keep(_) | crate::grotto::GrottoAct::StashClipboard)
+            | Act::GitOps(GitOpsAct::Show(_) | GitOpsAct::Refresh | GitOpsAct::Deploy { .. } | GitOpsAct::DismissProblem)
     )
+}
+
+impl MenuBar {
+    /// Whether the panel is being looked at: in its window, or as the one thing a test draws.
+    pub fn on_screen(&self) -> bool {
+        self.alone || self.showing
+    }
 }
 
 impl Shell {
@@ -94,7 +125,8 @@ impl Shell {
     pub(crate) fn hand_to_window(&mut self, act: &Act, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(main) = self.menu_bar.main_window.filter(|main| *main != window.window_handle()) else { return false };
         // The panel's own page is the panel's: nothing to hand over.
-        if matches!(act, Act::MenuBar(MenuBarAct::Section(_))) {
+        // So is the question asked before a deploy, which is drawn where it was asked.
+        if matches!(act, Act::MenuBar(MenuBarAct::Section(_)) | Act::GitOps(GitOpsAct::AskDeploy { .. })) {
             return false;
         }
         self.menu = None;
@@ -122,7 +154,40 @@ impl Shell {
 
     pub(crate) fn menu_bar_act(&mut self, act: MenuBarAct, window: &mut Window, cx: &mut Context<Self>) {
         match act {
-            MenuBarAct::Section(view) => self.menu_bar.section = view,
+            MenuBarAct::Section(view) => {
+                self.menu_bar.section = view;
+                // The figures are read when they are looked at, and only when they are old.
+                if view == MainView::SiliconBurn && self.burn.is_old() {
+                    self.refresh_burn(false, cx);
+                }
+                if view == MainView::GitOps {
+                    self.refresh_gitops(false, cx);
+                }
+                if view == MainView::Grotto {
+                    self.show_grotto_in_panel(cx);
+                }
+                if view == MainView::DockedApps {
+                    self.docked_load(cx);
+                }
+                // The Pulse Deck's figures start with the window's next tick (`pulse_bar_tick`).
+            }
+            MenuBarAct::ShowGrotto(section) => {
+                self.run(Act::ShowMainView(MainView::Grotto), window, cx);
+                self.run(Act::Grotto(crate::grotto::GrottoAct::Show(section)), window, cx);
+            }
+            MenuBarAct::OpenFolder => {
+                self.run(Act::ShowMainView(MainView::Grotto), window, cx);
+                self.run(Act::Grotto(crate::grotto::GrottoAct::Show(baboon_core::spaces::Section::Spaces)), window, cx);
+                self.run(Act::Grotto(crate::grotto::GrottoAct::ChooseFolders), window, cx);
+            }
+            MenuBarAct::ShowDocked(id) => {
+                self.run(Act::ShowMainView(MainView::DockedApps), window, cx);
+                self.run(Act::Docked(crate::docked::DockedAct::Pick(id)), window, cx);
+            }
+            MenuBarAct::ShowProvider(provider) => {
+                self.burn_act(crate::burn::BurnAct::Show(baboon_core::usage::Page::Provider(provider)), cx);
+                self.run(Act::ShowMainView(MainView::SiliconBurn), window, cx);
+            }
             // Handed to the window, the act has already brought it forward.
             MenuBarAct::ShowWindow => {}
             MenuBarAct::ShowInWindow(view) => self.run(Act::ShowMainView(view), window, cx),
@@ -165,7 +230,7 @@ fn row(palette: &Palette, id: impl Into<SharedString>) -> Stateful<Div> {
 }
 
 /// A small-caps title inside a list, with what it holds said after it.
-fn section_label(palette: &Palette, glyph: &'static str, title: &str, detail: &str) -> Div {
+pub(crate) fn section_label(palette: &Palette, glyph: &'static str, title: &str, detail: &str) -> Div {
     div()
         .flex()
         .items_center()
@@ -200,7 +265,7 @@ fn windows_of<'a>(shell: &Shell, paths: impl IntoIterator<Item = &'a String>) ->
 }
 
 /// A wide button of the panel's head: New Pod, Refresh.
-fn wide_button(id: &'static str, glyph: &'static str, title: &str, tint: Hsla) -> Stateful<Div> {
+pub(crate) fn wide_button(id: &'static str, glyph: &'static str, title: &str, tint: Hsla) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -236,7 +301,7 @@ fn tinted_button(id: SharedString, glyph: &'static str, tint: Hsla) -> Stateful<
 }
 
 /// A click that does one thing and goes no further: the row under the button stays as it is.
-fn click(act: Act, cx: &mut Context<Shell>) -> Clicked {
+pub(crate) fn click(act: Act, cx: &mut Context<Shell>) -> Clicked {
     Box::new(cx.listener(move |this: &mut Shell, _: &gpui::ClickEvent, window: &mut Window, cx: &mut Context<Shell>| {
         cx.stop_propagation();
         this.run(act.clone(), window, cx);
@@ -673,7 +738,7 @@ fn in_the_window(shell: &Shell, view: MainView, said: &str, cx: &mut Context<She
         )
 }
 
-fn list(id: &'static str, rows: Div) -> Stateful<Div> {
+pub(crate) fn list(id: &'static str, rows: Div) -> Stateful<Div> {
     div().id(id).max_h(pt(LIST_MAX_HEIGHT)).overflow_y_scroll().child(rows.flex().flex_col().p(pt(6.0)))
 }
 
@@ -786,37 +851,44 @@ fn repos(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
 
 fn content(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
     let palette = &shell.palette;
-    let docked: Vec<String> = Vec::new();
-    let _ = docked;
     match shell.menu_bar.section {
         MainView::Pods => pods(shell, cx),
         MainView::Repos => repos(shell, cx),
         // No commit timeline at this width: the window has it, and the deploys with it.
-        MainView::GitOps => {
-            in_the_window(shell, MainView::GitOps, "Where each app's environments sit, and the Deploy actions, are in the window.", cx)
-                .into_any_element()
-        }
+        MainView::GitOps => crate::gitops::menu_bar_section(shell, cx),
         // The charts, sessions and per-model breakdowns need room the popover does not have.
-        MainView::SiliconBurn => {
-            in_the_window(shell, MainView::SiliconBurn, "What today has cost and how much of each plan is left are in the window.", cx)
-                .into_any_element()
-        }
-        MainView::Grotto => {
-            in_the_window(shell, MainView::Grotto, "The Grotto's spaces, notes and stash are in the window.", cx).into_any_element()
-        }
-        MainView::PulseDeck => {
-            in_the_window(shell, MainView::PulseDeck, "This Mac's load, heat, fans and batteries are on the Pulse Deck in the window.", cx)
-                .into_any_element()
-        }
+        MainView::SiliconBurn => crate::burn::menu_bar_section(shell, cx),
+        MainView::Grotto => crate::grotto::menu_bar_section(shell, cx),
+        MainView::PulseDeck => crate::pulse::menu_bar_section(shell, cx),
         // The docked apps live in the window: each one's own window is kept over the tab there.
-        MainView::DockedApps => in_the_window(
-            shell,
-            MainView::DockedApps,
-            "Docked apps keep their own windows over the Docked Apps tab in the main window.",
-            cx,
-        )
-        .text_color(palette.text())
-        .into_any_element(),
+        MainView::DockedApps => {
+            let mut body = in_the_window(
+                shell,
+                MainView::DockedApps,
+                "Docked apps keep their own windows over the Docked Apps tab in the main window.",
+                cx,
+            )
+            .text_color(palette.text());
+            for app in &shell.docked.settings.apps {
+                let id = app.id().to_string();
+                let running = shell.docked.running.contains(&id);
+                body = body.child(
+                    row(palette, SharedString::from(format!("bar-docked-{id}")))
+                        .gap(pt(8.0))
+                        .h(pt(28.0))
+                        .px(pt(8.0))
+                        .text_size(pt(12.5))
+                        .child(div().flex_none().size(pt(6.0)).rounded_full().bg(if running {
+                            palette.green()
+                        } else {
+                            palette.primary(0.15)
+                        }))
+                        .child(format!("Show {} in the Window", app.name))
+                        .on_click(click(Act::MenuBar(MenuBarAct::ShowDocked(id)), cx)),
+                );
+            }
+            body.into_any_element()
+        }
     }
 }
 
@@ -899,6 +971,10 @@ impl Root {
     pub fn new(shell: gpui::Entity<Shell>, cx: &mut Context<Self>) -> Root {
         cx.observe(&shell, |_, _, cx| cx.notify()).detach();
         Root { shell }
+    }
+
+    pub fn shell(&self) -> &gpui::Entity<Shell> {
+        &self.shell
     }
 }
 
