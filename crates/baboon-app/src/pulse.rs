@@ -45,6 +45,8 @@ pub enum PulseAct {
     AutoCooling(bool),
     /// Read the Bluetooth batteries again now rather than at the minute.
     ReadBatteries,
+    /// Makes the Bluetooth central, which is what has macOS ask the user.
+    AllowBluetooth,
     /// Opens the sheet that chooses the clocks, or puts it away.
     Zones(bool),
     /// The large clock's zone; none follows the Mac's own.
@@ -77,6 +79,8 @@ pub struct PulseView {
     /// The Bluetooth batteries the card and the top bar show.
     pub bluetooth: baboon_core::bluetooth::Monitor,
     pub battery_reader: Option<BatteryReader>,
+    /// What asks other makers' devices themselves, once allowed.
+    pub central: crate::pulse_bluetooth::CentralState,
     pub showing: bool,
     /// The top bar has readings to show, and the deck has been told so.
     bar_on: bool,
@@ -267,15 +271,17 @@ impl Shell {
     /// The Bluetooth batteries: read while the card or a chip of theirs is on screen, macOS's
     /// list once a minute, off the main thread, the answer taken only if nothing hid meanwhile.
     pub fn pulse_batteries(&mut self, cx: &mut Context<Self>) {
-        use baboon_core::bluetooth::Access;
         let view = &mut self.pulse;
-        // Devices are not asked themselves here: only what macOS reports is shown.
-        if view.bluetooth.access == Access::NotAsked {
-            view.bluetooth.set_access(Access::Unavailable);
-        }
         let in_bar = view.bar_on && view.settings.toolbar_stats.contains(&Stat::Bluetooth);
+        let was = view.bluetooth.is_active();
         view.bluetooth.set_visible(view.showing, CONSUMER);
         view.bluetooth.set_visible(in_bar, BAR);
+        match (was, self.pulse.bluetooth.is_active()) {
+            (false, true) => self.pulse_bluetooth_resume(),
+            (true, false) => self.pulse_bluetooth_pause(),
+            _ => {}
+        }
+        let view = &mut self.pulse;
         let now = baboon_core::time::now_seconds();
         if !view.bluetooth.due(now) {
             return;
@@ -286,6 +292,7 @@ impl Shell {
             let profile = cx.background_executor().spawn(async move { reader() }).await;
             let _ = this.update(cx, |shell: &mut Shell, cx| {
                 shell.pulse.bluetooth.take(ticket, profile);
+                shell.pulse_bluetooth_rescan();
                 cx.notify();
             });
         })
@@ -341,8 +348,10 @@ impl Shell {
         match act {
             PulseAct::ReadBatteries => {
                 self.pulse.bluetooth.refresh();
+                self.pulse_bluetooth_rescan();
                 self.pulse_batteries(cx);
             }
+            PulseAct::AllowBluetooth => self.pulse_bluetooth_allow(cx),
             PulseAct::ToggleThermals => {
                 self.pulse.thermals_open = !self.pulse.thermals_open;
                 self.pulse_apply_visibility();
@@ -712,9 +721,11 @@ fn batteries_card(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         }
         body = body.child(
             div()
+                .id(SharedString::from(format!("battery-{}", device.id)))
                 .flex()
                 .items_start()
                 .gap(pt(10.0))
+                .tip(palette, device.help())
                 .child(
                     div()
                         .flex()
@@ -730,8 +741,47 @@ fn batteries_card(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         );
     }
     body = body.child(div().flex_1());
-    if monitor.access == Access::Off {
-        body = body.child(note(palette, "Bluetooth is off."));
+    match monitor.access {
+        Access::NotAsked => {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(pt(8.0))
+                    .child(note(palette, "Keyboards and mice from other makers tell their battery only when asked. Allow Bluetooth and Baboon asks them; macOS will check with you first."))
+                    .child(
+                        crate::controls::pill_button(palette, "pulse-bluetooth-allow", None, "Allow Bluetooth…", false)
+                            .on_click(cx.listener(|this, _, window, cx| this.run(Act::Pulse(PulseAct::AllowBluetooth), window, cx))),
+                    ),
+            )
+        }
+        Access::Denied => {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(pt(8.0))
+                    .child(note(palette, "Baboon may not use Bluetooth, so only the batteries macOS reports itself (AirPods, Apple's keyboards and mice, controllers) are shown."))
+                    .child(crate::controls::pill_button(palette, "pulse-bluetooth-privacy", None, "Open Privacy Settings…", false).on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.run(Act::OpenUrl("x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth".into()), window, cx)
+                        }),
+                    )),
+            )
+        }
+        Access::Off => {
+            body = body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(pt(5.0))
+                    .child(icon("warning").size(pt(11.5)).text_color(palette.secondary()))
+                    .child(note(palette, "Bluetooth is off.")),
+            )
+        }
+        Access::Allowed | Access::Unavailable => {}
     }
     let failed = monitor.error.is_some();
     body.child(
@@ -741,10 +791,9 @@ fn batteries_card(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             .gap(pt(6.0))
             .child(
                 div().flex_1().min_w_0().text_size(pt(11.5)).text_color(if failed { palette.orange() } else { palette.secondary() }).child(
-                    monitor
-                        .error
-                        .clone()
-                        .unwrap_or_else(|| "Read every minute while it is on screen, as macOS reports each device.".into()),
+                    monitor.error.clone().unwrap_or_else(|| {
+                        "Read every minute while it is on screen; a device that sends its level shows it as it changes.".into()
+                    }),
                 ),
             )
             .child(

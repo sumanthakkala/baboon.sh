@@ -98,6 +98,20 @@ impl Battery {
     }
 }
 
+impl Battery {
+    /// What the row says on hover: the figure, where it came from, and whether to charge.
+    pub fn help(&self) -> String {
+        let Some(percent) = self.percent() else { return format!("{} is connected but reports no battery level.", self.name) };
+        let source = if self.live { "read from the device" } else { "as macOS reports it" };
+        let word = match self.level() {
+            Level::Alert => " — charge it soon",
+            Level::Warn => " — getting low",
+            _ => "",
+        };
+        format!("{}: {}, {source}{word}", self.name, self.parts_line().unwrap_or_else(|| format!("{percent}%")))
+    }
+}
+
 /// Red at a tenth or less, amber at a fifth or less: where macOS starts warning about a
 /// keyboard or mouse running down.
 pub fn level(percent: Option<i64>) -> Level {
@@ -342,10 +356,9 @@ impl Monitor {
             self.consumers.remove(consumer);
         }
         if was && !self.is_active() {
-            // A read under way is not published once hidden, and the devices' own readings
-            // are let go with the links to them.
+            // A read under way is not published once hidden. The devices' own readings stay,
+            // as the list does, so the bar keeps its chips; the next pass drops one gone.
             self.generation += 1;
-            self.live.clear();
         }
         !was && self.is_active()
     }
@@ -433,6 +446,20 @@ mod tests {
 
     fn battery(name: &str, kind: Kind, parts: Vec<Part>) -> Battery {
         Battery { id: name.into(), name: name.into(), kind, parts, live: false }
+    }
+
+    #[test]
+    fn a_rows_help_says_where_its_figure_came_from() {
+        let device = |percent: Option<i64>, live: bool| Battery {
+            id: "le:x".into(),
+            name: "Test Mouse".into(),
+            kind: Kind::Mouse,
+            parts: percent.map(|percent| vec![Part::new(None, percent)]).unwrap_or_default(),
+            live,
+        };
+        assert_eq!(device(Some(64), true).help(), "Test Mouse: 64%, read from the device");
+        assert_eq!(device(Some(9), false).help(), "Test Mouse: 9%, as macOS reports it — charge it soon");
+        assert_eq!(device(None, false).help(), "Test Mouse is connected but reports no battery level.");
     }
 
     #[test]
@@ -556,12 +583,15 @@ mod tests {
         assert!(!monitor.due(500.0), "hidden, nothing more is read");
         monitor.take(under_way, Some(vec![]));
         assert_eq!(monitor.devices.len(), 3, "kept for the next showing, so the bar does not lose its chips");
+        assert_eq!(monitor.reporting().len(), 3, "the mouse's own reading is kept too");
 
         // Shown again: read again, the error cleared, a device that went away dropped.
         assert!(monitor.set_visible(true, "deck"));
         assert!(monitor.due(500.0));
         let ticket = monitor.begin(500.0);
         monitor.take(ticket, Some(profile[1..].to_vec()));
+        // The central asked again finds the mouse gone too.
+        monitor.take_live(vec![]);
         assert_eq!((monitor.error.clone(), monitor.devices.len()), (None, 2));
         monitor.shutdown();
         assert!(!monitor.set_visible(true, "deck") && !monitor.due(9_999.0));

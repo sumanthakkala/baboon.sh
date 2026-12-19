@@ -8472,3 +8472,128 @@ fn the_switchers_capsule_travels_to_the_page_chosen() {
     let repos = window.read(|shell| shell.motion.slide_drawn("switcher").unwrap());
     assert!(f32::from(repos.origin.x) > pods + 40.0);
 }
+
+/// A central that says what it was asked, with macOS's answer and the devices' readings made up.
+struct RecordedCentral {
+    said: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+    described: std::rc::Rc<std::cell::Cell<bool>>,
+    allowed: std::rc::Rc<std::cell::Cell<baboon_core::bt::Authorization>>,
+    readings: std::rc::Rc<std::cell::RefCell<Vec<baboon_core::bluetooth::LiveReading>>>,
+}
+
+impl baboon_app::pulse_bluetooth::Central for RecordedCentral {
+    fn usage_described(&self) -> bool {
+        self.described.get()
+    }
+    fn authorization(&self) -> baboon_core::bt::Authorization {
+        self.allowed.get()
+    }
+    fn start(&self) {
+        self.said.borrow_mut().push("start".into());
+    }
+    fn resume(&self) {
+        self.said.borrow_mut().push("resume".into());
+    }
+    fn pause(&self) {
+        self.said.borrow_mut().push("pause".into());
+    }
+    fn rescan(&self) {
+        self.said.borrow_mut().push("rescan".into());
+    }
+    fn readings(&self) -> Vec<baboon_core::bluetooth::LiveReading> {
+        self.readings.borrow().clone()
+    }
+}
+
+#[test]
+fn the_juice_card_asks_other_makers_devices_only_once_bluetooth_is_allowed() {
+    use baboon_app::pulse::PulseAct;
+    use baboon_app::pulse_bluetooth::CentralNews;
+    use baboon_core::bluetooth::{Access, Entry, LiveReading};
+    use baboon_core::bt::Authorization;
+    use std::rc::Rc;
+    let (mut api, base) = live_project("pulse-bluetooth");
+    api.engine.update_pulse_deck_settings(|settings| settings.enabled = true);
+    let said = Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+    let described = Rc::new(std::cell::Cell::new(false));
+    let allowed = Rc::new(std::cell::Cell::new(Authorization::NotDetermined));
+    let readings = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let central =
+        RecordedCentral { said: said.clone(), described: described.clone(), allowed: allowed.clone(), readings: readings.clone() };
+    // Tall enough that the Juice left card is on screen.
+    let mut window = Driven::open_live(1400.0, 2000.0, api);
+    let counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    window.update(move |shell, _| {
+        shell.pulse.reader = Some(Box::new(move || Box::new(MadeUpMac { reads: counter.clone() })));
+        shell.pulse.now = Some(baboon_core::time::parse_iso("2026-12-18T09:41:07Z").unwrap());
+        // macOS lists a keyboard from another maker, with no level of its own.
+        shell.pulse.battery_reader = Some(std::sync::Arc::new(|| {
+            Some(vec![Entry {
+                name: "Old Keyboard".into(),
+                address: Some("AA:03".into()),
+                minor_type: Some("Keyboard".into()),
+                parts: vec![],
+            }])
+        }));
+        shell.pulse.central.central = Some(Rc::new(central));
+    });
+    let access = |window: &mut Driven| window.read(|shell| shell.pulse.bluetooth.access);
+    // The deck's look every half second, by hand: timers here run on the test's clock.
+    let look = |window: &mut Driven| window.update(|shell, cx| shell.pulse_read(cx));
+
+    // A process that does not say why it uses Bluetooth never makes a central, even asked.
+    window.run(baboon_app::Act::ShowMainView(MainView::PulseDeck));
+    look(&mut window);
+    window.until("the batteries", |shell| shell.pulse.bluetooth.has_read);
+    assert_eq!(access(&mut window), Access::Unavailable);
+    window.run(baboon_app::Act::Pulse(PulseAct::AllowBluetooth));
+    assert!(!said.borrow().contains(&"start".to_string()), "no central without the usage string");
+
+    // macOS has not asked yet: opening the page makes nothing; the card offers to ask.
+    window.run(baboon_app::Act::ShowMainView(MainView::Pods));
+    look(&mut window);
+    described.set(true);
+    window.run(baboon_app::Act::ShowMainView(MainView::PulseDeck));
+    look(&mut window);
+    window.until("not asked", |shell| shell.pulse.bluetooth.access == Access::NotAsked);
+    assert!(!said.borrow().contains(&"start".to_string()), "opening the page asks nothing");
+    window.picture("pulse-bluetooth-ask");
+
+    // The click makes the central (macOS asks then), and reading starts.
+    window.run(baboon_app::Act::Pulse(PulseAct::AllowBluetooth));
+    assert!(said.borrow().ends_with(&["start".to_string(), "resume".to_string()]));
+    window.update(|shell, cx| shell.pulse_bluetooth_news(CentralNews::State(5), cx));
+    assert_eq!(access(&mut window), Access::Allowed);
+    // The keyboard answers: its level joins macOS's entry, read from the device.
+    readings.borrow_mut().push(LiveReading { name: "Old Keyboard".into(), percent: 64 });
+    window.update(|shell, cx| shell.pulse_bluetooth_news(CentralNews::Changed, cx));
+    let keyboard = window.read(|shell| shell.pulse.bluetooth.devices.iter().find(|device| device.name == "Old Keyboard").cloned().unwrap());
+    assert_eq!((keyboard.percent(), keyboard.live), (Some(64), true));
+    window.picture("pulse-bluetooth-allowed");
+
+    // Read again: the devices are asked again too.
+    let before = said.borrow().iter().filter(|word| *word == "rescan").count();
+    window.run(baboon_app::Act::Pulse(PulseAct::ReadBatteries));
+    assert!(said.borrow().iter().filter(|word| *word == "rescan").count() > before);
+
+    // Hidden, the app's links go and the reading stays for the bar; shown, asked again.
+    window.run(baboon_app::Act::ShowMainView(MainView::Pods));
+    look(&mut window);
+    window.until("paused", |_| said.borrow().last().map(String::as_str) == Some("pause"));
+    assert_eq!(window.read(|shell| shell.pulse.bluetooth.devices.iter().find_map(|device| device.percent())), Some(64));
+    window.run(baboon_app::Act::ShowMainView(MainView::PulseDeck));
+    look(&mut window);
+    window.until("resumed", |_| {
+        said.borrow().last().map(String::as_str) == Some("resume") || said.borrow().last().map(String::as_str) == Some("rescan")
+    });
+    assert_eq!(said.borrow().iter().filter(|word| *word == "start").count(), 1, "the central is made once");
+
+    // Bluetooth switched off, then the permission taken away: the card says each.
+    window.update(|shell, cx| shell.pulse_bluetooth_news(CentralNews::State(4), cx));
+    assert_eq!(access(&mut window), Access::Off);
+    window.picture("pulse-bluetooth-off");
+    window.update(|shell, cx| shell.pulse_bluetooth_news(CentralNews::State(3), cx));
+    assert_eq!(access(&mut window), Access::Denied);
+    window.picture("pulse-bluetooth-denied");
+    let _ = std::fs::remove_dir_all(&base);
+}

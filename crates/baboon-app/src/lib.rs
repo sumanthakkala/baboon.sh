@@ -58,6 +58,7 @@ pub mod process;
 pub mod project_sheet;
 pub mod pulls;
 pub mod pulse;
+pub mod pulse_bluetooth;
 pub mod pulse_clock;
 pub mod pulse_fans;
 pub mod repo_sheets;

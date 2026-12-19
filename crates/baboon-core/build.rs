@@ -12,6 +12,10 @@ fn main() {
     // What the Pulse Deck reads of the Mac, and Keep Awake's power assertions.
     println!("cargo:rerun-if-changed=csrc/system.m");
     cc::Build::new().file("csrc/system.m").flag("-fobjc-arc").warnings(true).compile("baboon_system");
+    // Other makers' Bluetooth batteries, through CoreBluetooth.
+    println!("cargo:rerun-if-changed=csrc/bt.m");
+    cc::Build::new().file("csrc/bt.m").flag("-fobjc-arc").warnings(true).compile("baboon_bt");
+    println!("cargo:rustc-link-lib=framework=CoreBluetooth");
     // The fan helper's connection and its registration with macOS.
     println!("cargo:rerun-if-changed=csrc/fans.m");
     cc::Build::new().file("csrc/fans.m").flag("-fobjc-arc").warnings(true).compile("baboon_fans");

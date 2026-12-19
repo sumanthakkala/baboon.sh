@@ -154,6 +154,9 @@ fn main() {
                 shell.docked_listen(baboon_app::docked_control::native_events(), cx);
                 shell.pulse.reader = Some(Box::new(|| Box::new(baboon_core::system::Reader::default())));
                 shell.pulse.battery_reader = Some(std::sync::Arc::new(baboon_core::bluetooth::system_profile));
+                // Other makers' devices, asked through CoreBluetooth once the user allows it.
+                shell.pulse.central.central = Some(std::rc::Rc::new(baboon_app::pulse_bluetooth::NativeCentral));
+                shell.pulse_bluetooth_listen(baboon_app::pulse_bluetooth::native_news(), cx);
                 // The fans' owner: the helper's client and registration, and a reader of its own for
                 // automatic cooling's reading (the chip's sensors and the fans, no counters).
                 {

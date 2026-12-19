@@ -9,6 +9,7 @@ pub mod backup;
 pub mod bluetooth;
 pub mod board;
 pub mod branches;
+pub mod bt;
 pub mod changes;
 pub mod claude_limits;
 pub mod commit_message;
