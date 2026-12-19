@@ -15,6 +15,10 @@ fn drawing(name: &str) -> Option<&'static str> {
         "list-number" => r#"<path d="M10 6h11M10 12h11M10 18h11M4 6h1v4M4 10h2M6 18H4c0-1 2-2 2-3s-1-1.500-2-1"/>"#,
         "list-bullet" => r#"<path d="M9 6h12M9 12h12M9 18h12M4 6h.010M4 12h.010M4 18h.010"/>"#,
         "quote" => r#"<path d="M4 5v14M9 7h11M9 12h11M9 17h7"/>"#,
+        "sparkles" => {
+            r#"<path d="M11 3l1.900 5.100L18 10l-5.100 1.900L11 17l-1.900-5.100L4 10l5.100-1.900zM18.500 15l.900 2.100 2.100.900-2.100.900-.900 2.100-.900-2.100-2.100-.900 2.100-.900z"/>"#
+        }
+        "hash" => r#"<path d="M5 9h14M5 15h14M10 4L8 20M16 4l-2 16"/>"#,
         "code-block" => r#"<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M10 9l-3 3 3 3M14 9l3 3-3 3"/>"#,
         "textformat" => r#"<path d="M3 18l5-12 5 12M5 14h6M21 18v-7M21 14.500a3 3 0 1 1-6 0 3 3 0 0 1 6 0z"/>"#,
         "bubble" => r#"<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/>"#,
@@ -142,7 +146,9 @@ fn drawing(name: &str) -> Option<&'static str> {
 }
 
 /// The glyphs there are, for a test and a render of all of them.
-pub const NAMES: [&str; 86] = [
+pub const NAMES: [&str; 88] = [
+    "sparkles",
+    "hash",
     "bold",
     "italic",
     "strikethrough",

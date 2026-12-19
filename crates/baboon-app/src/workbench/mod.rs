@@ -1,6 +1,7 @@
 //! A pod's Workbench: on the left what the pod holds, repository by repository; on the right
 //! the panes, each an editor group of tabs.
 
+pub mod header;
 pub mod overview;
 pub mod panes;
 pub mod sidebar;
@@ -63,10 +64,14 @@ pub fn page_title(snapshot: &Snapshot, worktrees: &[Worktree], page: &Page) -> S
 pub fn page(shell: &Shell, target: &Target, width: f32, height: f32, window: &mut Window, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
     let worktrees = worktrees(&shell.snapshot, target);
+    let head = header::header(shell, target, &worktrees, width, cx);
     let width = width - SIDEBAR_WIDTH - 1.0;
-    div()
+    let height = height - header::HEIGHT - 1.0;
+    let body = div()
         .flex()
-        .size_full()
+        .flex_1()
+        .min_h_0()
+        .w_full()
         .child(sidebar::sidebar(shell, target, &worktrees, cx))
         .child(div().flex_none().w(gpui::px(1.0)).h_full().bg(palette.primary(0.12)))
         .child(div().relative().flex_1().min_w_0().h_full().child(panes::tree(
@@ -77,6 +82,13 @@ pub fn page(shell: &Shell, target: &Target, width: f32, height: f32, window: &mu
             height.max(120.0),
             window,
             cx,
-        )))
+        )));
+    div()
+        .flex()
+        .flex_col()
+        .size_full()
+        .child(head)
+        .child(div().flex_none().h(gpui::px(1.0)).w_full().bg(palette.primary(0.12)))
+        .child(body)
         .text_size(pt(13.0))
 }

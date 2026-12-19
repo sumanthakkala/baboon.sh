@@ -8,42 +8,17 @@ use crate::shell::{Act, Shell};
 use crate::theme::pt;
 use crate::tip::Tipped;
 use baboon_core::models::Worktree;
-use baboon_core::panes::{Page, Target};
+use baboon_core::panes::Page;
 use gpui::{div, prelude::*, AnyElement, Context, Div, FontWeight, SharedString};
 
 const CARD_MINIMUM: f64 = 330.0;
 const SPACING: f64 = 14.0;
 
-pub fn page(shell: &Shell, target: &Target, worktrees: &[Worktree], width: f32, cx: &mut Context<Shell>) -> AnyElement {
+pub fn page(shell: &Shell, worktrees: &[Worktree], width: f32, cx: &mut Context<Shell>) -> AnyElement {
     let palette = &shell.palette;
     let snapshot = &shell.snapshot;
     let now = snapshot.minute as f64 * 60.0;
-    let live = snapshot.live_summary(worktrees.iter().map(|worktree| worktree.path.as_str()));
     let columns = baboon_core::pods_page::columns(width as f64 - 40.0, CARD_MINIMUM, SPACING).min(worktrees.len().max(1));
-
-    // What every session these worktrees have had has spent, beside what runs now.
-    let paths: Vec<String> = worktrees.iter().map(|worktree| worktree.path.clone()).collect();
-    let spent = crate::indicators::spend_in(shell, &paths);
-    let head = div()
-        .flex()
-        .flex_col()
-        .gap(pt(4.0))
-        .child(div().text_size(pt(20.0)).font_weight(FontWeight::BOLD).child(shell.tab_title(target)))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(pt(10.0))
-                .child(div().text_size(pt(12.5)).text_color(palette.secondary()).child(live.summary().unwrap_or_else(|| {
-                    {
-                        // A space's folders need not be git's; say what they are.
-                        let folders = worktrees.iter().any(|worktree| !worktree.is_repository);
-                        let (one, many) = if folders { ("folder", "folders") } else { ("repository", "repositories") };
-                        format!("{} {} · nothing running", worktrees.len(), if worktrees.len() == 1 { one } else { many })
-                    }
-                })))
-                .children(crate::indicators::pod_spend_chip(shell, target, &spent, cx)),
-        );
 
     let mut grid = div().grid().grid_cols(columns as u16).gap(pt(SPACING as f32)).w_full();
     for (index, worktree) in worktrees.iter().enumerate() {
@@ -184,7 +159,7 @@ pub fn page(shell: &Shell, target: &Target, worktrees: &[Worktree], width: f32, 
         .id("overview-scroll")
         .size_full()
         .overflow_y_scroll()
-        .child(div().flex().flex_col().gap(pt(18.0)).p(pt(20.0)).child(head).child(grid).when(worktrees.is_empty(), |this| {
+        .child(div().flex().flex_col().gap(pt(18.0)).p(pt(20.0)).child(grid).when(worktrees.is_empty(), |this| {
             this.child(crate::controls::empty_state(
                 palette,
                 "warning",

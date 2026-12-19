@@ -243,6 +243,15 @@ impl Driven {
         }
     }
 
+    /// Waits for something the engine does on its own thread after the window let go of it.
+    fn engine_until(&mut self, what: &str, done: impl Fn(&mut baboon_server::api::Api) -> bool) {
+        let started = std::time::Instant::now();
+        while !self.ask(&done) {
+            assert!(started.elapsed() < std::time::Duration::from_secs(45), "waited for {what}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
     /// Draws a frame, so that what was just changed is laid out and can be clicked.
     fn settle(&mut self) {
         self.cx.run_until_parked();
@@ -492,6 +501,42 @@ fn pod_target(snapshot: &Snapshot) -> Target {
 }
 
 #[test]
+fn the_workbench_head_names_the_tab_and_starts_things_where_its_menus_say() {
+    use baboon_app::workbench::header::{HeaderAct, HeaderMenu};
+    let snapshot = busy("cursor-dark");
+    let target = pod_target(&snapshot);
+    let mut window = Driven::open(1400.0, 880.0, snapshot, {
+        let target = target.clone();
+        move |shell| shell.selection.activate_workbench(&target)
+    });
+    window.picture("workbench-header");
+    let titles = |window: &mut Driven| -> Vec<String> {
+        window.read(|shell| {
+            shell.menu.as_ref().map(|menu| menu.items.iter().map(|item| item.title().to_string()).collect()).unwrap_or_default()
+        })
+    };
+    // Two repositories and two agents: each agent under each repository, a rule between.
+    window.run(baboon_app::Act::Header(HeaderAct { menu: HeaderMenu::NewAgent, target: target.clone() }));
+    let agents = titles(&mut window);
+    assert_eq!(agents.len(), 5, "{agents:?}");
+    assert!(agents[0].ends_with(" in api") && agents[2].is_empty() && agents[4].ends_with(" in web"), "{agents:?}");
+    window.picture("workbench-header-new-agent");
+    window.run(baboon_app::Act::Header(HeaderAct { menu: HeaderMenu::NewTerminal, target: target.clone() }));
+    assert_eq!(titles(&mut window), ["Terminal in api", "Terminal in web"]);
+    window.run(baboon_app::Act::Header(HeaderAct { menu: HeaderMenu::Cursor, target: target.clone() }));
+    let cursor = titles(&mut window);
+    assert_eq!(cursor[0], "Every worktree of this pod");
+    assert_eq!(cursor.len(), 4);
+    window.run(baboon_app::Act::Header(HeaderAct { menu: HeaderMenu::TerminalApp, target: target.clone() }));
+    assert_eq!(titles(&mut window)[0], "Terminal in every worktree");
+    // The pod's own menu, without the entry that opens the tab it is in.
+    window.run(baboon_app::Act::Header(HeaderAct { menu: HeaderMenu::More, target }));
+    let more = titles(&mut window);
+    assert!(!more.iter().any(|title| title == "Open Workbench"), "{more:?}");
+    assert!(more.iter().any(|title| title == "Rename…") && more.iter().any(|title| title == "Delete Pod…"), "{more:?}");
+}
+
+#[test]
 fn the_workbench_overview_with_things_running() {
     let snapshot = busy("cursor-dark");
     let target = pod_target(&snapshot);
@@ -535,29 +580,29 @@ fn the_sidebar_opens_pages_and_the_strip_closes_and_splits_them() {
     let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
     let showing = |shell: &Shell| shell.selection.layout_for(None).focused_page();
     // "Commit Graph" is the first row under the first repository's head.
-    window.click(120.0, 190.0);
+    window.click(120.0, 245.0);
     assert_eq!(window.read(showing), Page::graph(&api));
     // "Changes" under it.
-    window.click(120.0, 214.0);
+    window.click(120.0, 269.0);
     assert_eq!(window.read(showing), Page::changes(&api));
     // The same row folds its list again; the page stays.
     assert!(window.read(|shell| shell.folds.iter().any(|key| key.starts_with("changes:"))));
-    window.click(120.0, 214.0);
+    window.click(120.0, 269.0);
     assert!(!window.read(|shell| shell.folds.iter().any(|key| key.starts_with("changes:"))));
     assert_eq!(window.read(showing), Page::changes(&api));
     assert_eq!(window.read(|shell| shell.selection.layout_for(None).panes()[0].tabs.len()), 3, "Overview, the graph, the changes");
     // Past Sessions unfolds; a session opens its conversation.
-    window.click(120.0, 262.0);
+    window.click(120.0, 317.0);
     assert!(window.read(|shell| shell.folds.contains(&format!("history:{api}"))));
     window.picture("workbench-history-open");
-    window.click(140.0, 296.0);
+    window.click(140.0, 351.0);
     assert!(matches!(window.read(showing), Page::Agent { .. }));
     // The Overview row at the top goes back.
-    window.click(120.0, 107.0);
+    window.click(120.0, 162.0);
     assert_eq!(window.read(showing), Page::Overview);
     // Split right from the strip, then close the new pane.
     let panes = |shell: &Shell| shell.selection.layout_for(None).panes().len();
-    window.click(1352.0, 91.0);
+    window.click(1352.0, 146.0);
     assert_eq!(window.read(panes), 2);
     window.picture("workbench-after-split");
     window.keys("cmd-shift-w");
@@ -580,7 +625,7 @@ fn a_row_or_a_tab_dragged_onto_a_pane_becomes_a_tab_there_or_splits_it() {
 
     // "Commit Graph" held over the pane's right edge: the half it would take is marked, and
     // nothing has changed yet.
-    window.hold((120.0, 190.0), &[(200.0, 260.0), (1340.0, 500.0)]);
+    window.hold((120.0, 245.0), &[(200.0, 315.0), (1340.0, 500.0)]);
     let first = window.read(|shell| shell.selection.layout_for(None).panes()[0].id);
     assert_eq!(window.read(|shell| shell.pane_drop), Some((first, DropZone::Right)));
     assert_eq!(tabs(&mut window), [vec![Page::Overview]]);
@@ -593,22 +638,22 @@ fn a_row_or_a_tab_dragged_onto_a_pane_becomes_a_tab_there_or_splits_it() {
 
     // Its tab dragged to the end of the first pane's strip moves there; the pane it left,
     // with no tab, closes.
-    window.hold((880.0, 91.0), &[(860.0, 95.0), (700.0, 91.0)]);
+    window.hold((880.0, 146.0), &[(860.0, 150.0), (700.0, 146.0)]);
     assert_eq!(window.read(|shell| shell.pane_drop), Some((first, DropZone::Tab(1))));
     window.picture("pane-drop-strip");
-    window.release((700.0, 91.0));
+    window.release((700.0, 146.0));
     assert_eq!(tabs(&mut window), [vec![Page::Overview, graph.clone()]]);
     assert_eq!(window.read(showing), graph);
 
     // Along its own strip a tab moves: before the first tab, let go on that tab's leading half.
-    window.drag((440.0, 91.0), &[(420.0, 93.0), (300.0, 91.0)]);
+    window.drag((440.0, 146.0), &[(420.0, 148.0), (300.0, 146.0)]);
     assert_eq!(tabs(&mut window), [vec![graph.clone(), Page::Overview]]);
 
     // Onto the middle of the pane it is already in: nowhere to go, nothing changes.
-    window.drag((320.0, 91.0), &[(330.0, 120.0), (800.0, 500.0)]);
+    window.drag((320.0, 146.0), &[(330.0, 175.0), (800.0, 500.0)]);
     assert_eq!(tabs(&mut window), [vec![graph.clone(), Page::Overview]]);
     // A drag let go outside every pane leaves no zone behind.
-    window.drag((320.0, 91.0), &[(330.0, 120.0), (120.0, 500.0)]);
+    window.drag((320.0, 146.0), &[(330.0, 175.0), (120.0, 500.0)]);
     assert_eq!(tabs(&mut window), [vec![graph, Page::Overview]]);
 }
 
@@ -940,8 +985,8 @@ fn a_terminal_draws_what_the_program_printed_in_both_grounds() {
         });
         assert_eq!(frame.row_text(4), "\u{23fa} I'll look at how the session is refreshed.");
         assert_eq!(frame.cursor.map(|cursor| (cursor.0, cursor.1)), Some((3, 14)), "the cursor sits in the prompt box");
-        // 1109 by 704 points of pane under the strip and the face bar, in 12.5-point Menlo, the padding off.
-        assert_eq!(size, (145, 41), "the screen is fitted to its pane");
+        // 1109 by 649 points of pane under the head, the strip and the face bar, in 12.5-point Menlo, the padding off.
+        assert_eq!(size, (145, 38), "the screen is fitted to its pane");
         window.picture(name);
     }
 }
@@ -4121,6 +4166,7 @@ fn a_session_is_deleted_after_a_question_and_moved_to_the_terminal_app_from_its_
     window.picture("session-popout-chooser");
     window.run(baboon_app::Act::Sheet(SheetAct::Submit));
     window.until("the sheet is gone", |shell| shell.sheet.is_none());
+    window.engine_until("the command is handed over", |api| api.launched.len() == 1);
     let launched = window.ask(|api| api.launched.clone());
     assert_eq!(launched.len(), 1);
     // The folder is the session's own, as its log names it.
@@ -4130,6 +4176,7 @@ fn a_session_is_deleted_after_a_question_and_moved_to_the_terminal_app_from_its_
     // The choice was kept: the next one goes straight there.
     window.run(baboon_app::Act::Session(SessionAct::PopOut(key.clone())));
     window.until("handed over again", |shell| shell.sheet.is_none());
+    window.engine_until("the command is handed over again", |api| api.launched.len() == 2);
     let count = window.ask(|api| api.launched.len());
     assert_eq!(count, 2);
 

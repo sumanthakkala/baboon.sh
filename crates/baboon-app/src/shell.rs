@@ -244,6 +244,8 @@ pub enum Act {
     },
     RevealInFinder(String),
     CopyText(String),
+    /// A button of a Workbench tab's head.
+    Header(crate::workbench::header::HeaderAct),
     Sheet(crate::sheets::SheetAct),
     Repos(crate::repos::ReposAct),
     Burn(crate::burn::BurnAct),
@@ -937,6 +939,10 @@ impl Shell {
             }
             Act::Pod(act) => {
                 self.pod_act(act, window, cx);
+                return;
+            }
+            Act::Header(act) => {
+                self.header_act(act, window, cx);
                 return;
             }
             Act::Column(act) => {

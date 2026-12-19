@@ -75,16 +75,7 @@ pub fn tree(
                 .child(strip(shell, &layout, &placement.pane, worktrees, focused && split, cx))
                 .child(
                     pane_drag::hears(div().relative().flex_1().min_h_0().w_full(), id, Part::Body, cx)
-                        .child(content(
-                            shell,
-                            target,
-                            worktrees,
-                            &placement.pane,
-                            rect.width as f32,
-                            rect.height as f32 - STRIP_HEIGHT,
-                            window,
-                            cx,
-                        ))
+                        .child(content(shell, worktrees, &placement.pane, rect.width as f32, rect.height as f32 - STRIP_HEIGHT, window, cx))
                         .children(
                             pane_drag::over(shell, id, cx)
                                 .and_then(|zone| pane_drag::highlight(palette, zone, rect.width as f32, rect.height as f32 - STRIP_HEIGHT)),
@@ -380,7 +371,6 @@ fn face_bar(shell: &Shell, pane: &Pane, item: &baboon_core::live::LiveItem, cx: 
 #[allow(clippy::too_many_arguments)]
 fn content(
     shell: &Shell,
-    target: &Target,
     worktrees: &[Worktree],
     pane: &Pane,
     width: f32,
@@ -390,7 +380,7 @@ fn content(
 ) -> AnyElement {
     let page = &pane.page;
     if *page == Page::Overview {
-        return super::overview::page(shell, target, worktrees, width, cx);
+        return super::overview::page(shell, worktrees, width, cx);
     }
     let live = live_item(&shell.snapshot, worktrees, page);
     // A running thing's page wears the face bar; what is under it is that much shorter.
