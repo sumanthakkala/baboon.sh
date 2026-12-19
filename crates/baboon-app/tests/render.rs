@@ -546,6 +546,21 @@ fn the_workbench_head_names_the_tab_and_starts_things_where_its_menus_say() {
     assert_eq!(cursor.len(), 4);
     window.run(baboon_app::Act::Header(HeaderAct { menu: HeaderMenu::TerminalApp, target: target.clone() }));
     assert_eq!(titles(&mut window)[0], "Terminal in every worktree");
+    // Once the terminals are known the default is named, and the others open this once.
+    window.update(|shell, _| {
+        let app = |id: &str, name: &str| baboon_core::terminals::TerminalApp {
+            bundle_id: id.into(),
+            name: name.into(),
+            path: format!("/Applications/{name}.app"),
+            opens_as_tabs: false,
+        };
+        shell.terminals = Some(baboon_server::api::TerminalChoices {
+            apps: vec![app("com.example.one", "Terminal"), app("com.example.two", "Ghostly")],
+            default: Some("com.example.two".into()),
+        });
+    });
+    window.run(baboon_app::Act::Header(HeaderAct { menu: HeaderMenu::TerminalApp, target: target.clone() }));
+    assert_eq!(titles(&mut window), ["Ghostly in every worktree", "", "Ghostly in api", "Ghostly in web", "", "Other Terminals"]);
     // The pod's own menu, without the entry that opens the tab it is in.
     window.run(baboon_app::Act::Header(HeaderAct { menu: HeaderMenu::More, target }));
     let more = titles(&mut window);
@@ -1148,8 +1163,20 @@ fn a_real_shell_takes_the_keys_and_its_output_comes_back() {
     wait(&mut window, "\nbaboon-42\nready>");
     // Control-C at a prompt gives a fresh one; a window shortcut still reaches the window.
     window.type_text("sleep 30");
+    wait(&mut window, "ready> sleep 30");
     window.keys("enter");
     window.keys("ctrl-c");
+    // The prompt is back before anything more is typed: an interrupt flushes what the
+    // terminal had not yet handed to the shell, and keys typed into that would be lost.
+    let started = std::time::Instant::now();
+    loop {
+        let now = text(&mut window);
+        if now.contains("^C") && now.trim_end().ends_with("ready>") {
+            break;
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(20), "waited for the prompt after ^C, the screen shows:\n{now}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     window.type_text("echo after-$((1+1))");
     window.keys("enter");
     wait(&mut window, "\nafter-2\nready>");
@@ -3377,6 +3404,20 @@ fn the_grotto_keeps_a_stash_and_opens_folders_as_spaces() {
     assert_eq!((name.as_str(), folders), ("scratch", vec![folder.trim_start_matches("/private").to_string()]));
     assert_eq!(window.read(move |shell| shell.tab_title(&Target::Space { id })), "scratch");
     window.picture("grotto-space-tab");
+    // The tab's own head renames the space, in the field a pod is named in.
+    let more = window.update(move |shell, _| {
+        let target = Target::Space { id };
+        let worktrees = baboon_app::workbench::worktrees(&shell.snapshot, &target);
+        baboon_app::workbench::header::more(shell, &target, &worktrees).iter().map(|item| item.title().to_string()).collect::<Vec<_>>()
+    });
+    assert_eq!(more[..2], ["Pin".to_string(), "Rename…".to_string()], "{more:?}");
+    for name in ["notes", "scratch"] {
+        window.run(baboon_app::Act::Pod(baboon_app::pod_menu::PodAct::RenameSpace(id)));
+        assert!(window.read(move |shell| shell.rename.as_ref().is_some_and(|rename| rename.space == Some(id))));
+        window.type_text(name);
+        window.keys("enter");
+        window.until("the new name", move |shell| shell.rename.is_none() && shell.tab_title(&Target::Space { id }) == name);
+    }
     // The same folder again is the same space; back on the page it is listed, pinned, and gone.
     window.run(baboon_app::Act::ShowAll);
     window.run(baboon_app::Act::Grotto(GrottoAct::OpenFolders(vec![folder])));

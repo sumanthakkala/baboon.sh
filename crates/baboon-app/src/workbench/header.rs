@@ -86,18 +86,42 @@ pub fn cursor(shell: &Shell, worktrees: &[Worktree]) -> Vec<MenuItem> {
     items
 }
 
-/// "Terminal": the terminal app, at one worktree or every one.
-pub fn terminal_app(worktrees: &[Worktree]) -> Vec<MenuItem> {
+/// "Terminal": the terminal app, at one worktree or every one, named when the default is
+/// known; with more than one terminal installed, the others in a submenu, this once.
+pub fn terminal_app(shell: &Shell, worktrees: &[Worktree]) -> Vec<MenuItem> {
+    let choices = shell.terminals.as_ref();
+    let name = choices
+        .and_then(|choices| choices.apps.iter().find(|app| Some(&app.bundle_id) == choices.default.as_ref()))
+        .map_or("Terminal", |app| app.name.as_str());
     let mut items = Vec::new();
     if worktrees.len() > 1 {
         items.push(MenuItem::action(
-            "Terminal in every worktree",
+            format!("{name} in every worktree"),
             Act::OpenInTerminal(worktrees.iter().map(|worktree| worktree.path.clone()).collect()),
         ));
         items.push(MenuItem::Separator);
     }
     for worktree in worktrees {
-        items.push(MenuItem::action(format!("Terminal in {}", worktree.repo_name), Act::OpenInTerminal(vec![worktree.path.clone()])));
+        items.push(MenuItem::action(format!("{name} in {}", worktree.repo_name), Act::OpenInTerminal(vec![worktree.path.clone()])));
+    }
+    if let Some(choices) = choices.filter(|choices| choices.apps.len() > 1) {
+        let others = choices
+            .apps
+            .iter()
+            .flat_map(|app| {
+                worktrees.iter().map(move |worktree| {
+                    MenuItem::action(
+                        format!("{} in {}", app.name, worktree.repo_name),
+                        Act::Terminal(crate::terminal_chooser::TerminalAct::OpenWith {
+                            paths: vec![worktree.path.clone()],
+                            bundle_id: app.bundle_id.clone(),
+                        }),
+                    )
+                })
+            })
+            .collect();
+        items.push(MenuItem::Separator);
+        items.push(MenuItem::submenu("Other Terminals", others));
     }
     items
 }
@@ -120,6 +144,7 @@ pub fn more(shell: &Shell, target: &Target, worktrees: &[Worktree]) -> Vec<MenuI
                 if space.pinned { "Unpin" } else { "Pin" },
                 Act::Grotto(GrottoAct::PinSpace { id: *id, pinned: !space.pinned }),
             )];
+            items.push(MenuItem::action("Rename…", Act::Pod(crate::pod_menu::PodAct::RenameSpace(*id))));
             items.push(MenuItem::Separator);
             for folder in folders {
                 items.push(MenuItem::submenu(
@@ -147,7 +172,13 @@ impl Shell {
             HeaderMenu::NewAgent => new_agent(self, &worktrees),
             HeaderMenu::NewTerminal => new_terminal(&worktrees),
             HeaderMenu::Cursor => cursor(self, &worktrees),
-            HeaderMenu::TerminalApp => terminal_app(&worktrees),
+            HeaderMenu::TerminalApp => {
+                // Which terminals there are is read once; until then the menu names none.
+                if self.terminals.is_none() {
+                    self.terminal_act(crate::terminal_chooser::TerminalAct::Look, cx);
+                }
+                terminal_app(self, &worktrees)
+            }
             HeaderMenu::More => more(self, &act.target, &worktrees),
         };
         if items.is_empty() {

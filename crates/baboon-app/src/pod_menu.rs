@@ -49,10 +49,14 @@ pub enum PodAct {
         slug: String,
     },
     ClearLock(String),
+    /// Names a space again from its tab's head: the same field a pod is named in.
+    RenameSpace(Uuid),
 }
 
 /// A pod being named again: a field where the menu was.
 pub struct Rename {
+    /// A space being named rather than a pod: `project` and `slug` say nothing then.
+    pub space: Option<Uuid>,
     pub project: Uuid,
     pub slug: String,
     pub position: Point<Pixels>,
@@ -276,7 +280,8 @@ impl Shell {
                 });
                 self.watch_operations(cx);
             }
-            PodAct::Rename { project, slug } => self.start_rename(project, slug, window, cx),
+            PodAct::Rename { project, slug } => self.start_rename(None, project, slug, window, cx),
+            PodAct::RenameSpace(id) => self.start_rename(Some(id), Uuid::nil(), String::new(), window, cx),
             PodAct::Forget { project, slug } => {
                 self.selection.close_tab(&baboon_core::panes::Target::Pod { project_id: project, slug: slug.clone() });
                 self.keep_selection();
@@ -292,17 +297,30 @@ impl Shell {
     }
 
     /// A field where the menu was, holding the pod's name, all of it selected.
-    fn start_rename(&mut self, project: Uuid, slug: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(name) = self.pod(project, &slug).map(Pod::name) else { return };
+    fn start_rename(&mut self, space: Option<Uuid>, project: Uuid, slug: String, window: &mut Window, cx: &mut Context<Self>) {
+        let name = match space {
+            Some(id) => self.snapshot.spaces.iter().find(|(space, _)| space.id == id).map(|(space, _)| space.name.clone()),
+            None => self.pod(project, &slug).map(Pod::name),
+        };
+        let Some(name) = name else { return };
         let position = window.mouse_position();
         let input = cx.new(|cx| {
-            let mut input = TextInput::new("Pod name", cx);
+            let mut input = TextInput::new(if space.is_some() { "Space name" } else { "Pod name" }, cx);
             input.set_text(&name, cx);
             input
         });
         cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _, cx| match event {
             InputEvent::Submitted(name) => {
                 if let Some(rename) = this.rename.take() {
+                    if let Some(id) = rename.space {
+                        // A space keeps its name when the field is left empty.
+                        let name = name.trim().to_string();
+                        if !name.is_empty() {
+                            this.ask(move |api| api.engine.rename_space(&id, &name));
+                        }
+                        cx.notify();
+                        return;
+                    }
                     let (project, slug, name) = (rename.project, rename.slug, name.clone());
                     // An empty name is the slug again.
                     this.ask(move |api| {
@@ -320,7 +338,7 @@ impl Shell {
         .detach();
         window.focus(&gpui::Focusable::focus_handle(input.read(cx), cx), cx);
         input.update(cx, |input, cx| input.select_everything(window, cx));
-        self.rename = Some(Rename { project, slug, position, input });
+        self.rename = Some(Rename { space, project, slug, position, input });
     }
 }
 
