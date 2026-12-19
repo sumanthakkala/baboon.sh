@@ -725,7 +725,7 @@ impl Shell {
 
 // MARK: Drawing
 
-type Clicked = Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App)>;
+pub(crate) type Clicked = Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App)>;
 
 fn act(cx: &mut Context<Shell>, act: SheetAct) -> Clicked {
     Box::new(cx.listener(move |this, _, window, cx| this.run(Act::Sheet(act.clone()), window, cx)))

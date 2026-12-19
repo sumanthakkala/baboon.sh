@@ -3134,6 +3134,52 @@ fn the_grotto_keeps_a_stash_and_opens_folders_as_spaces() {
     window.run(baboon_app::Act::Grotto(GrottoAct::OpenFolders(vec![folder])));
     window.until("still one space", |shell| shell.grotto.board.spaces.len() == 1);
     window.run(baboon_app::Act::ShowAll);
+    // A space set up by hand: a name and two folders, one left out again and put back.
+    let (docs, notes) = (base.join("docs"), base.join("notes"));
+    for folder in [&docs, &notes] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let (docs, notes) = (docs.to_string_lossy().into_owned(), notes.to_string_lossy().into_owned());
+    let grotto = |act: GrottoAct| baboon_app::Act::Grotto(act);
+    window.run(grotto(GrottoAct::NewSpace));
+    window.run(grotto(GrottoAct::NewSpaceCreate));
+    assert!(window.read(|shell| shell.grotto.new_space.is_some()), "a space of nothing is not made");
+    window.run(grotto(GrottoAct::NewSpaceFolders(vec![docs.clone(), notes.clone(), docs.clone()])));
+    // Named twice, a folder is there once; a folder is kept as the Finder says it.
+    let listed = window.read(|shell| shell.grotto.new_space.as_ref().unwrap().folders.clone());
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    window.run(grotto(GrottoAct::NewSpaceLeaveOut(listed[1].clone())));
+    assert_eq!(window.read(|shell| shell.grotto.new_space.as_ref().unwrap().folders.len()), 1);
+    window.run(grotto(GrottoAct::NewSpaceFolders(vec![notes.clone()])));
+    window.type_text("Writing");
+    window.picture("grotto-new-space");
+    window.run(grotto(GrottoAct::NewSpaceCreate));
+    window.until("the space made by hand", |shell| {
+        shell.grotto.new_space.is_none()
+            && shell.grotto.board.spaces.iter().any(|space| space.name == "Writing" && space.folders.len() == 2)
+    });
+    let writing = window.read(|shell| shell.grotto.board.spaces.iter().find(|space| space.name == "Writing").unwrap().id);
+    assert_eq!(window.read(|shell| shell.selection.workbench.clone()), Some(Target::Space { id: writing }));
+    // Its menu takes a folder out (never the last) and adds one.
+    window.run(grotto(GrottoAct::SpaceMenu(writing)));
+    let titles = window.read(|shell| shell.menu.as_ref().unwrap().items.iter().map(|item| item.title().to_string()).collect::<Vec<_>>());
+    for wanted in ["Add Folder…", "Take Folder Out", "Reveal in Finder", "Copy Path", "Remove Space"] {
+        assert!(titles.iter().any(|title| title == wanted), "{wanted} in {titles:?}");
+    }
+    window.run(baboon_app::Act::DismissMenu);
+    let folders_of =
+        move |shell: &Shell| shell.grotto.board.spaces.iter().find(|space| space.id == writing).map(|space| space.folders.len());
+    let first = window.read(move |shell| shell.grotto.board.spaces.iter().find(|space| space.id == writing).unwrap().folders[0].clone());
+    window.run(grotto(GrottoAct::TakeOut { id: writing, path: first }));
+    window.until("one folder left", move |shell| folders_of(shell) == Some(1));
+    let last = window.read(move |shell| shell.grotto.board.spaces.iter().find(|space| space.id == writing).unwrap().folders[0].clone());
+    window.run(grotto(GrottoAct::TakeOut { id: writing, path: last }));
+    window.run(grotto(GrottoAct::AddFolders { id: writing, folders: vec![docs.clone(), notes.clone()] }));
+    window.until("both again", move |shell| folders_of(shell) == Some(2));
+    window.run(grotto(GrottoAct::RemoveSpace(writing)));
+    window.until("the space forgotten", |shell| shell.grotto.board.spaces.len() == 1);
+    assert!(std::path::Path::new(&docs).is_dir(), "its folders are the user's and stay");
+    window.run(baboon_app::Act::ShowAll);
     // The menu bar's panel: a quick note kept, the latest of the stash, the spaces.
     use baboon_app::menubar::MenuBarAct;
     let before = window.read(|shell| shell.grotto.board.messages.len());

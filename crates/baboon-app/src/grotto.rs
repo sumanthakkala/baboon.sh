@@ -55,6 +55,25 @@ pub enum GrottoAct {
         pinned: bool,
     },
     Rename(Uuid),
+    /// The New Space sheet: a name, and the folders it opens.
+    NewSpace,
+    /// Asks for folders for the space being set up.
+    NewSpaceChoose,
+    NewSpaceFolders(Vec<String>),
+    NewSpaceLeaveOut(String),
+    NewSpaceCreate,
+    NewSpaceCancel,
+    /// Asks for folders and adds them to a space that exists.
+    ChooseFoldersFor(Uuid),
+    AddFolders {
+        id: Uuid,
+        folders: Vec<String>,
+    },
+    /// Takes a folder out of a space; the folder itself is not touched, and the last one stays.
+    TakeOut {
+        id: Uuid,
+        path: String,
+    },
     RemoveSpace(Uuid),
     SpaceMenu(Uuid),
     /// Keeps a finished note in the stash, whatever is being written in the composer.
@@ -105,9 +124,17 @@ pub struct GrottoBoard {
     pub folder: PathBuf,
 }
 
+/// A space being set up: what it will be called and what it opens.
+pub struct NewSpace {
+    pub name: Entity<TextInput>,
+    pub folders: Vec<String>,
+    _subscription: Subscription,
+}
+
 #[derive(Default)]
 pub struct GrottoView {
     pub board: GrottoBoard,
+    pub new_space: Option<NewSpace>,
     pub composer: Option<Entity<TextArea>>,
     /// The formatting bar is put away.
     pub plain: bool,
@@ -698,6 +725,108 @@ impl Shell {
                     window.focus(&input.focus_handle(cx), cx);
                 }
             }
+            GrottoAct::NewSpace => {
+                let (hint, caret, selection) = (self.palette.tertiary(), self.palette.accent, self.palette.accent.opacity(0.3));
+                let name = cx.new(|cx| {
+                    let mut input = TextInput::new("Name".to_string(), cx);
+                    input.colors(hint, caret, selection);
+                    input
+                });
+                let subscription = cx.subscribe_in(&name, window, |this: &mut Shell, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Submitted(_) => this.run(Act::Grotto(GrottoAct::NewSpaceCreate), window, cx),
+                    InputEvent::Cancelled => this.run(Act::Grotto(GrottoAct::NewSpaceCancel), window, cx),
+                    _ => cx.notify(),
+                });
+                window.focus(&name.focus_handle(cx), cx);
+                self.grotto.new_space = Some(NewSpace { name, folders: Vec::new(), _subscription: subscription });
+            }
+            GrottoAct::NewSpaceChoose | GrottoAct::ChooseFoldersFor(_) => {
+                let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
+                    files: false,
+                    directories: true,
+                    multiple: true,
+                    prompt: Some("Add".into()),
+                });
+                let space = if let GrottoAct::ChooseFoldersFor(id) = act { Some(id) } else { None };
+                cx.spawn_in(window, async move |this, cx| {
+                    if let Ok(Ok(Some(paths))) = chosen.await {
+                        let folders: Vec<String> = paths.iter().map(|path| path.to_string_lossy().into_owned()).collect();
+                        let _ = this.update_in(cx, |shell: &mut Shell, window, cx| {
+                            let act = match space {
+                                Some(id) => GrottoAct::AddFolders { id, folders },
+                                None => GrottoAct::NewSpaceFolders(folders),
+                            };
+                            shell.run(Act::Grotto(act), window, cx)
+                        });
+                    }
+                })
+                .detach();
+            }
+            GrottoAct::NewSpaceFolders(folders) => {
+                if let Some(new) = &mut self.grotto.new_space {
+                    let mut all = new.folders.clone();
+                    all.extend(folders);
+                    new.folders = baboon_core::spaces::unique_folders(&all);
+                }
+            }
+            GrottoAct::NewSpaceLeaveOut(path) => {
+                if let Some(new) = &mut self.grotto.new_space {
+                    new.folders.retain(|folder| *folder != path);
+                }
+            }
+            GrottoAct::NewSpaceCancel => self.grotto.new_space = None,
+            GrottoAct::NewSpaceCreate => {
+                // A space of nothing is not made: the button waits for a folder.
+                let Some(new) = self.grotto.new_space.as_ref().filter(|new| !new.folders.is_empty()) else { return };
+                let (folders, typed) = (new.folders.clone(), new.name.read(cx).text().trim().to_string());
+                self.grotto.new_space = None;
+                self.ask_then(
+                    cx,
+                    move |api| {
+                        let name = (!typed.is_empty()).then_some(typed);
+                        let space = api.engine.open_space(&folders, name.as_deref(), baboon_core::time::now_seconds());
+                        api.engine.refresh_space_folders();
+                        (space.map(|space| space.id), board(api))
+                    },
+                    |shell, (opened, board), cx| {
+                        shell.grotto.board = board;
+                        if let Some(id) = opened {
+                            shell.selection.activate_workbench(&Target::Space { id });
+                            shell.keep_selection();
+                        }
+                        cx.notify();
+                    },
+                );
+            }
+            GrottoAct::AddFolders { id, folders } => self.grotto_change(cx, move |api| {
+                api.engine.add_folders_to_space(&id, &folders);
+                api.engine.refresh_space_folders();
+                api.refresh_activity(true);
+            }),
+            GrottoAct::TakeOut { id, path } => {
+                // Pages on what lived there go with it: a terminal keeps running and stays
+                // reachable from the Overview; a file page on a folder no longer in the tab
+                // would point nowhere.
+                let several = self.grotto.board.spaces.iter().find(|space| space.id == id).is_some_and(|space| space.folders.len() > 1);
+                if !several {
+                    return;
+                }
+                let under = format!("{path}/");
+                let changed = self.selection.replace_pages(|page| match page {
+                    baboon_core::panes::Page::File { path: file } if *file == path || file.starts_with(&under) => {
+                        baboon_core::panes::Page::Overview
+                    }
+                    page => page.clone(),
+                });
+                if changed {
+                    self.keep_selection();
+                }
+                self.grotto_change(cx, move |api| {
+                    if api.engine.remove_folder_from_space(&id, &path) {
+                        api.engine.refresh_space_folders();
+                    }
+                });
+            }
             GrottoAct::RemoveSpace(id) => {
                 // The tab goes with the space; the folders are the user's and stay.
                 self.selection.close_tab(&Target::Space { id });
@@ -714,9 +843,15 @@ impl Shell {
                     ),
                     MenuItem::action("Rename…", Act::Grotto(GrottoAct::Rename(id))),
                     MenuItem::Separator,
+                    MenuItem::action("Add Folder…", Act::Grotto(GrottoAct::ChooseFoldersFor(id))),
+                ];
+                let mut items = items;
+                items.extend(space_folder_entries(space));
+                items.extend([
+                    MenuItem::Separator,
                     MenuItem::Header("Removing a space leaves its folders alone.".into()),
                     MenuItem::action("Remove Space", Act::Grotto(GrottoAct::RemoveSpace(id))),
-                ];
+                ]);
                 self.open_menu(window.mouse_position(), items, cx);
                 return;
             }
@@ -810,6 +945,140 @@ fn sidebar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     }
     list.child(
         row("grotto-open-folder".into(), "folder-plus", "Open Folder…".into(), None, false, true).on_click(act(GrottoAct::ChooseFolders)),
+    )
+    .child(row("grotto-new-space".into(), "plus", "New Space…".into(), None, false, true).on_click(act(GrottoAct::NewSpace)))
+}
+
+/// What a space's menu says about its folders: take one out (never the last), reach them in
+/// the Finder, copy where they are.
+pub fn space_folder_entries(space: &Space) -> Vec<MenuItem> {
+    let name =
+        |path: &str| std::path::Path::new(path).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| path.into());
+    let id = space.id;
+    let mut out = Vec::new();
+    if space.folders.len() > 1 {
+        out.push(MenuItem::Submenu {
+            title: "Take Folder Out".into(),
+            items: space
+                .folders
+                .iter()
+                .map(|path| MenuItem::action(name(path), Act::Grotto(GrottoAct::TakeOut { id, path: path.clone() })))
+                .collect(),
+        });
+    }
+    out.push(MenuItem::Separator);
+    match space.folders.as_slice() {
+        [only] => {
+            out.push(MenuItem::action("Reveal in Finder", Act::RevealInFinder(only.clone())));
+            out.push(MenuItem::action("Copy Path", Act::CopyText(only.clone())));
+        }
+        folders => {
+            out.push(MenuItem::Submenu {
+                title: "Reveal in Finder".into(),
+                items: folders.iter().map(|path| MenuItem::action(name(path), Act::RevealInFinder(path.clone()))).collect(),
+            });
+            out.push(MenuItem::Submenu {
+                title: "Copy Path".into(),
+                items: folders.iter().map(|path| MenuItem::action(name(path), Act::CopyText(path.clone()))).collect(),
+            });
+        }
+    }
+    out
+}
+
+/// The New Space sheet, over the window.
+pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
+    use crate::sheets::{boxed, card, foot, label};
+    let palette = &shell.palette;
+    let new = shell.grotto.new_space.as_ref()?;
+    fn act(act: GrottoAct, cx: &mut Context<Shell>) -> crate::sheets::Clicked {
+        Box::new(cx.listener(move |this: &mut Shell, _: &gpui::ClickEvent, window, cx| this.run(Act::Grotto(act.clone()), window, cx)))
+    }
+    let mut folders = div().flex().flex_col().gap(pt(6.0)).child(label(palette, "Folders"));
+    if new.folders.is_empty() {
+        folders = folders.child(div().text_color(palette.secondary()).child("None yet — add at least one."));
+    }
+    for (index, path) in new.folders.iter().enumerate() {
+        folders = folders.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(pt(8.0))
+                .child(icon("folder").size(pt(12.0)).text_color(palette.secondary()))
+                // The name first: two long paths cut at the same place would read as one folder.
+                .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(
+                    std::path::Path::new(path).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone()),
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(crate::terminal::FONT)
+                        .text_size(pt(11.0))
+                        .text_color(palette.tertiary())
+                        .child(abbreviated(path)),
+                )
+                .child(
+                    crate::controls::icon_button(palette, SharedString::from(format!("new-space-out-{index}")), "minus", 11.0)
+                        .tip(palette, "Leave this folder out")
+                        .on_click(act(GrottoAct::NewSpaceLeaveOut(path.clone()), cx)),
+                ),
+        );
+    }
+    folders = folders.child(div().flex().child(
+        pill_button(palette, "new-space-add", Some("folder-plus"), "Add Folder…", false).on_click(act(GrottoAct::NewSpaceChoose, cx)),
+    ));
+    let ready = !new.folders.is_empty();
+    // The name it gets when none is typed is said where the name goes.
+    let unnamed = new.name.read(cx).text().trim().is_empty();
+    let content = card(palette, "new-space-sheet", 480.0)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(pt(14.0))
+                .p(pt(20.0))
+                .child(div().text_size(pt(15.0)).font_weight(FontWeight::SEMIBOLD).child("New Space"))
+                .child(
+                    div()
+                        .text_color(palette.secondary())
+                        .child("A space opens its folders as a tab, like a pod: agents, terminals and files, in folders of your own."),
+                )
+                .child(div().flex().flex_col().gap(pt(4.0)).child(boxed(palette, &new.name)).when(unnamed && ready, |this| {
+                    this.child(
+                        div()
+                            .text_size(pt(11.5))
+                            .text_color(palette.tertiary())
+                            .child(format!("Called “{}” unless you name it.", Space::default_name(&new.folders))),
+                    )
+                }))
+                .child(folders),
+        )
+        .child(
+            foot(palette)
+                .child(div().flex_1())
+                .child(pill_button(palette, "new-space-cancel", None, "Cancel", false).on_click(act(GrottoAct::NewSpaceCancel, cx)))
+                .child(
+                    pill_button(palette, "new-space-create", None, "Create and Open", true)
+                        .when(!ready, |this| this.opacity(0.4))
+                        .when(ready, |this| this.on_click(act(GrottoAct::NewSpaceCreate, cx))),
+                ),
+        );
+    Some(
+        div()
+            .id("new-space-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(gpui::black().opacity(if palette.dark { 0.45 } else { 0.25 }))
+            .child(content)
+            .into_any_element(),
     )
 }
 

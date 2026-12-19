@@ -1811,6 +1811,7 @@ impl Render for Shell {
             .children(crate::sheets::overlay(self, cx))
             .children(crate::reviews::overlay(self, cx))
             .children(crate::repo_sheets::overlay(self, cx))
+            .children(crate::grotto::overlay(self, cx))
             .children(crate::backup_sheets::overlay(self, cx))
             .children(crate::project_sheet::overlay(self, cx))
             .children(crate::jump::overlay(self, cx))
