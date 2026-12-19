@@ -37,12 +37,27 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
     // and it folds to glyphs when the wider side would not fit beside its titles.
     let titled: f32 = shell.selection.available.iter().map(|view| view.title().len() as f32 * 7.6 + 46.0).sum::<f32>() + 8.0;
     let has_filter = shell.selection.workbench.is_none() && shell.selection.main_view.has_filter();
-    let side = (TRAFFIC_LIGHTS + 250.0).max(if has_filter { 430.0 } else { 240.0 });
+    // The deck's clocks sit after the project and its readings before the zoom, as many of
+    // each as their side has room for; one clock and two readings are worth folding for.
+    let now = shell.pulse.now() as i64;
+    let faces = crate::pulse::bar_faces(shell);
+    let stats = crate::pulse::bar_stats(shell);
+    let clock_widths: Vec<f32> = faces.iter().map(|face| crate::pulse::bar_clock_width(face, now)).collect();
+    let stat_widths: Vec<f32> = stats.iter().map(|stat| crate::pulse::bar_stat_width(*stat)).collect();
+    let strip = |widths: &[f32]| if widths.is_empty() { 0.0 } else { widths.iter().sum::<f32>() + 26.0 };
+    let (left, right) = (TRAFFIC_LIGHTS + 250.0, if has_filter { 430.0 } else { 240.0 });
+    let side = (left + strip(&clock_widths[..clock_widths.len().min(1)])).max(right + strip(&stat_widths[..stat_widths.len().min(2)]));
     let folds = titled + 2.0 * side + SLACK > width;
     // Folded and still short of room: the filter becomes its glyph, as the More menu would hold it.
     let glyphs = shell.selection.available.len() as f32 * 36.0 + 8.0;
     let tight = folds && glyphs + 2.0 * (if has_filter { 400.0 } else { 240.0 }) + SLACK > width;
     let showing_page = shell.selection.workbench.is_none();
+    let half = (width - if folds { glyphs } else { titled }) / 2.0 - SLACK / 2.0;
+    let clocks = if tight { 0 } else { crate::pulse::bar_fit(&clock_widths, half - left - 10.0) };
+    let room = half - if tight { 240.0 } else { right - if folds && has_filter { 60.0 } else { 0.0 } } - 26.0;
+    let readings = crate::pulse::bar_fit(&stat_widths, room - if stats.len() > 1 { 24.0 } else { 0.0 })
+        .max(crate::pulse::bar_fit(&stat_widths, room).min(1));
+    let readings = if crate::pulse::bar_fit(&stat_widths, room) == stats.len() { stats.len() } else { readings };
 
     // The project, with the menu of every project behind it.
     let project_name = shell.snapshot.selected().map(|project| project.name.clone()).unwrap_or_else(|| "Baboon.sh".to_string());
@@ -117,6 +132,9 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
 
     // What acts on the page.
     let mut actions = div().flex().flex_none().items_center().gap(pt(6.0));
+    if !stats.is_empty() && (readings > 0 || !tight) {
+        actions = actions.child(crate::pulse::bar_readings(shell, &stats, readings, cx));
+    }
     if has_filter && tight {
         actions = actions.child(
             icon_button(palette, "filter-button", "search", 15.0)
@@ -228,7 +246,16 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
                 window.start_window_move();
             }
         })
-        .child(div().flex().flex_1().min_w_0().items_center().child(project))
+        .child(
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(pt(8.0))
+                .child(project)
+                .when(clocks > 0, |this| this.child(crate::pulse::bar_clocks(shell, &faces[..clocks], cx))),
+        )
         .child(switcher)
         .child(div().flex().flex_1().min_w_0().items_center().justify_end().child(actions))
 }

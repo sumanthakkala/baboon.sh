@@ -66,6 +66,16 @@ fn drawing(name: &str) -> Option<&'static str> {
         "sparkle-search" => {
             r#"<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M11 8l.9 2.1L14 11l-2.1.9L11 14l-.9-2.1L8 11l2.1-.9z"/>"#
         }
+        "cpu" => {
+            r#"<rect x="6" y="6" width="12" height="12" rx="2"/><rect x="10" y="10" width="4" height="4"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>"#
+        }
+        "memory" => {
+            r#"<rect x="2" y="7" width="20" height="10" rx="2"/><path d="M6 17v3M10 17v3M14 17v3M18 17v3M7 11v2M12 11v2M17 11v2"/>"#
+        }
+        "drive" => r#"<rect x="3" y="13" width="18" height="7" rx="2"/><path d="M5.500 13L8 5h8l2.500 8M7 16.500h.01M11 16.500h6"/>"#,
+        "thermometer" => r#"<path d="M14 14.800V5a2 2 0 0 0-4 0v9.800a4 4 0 1 0 4 0z"/><path d="M12 9v8"/>"#,
+        "layers" => r#"<path d="M12 3l9 5-9 5-9-5zM3 12.500l9 5 9-5M3 17l9 5 9-5"/>"#,
+        "battery" => r#"<rect x="2" y="8" width="17" height="9" rx="2"/><path d="M22 11v3M5.500 11v3M9 11v3M12.500 11v3"/>"#,
         "clock" => r#"<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>"#,
         "play" => r#"<path d="M6 3l14 9-14 9z"/>"#,
         "pull-request" => r#"<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7M6 9v12"/>"#,

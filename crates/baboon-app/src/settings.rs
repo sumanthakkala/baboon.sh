@@ -52,10 +52,30 @@ pub struct SettingsView {
 /// One line of a pane.
 enum Row {
     Head(&'static str),
-    Toggle { title: &'static str, path: &'static [&'static str], default: bool, note: Option<&'static str> },
-    Choice { title: &'static str, path: &'static [&'static str], options: Vec<(String, Value)>, default: Value },
+    Toggle {
+        title: &'static str,
+        path: &'static [&'static str],
+        default: bool,
+        note: Option<&'static str>,
+    },
+    Choice {
+        title: &'static str,
+        path: &'static [&'static str],
+        options: Vec<(String, Value)>,
+        default: Value,
+    },
     Note(String),
-    Button { title: &'static str, act: Act },
+    Button {
+        title: &'static str,
+        act: Act,
+    },
+    /// A switch for one member of a list kept in a fixed order.
+    Member {
+        title: &'static str,
+        path: &'static [&'static str],
+        member: &'static str,
+        order: &'static [&'static str],
+    },
 }
 
 fn toggle(title: &'static str, path: &'static [&'static str], default: bool) -> Row {
@@ -70,6 +90,9 @@ fn choice<T: Into<Value> + Clone>(title: &'static str, path: &'static [&'static 
         default: default.into(),
     }
 }
+
+/// The top bar's readouts, in the order the bar shows them.
+const READOUTS: [&str; 6] = ["cpu", "memory", "storage", "temperature", "gpu", "bluetooth"];
 
 const SIZES: [(&str, &str); 6] = [
     ("The app's own size", "appDefault"),
@@ -151,6 +174,14 @@ fn rows(tab: Tab, view: &SettingsView) -> Vec<Row> {
             toggle("24-hour clock", &["pulseDeck", "use24HourClock"], true),
             toggle("Weather and daylight", &["pulseDeck", "showWeather"], true),
             toggle("Clocks in the top bar", &["pulseDeck", "showClocksInToolbar"], true),
+            Row::Head("Top bar readouts"),
+            Row::Member { title: "Processor", path: &["pulseDeck", "toolbarStats"], member: "cpu", order: &READOUTS },
+            Row::Member { title: "Memory", path: &["pulseDeck", "toolbarStats"], member: "memory", order: &READOUTS },
+            Row::Member { title: "Storage", path: &["pulseDeck", "toolbarStats"], member: "storage", order: &READOUTS },
+            Row::Member { title: "Temperature", path: &["pulseDeck", "toolbarStats"], member: "temperature", order: &READOUTS },
+            Row::Member { title: "Graphics", path: &["pulseDeck", "toolbarStats"], member: "gpu", order: &READOUTS },
+            Row::Member { title: "Bluetooth batteries", path: &["pulseDeck", "toolbarStats"], member: "bluetooth", order: &READOUTS },
+            Row::Note("Shown beside the zoom while the tab is on, as many as the bar has room for; the rest wait behind +N. The Mac is sampled while any is chosen.".into()),
             Row::Head("Readings"),
             choice("Refresh readings", &["pulseDeck", "refreshSeconds"], &[("Every second", 1), ("Every 2 seconds", 2), ("Every 5 seconds", 5)], 2),
             Row::Head("Cooling"),
@@ -504,6 +535,28 @@ fn row(shell: &Shell, index: usize, row: Row, cx: &mut Context<Shell>) -> AnyEle
                 .child(switch(palette, on))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.run(Act::Settings(SettingsAct::Set { path: keys.clone(), value: json!(!on) }), window, cx)
+                }))
+                .into_any_element()
+        }
+        Row::Member { title, path, member, order } => {
+            let chosen: Vec<String> = at(values, path)
+                .and_then(Value::as_array)
+                .map(|all| all.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .unwrap_or_default();
+            let on = chosen.iter().any(|each| each == member);
+            let keys = owned(path);
+            base.id(SharedString::from(format!("setting-{index}")))
+                .cursor_pointer()
+                .hover(|style| style.bg(palette.primary(0.04)))
+                .child(div().flex_1().min_w_0().child(title))
+                .child(switch(palette, on))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let kept: Vec<&str> = order
+                        .iter()
+                        .copied()
+                        .filter(|each| if *each == member { !on } else { chosen.iter().any(|one| one == each) })
+                        .collect();
+                    this.run(Act::Settings(SettingsAct::Set { path: keys.clone(), value: json!(kept) }), window, cx)
                 }))
                 .into_any_element()
         }

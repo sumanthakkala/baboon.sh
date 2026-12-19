@@ -18,6 +18,9 @@ use baboon_core::system::{AwakeDriving, Reading};
 use gpui::{canvas, div, point, prelude::*, px, AnyElement, Bounds, Context, Div, FontWeight, Hsla, PathBuilder, SharedString, Window};
 
 const CONSUMER: &str = "page";
+/// The top bar's readings: a second consumer of the same deck, which keeps it sampling while
+/// the page itself is not the one on screen.
+const BAR: &str = "bar";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PulseAct {
@@ -51,6 +54,10 @@ pub struct PulseView {
     pub speed: SpeedTest,
     pub thermals_open: bool,
     showing: bool,
+    /// The top bar has readings to show, and the deck has been told so.
+    bar_on: bool,
+    /// The engine has been asked for the deck's settings.
+    asked: bool,
     watching: bool,
     started: bool,
     /// The clock the page says the time by; a test fixes it.
@@ -77,10 +84,16 @@ impl PulseView {
 
 impl Shell {
     /// The page is on screen, or left it: the deck samples only while it is.
-    pub fn pulse_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
-        if visible && self.pulse.deck.is_none() {
-            let Some(make) = &self.pulse.reader else { return };
-            self.pulse.deck = Some(Deck::new(make()));
+    /// What the deck needs before anything of it is drawn: its settings, asked for once, and,
+    /// when something is about to read from it, the reader thread.
+    fn pulse_prepare(&mut self, reader: bool, cx: &mut Context<Self>) {
+        if reader && self.pulse.deck.is_none() {
+            if let Some(make) = &self.pulse.reader {
+                self.pulse.deck = Some(Deck::new(make()));
+            }
+        }
+        if !self.pulse.asked {
+            self.pulse.asked = true;
             // The settings are the engine's; the page keeps the copy it draws from.
             self.ask_then(
                 cx,
@@ -101,6 +114,42 @@ impl Shell {
                     cx.notify();
                 },
             );
+        }
+    }
+
+    /// The top bar's share of the deck, looked at with the window's tick: with the tab on, the
+    /// settings are there for the clocks, and the deck samples while the bar shows readings.
+    pub fn pulse_bar_tick(&mut self, cx: &mut Context<Self>) {
+        let enabled = self.snapshot.available.contains(&baboon_core::window::MainView::PulseDeck);
+        if enabled {
+            self.pulse_prepare(false, cx);
+        }
+        let wants = enabled && !self.pulse.settings.toolbar_stats.is_empty();
+        if wants {
+            self.pulse_prepare(true, cx);
+        }
+        if wants != self.pulse.bar_on && self.pulse.deck.is_some() {
+            self.pulse.bar_on = wants;
+            self.pulse_apply_visibility();
+        }
+        // The page's own loop takes the readings while it shows.
+        if wants && !self.pulse.showing {
+            if let Some(deck) = &self.pulse.deck {
+                let state = deck.state();
+                if state.revision != self.pulse.state.revision {
+                    self.pulse.state = state;
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    pub fn pulse_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if visible {
+            self.pulse_prepare(true, cx);
+            if self.pulse.deck.is_none() {
+                return;
+            }
         }
         if self.pulse.showing == visible {
             return;
@@ -136,6 +185,7 @@ impl Shell {
         let view = &self.pulse;
         if let Some(deck) = &view.deck {
             deck.set_visible(view.showing, CONSUMER, view.interval(), view.thermals_open);
+            deck.set_visible(view.bar_on, BAR, view.settings.interval(), false);
         }
     }
 
@@ -247,6 +297,156 @@ impl Shell {
         }
         cx.notify();
     }
+}
+
+// MARK: The top bar
+
+/// The room a clock takes in the top bar, in points: its time, its city, its padding.
+pub fn bar_clock_width(face: &ClockFace, now: i64) -> f32 {
+    21.0 + face.hour_minute(now).chars().count() as f32 * 7.8 + 6.0 + (face.city.chars().count() as f32 * 6.5).min(110.0)
+}
+
+/// The room a reading takes in the top bar: its glyph, the widest value it can show, the gap.
+pub fn bar_stat_width(stat: Stat) -> f32 {
+    22.0 + stat.widest().chars().count() as f32 * 7.4
+}
+
+/// How many of `widths` fit in `room`, in order.
+pub fn bar_fit(widths: &[f32], room: f32) -> usize {
+    let mut used = 0.0;
+    widths
+        .iter()
+        .take_while(|width| {
+            used += **width;
+            used <= room
+        })
+        .count()
+}
+
+/// The clocks the top bar shows, when the deck's tab is on and the setting asks for them.
+pub fn bar_faces(shell: &Shell) -> Vec<ClockFace> {
+    let on = shell.snapshot.available.contains(&baboon_core::window::MainView::PulseDeck) && shell.pulse.asked;
+    if on && shell.pulse.settings.show_clocks_in_toolbar {
+        ClockFace::faces(&shell.pulse.settings)
+    } else {
+        Vec::new()
+    }
+}
+
+/// The readings the top bar shows, in the deck's own order.
+pub fn bar_stats(shell: &Shell) -> Vec<Stat> {
+    if shell.snapshot.available.contains(&baboon_core::window::MainView::PulseDeck) {
+        shell.pulse.settings.toolbar_stats.clone()
+    } else {
+        Vec::new()
+    }
+}
+
+fn bar_capsule(palette: &Palette, id: &'static str) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(pt(28.0))
+        .rounded_full()
+        .bg(palette.primary(0.06))
+        .border_1()
+        .border_color(palette.primary(0.12))
+        .cursor_pointer()
+        .hover(|style| style.bg(palette.primary(0.1)))
+}
+
+/// The clocks strip: the main clock in the accent, then the pinned cities; a click opens the deck.
+pub fn bar_clocks(shell: &Shell, faces: &[ClockFace], cx: &mut Context<Shell>) -> gpui::Stateful<Div> {
+    let palette = &shell.palette;
+    let now = shell.pulse.now() as i64;
+    let mut strip = bar_capsule(palette, "bar-clocks");
+    for (index, face) in faces.iter().enumerate() {
+        if index > 0 {
+            strip = strip.child(div().flex_none().w(gpui::px(1.0)).h(pt(14.0)).bg(palette.primary(0.12)));
+        }
+        strip = strip.child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(pt(6.0))
+                .px(pt(10.0))
+                .child(
+                    div()
+                        .text_size(pt(13.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(if index == 0 { palette.accent } else { palette.text() })
+                        .child(face.hour_minute(now)),
+                )
+                .child(
+                    div()
+                        .max_w(pt(110.0))
+                        .truncate()
+                        .text_size(pt(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette.secondary())
+                        .child(face.city.clone()),
+                ),
+        );
+    }
+    strip.on_click(cx.listener(|this, _, window, cx| this.run(Act::ShowMainView(baboon_core::window::MainView::PulseDeck), window, cx)))
+}
+
+fn bar_glyph(stat: Stat) -> &'static str {
+    match stat {
+        Stat::Cpu => "cpu",
+        Stat::Memory => "memory",
+        Stat::Storage => "drive",
+        Stat::Temperature => "thermometer",
+        Stat::Gpu => "layers",
+        Stat::Bluetooth => "battery",
+    }
+}
+
+/// The readings strip: the first `shown` as a glyph in the reading's colour and its value, the
+/// rest behind "+N" in the colour of the worst of them; a click opens the deck.
+pub fn bar_readings(shell: &Shell, stats: &[Stat], shown: usize, cx: &mut Context<Shell>) -> gpui::Stateful<Div> {
+    let palette = &shell.palette;
+    let snapshot = &shell.pulse.state.snapshot;
+    let limits = &shell.pulse.limits;
+    let mut strip = bar_capsule(palette, "bar-readings").gap(pt(8.0)).px(pt(8.0));
+    for stat in stats.iter().take(shown) {
+        let level = snapshot.level(*stat, limits);
+        strip = strip.child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(pt(3.0))
+                .child(icon(bar_glyph(*stat)).size(pt(11.0)).text_color(level_colour(palette, level).unwrap_or(palette.secondary())))
+                .child(
+                    div()
+                        .text_size(pt(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(if level == Level::Alert { palette.red() } else { palette.text() })
+                        .child(snapshot.value(*stat).unwrap_or_else(|| "—".into())),
+                ),
+        );
+    }
+    let left = stats.len().saturating_sub(shown);
+    if left > 0 {
+        let worst = stats.iter().skip(shown).map(|stat| snapshot.level(*stat, limits)).max().unwrap_or(Level::Unknown);
+        strip = strip.child(
+            div()
+                .flex_none()
+                .text_size(pt(11.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(if worst >= Level::Warn {
+                    level_colour(palette, worst).unwrap_or(palette.secondary())
+                } else {
+                    palette.secondary()
+                })
+                .child(format!("+{left}")),
+        );
+    }
+    strip.on_click(cx.listener(|this, _, window, cx| this.run(Act::ShowMainView(baboon_core::window::MainView::PulseDeck), window, cx)))
 }
 
 // MARK: Drawing

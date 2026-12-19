@@ -1032,6 +1032,7 @@ impl Shell {
                 // The deck samples only while its page is the one on screen.
                 let on_pulse = self.selection.workbench.is_none() && self.selection.main_view == MainView::PulseDeck;
                 self.pulse_visible(on_pulse, cx);
+                self.pulse_bar_tick(cx);
                 self.reviews_tick(cx);
                 // Locked, a docked window another hand moved is put back at the next look.
                 let on_docked =

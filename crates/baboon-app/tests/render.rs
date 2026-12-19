@@ -2919,6 +2919,36 @@ fn the_pulse_deck_reads_while_it_shows_and_pauses_when_it_does_not() {
     window.update(|shell, cx| shell.pulse_read(cx));
     window.picture("pulse-deck");
 
+    // The top bar: the deck's clocks after the project, and, once readouts are chosen in
+    // Settings, the readings before the zoom; the deck goes on sampling for them when its
+    // page is not the one showing.
+    use baboon_app::settings::SettingsAct;
+    use baboon_core::pulse::Stat;
+    window.run(baboon_app::Act::Tick);
+    assert_eq!(window.read(|shell| (baboon_app::pulse::bar_faces(shell).len(), baboon_app::pulse::bar_stats(shell).len())), (1, 0));
+    window.run(baboon_app::Act::Settings(SettingsAct::Set {
+        path: vec!["pulseDeck".into(), "toolbarStats".into()],
+        value: json!(["cpu", "memory", "temperature"]),
+    }));
+    window.run(baboon_app::Act::Settings(SettingsAct::Set {
+        path: vec!["pulseDeck".into(), "worldTimeZoneIDs".into()],
+        value: json!(["Asia/Tokyo"]),
+    }));
+    assert_eq!(window.read(|shell| baboon_app::pulse::bar_stats(shell)), vec![Stat::Cpu, Stat::Memory, Stat::Temperature]);
+    assert_eq!(window.read(|shell| baboon_app::pulse::bar_faces(shell).len()), 2, "the main clock and the pinned city");
+    window.run(baboon_app::Act::ShowMainView(MainView::Pods));
+    window.run(baboon_app::Act::Tick);
+    let before = reads.load(std::sync::atomic::Ordering::SeqCst);
+    window.until("a reading for the bar", |_| reads.load(std::sync::atomic::Ordering::SeqCst) > before + 1);
+    window.run(baboon_app::Act::Tick);
+    assert!(window.read(|shell| shell.pulse.state.snapshot.value(Stat::Cpu).is_some()));
+    window.picture("topbar-pulse");
+    // With no readout chosen and the page away, nothing is sampled.
+    window.run(baboon_app::Act::Settings(SettingsAct::Set { path: vec!["pulseDeck".into(), "toolbarStats".into()], value: json!([]) }));
+    window.run(baboon_app::Act::Tick);
+    window.until("the deck to rest", |shell| shell.pulse.deck.as_ref().is_some_and(|deck| !deck.state().monitoring));
+    window.run(baboon_app::Act::ShowMainView(MainView::PulseDeck));
+
     // The display's choices are the engine's settings.
     window.run(baboon_app::Act::Pulse(PulseAct::DisplayMenu));
     assert_eq!(window.read(|shell| shell.menu.as_ref().map(|menu| menu.items.len())), Some(8));
