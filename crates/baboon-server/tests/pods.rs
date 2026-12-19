@@ -102,7 +102,7 @@ impl Drop for Fixture {
 fn a_pod_is_a_worktree_per_repository_on_one_branch() {
     let mut f = Fixture::new("create");
     let made = f.call("create_pod", json!({ "name": "Fix the login flow" })).unwrap();
-    assert_eq!(made["failed"], false);
+    assert_eq!(made["failed"], false, "{made}");
     assert_eq!(made["pod"]["slug"], "fix-the-login-flow");
     assert_eq!(made["pod"]["branch"], "fix-the-login-flow");
     assert_eq!(made["steps"][0]["repo"], "api");

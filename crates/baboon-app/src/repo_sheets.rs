@@ -32,6 +32,13 @@ pub enum RepoAct {
     Create,
     /// Clones "owner/name" into the project.
     Clone(String),
+    /// Opens the sheet that publishes a repository with no remote.
+    PublishExisting {
+        project: uuid::Uuid,
+        name: String,
+    },
+    /// The published repository's page on GitHub.
+    OpenPublished,
 }
 
 /// One step of the operation, as the engine answered it.
@@ -63,9 +70,23 @@ pub struct Explore {
     pub cloning: Option<String>,
 }
 
+/// Publishing a repository that is on this Mac only.
+pub struct PublishRepo {
+    pub project: uuid::Uuid,
+    pub name: String,
+    pub path: String,
+    pub description: Entity<TextInput>,
+    pub owners: Option<Result<Vec<Owner>, String>>,
+    pub owner: Option<String>,
+    pub private: bool,
+    /// Its page on GitHub, once it is there.
+    pub url: Option<String>,
+}
+
 pub enum Kind {
     New(NewRepo),
     Explore(Explore),
+    Publish(PublishRepo),
 }
 
 pub struct RepoSheet {
@@ -118,7 +139,7 @@ impl Shell {
                 cx.notify();
             }
             InputEvent::Submitted(_) => {
-                if matches!(this.repo_sheet.as_ref().map(|sheet| &sheet.kind), Some(Kind::New(_))) {
+                if matches!(this.repo_sheet.as_ref().map(|sheet| &sheet.kind), Some(Kind::New(_) | Kind::Publish(_))) {
                     this.run(Act::Repo(RepoAct::Create), window, cx);
                 }
             }
@@ -177,20 +198,68 @@ impl Shell {
                     },
                 );
             }
+            RepoAct::PublishExisting { project, name } => {
+                let Some(path) = self.snapshot.projects.iter().find(|each| each.id == project).map(|each| each.repo_path(&name)) else {
+                    return;
+                };
+                let (description, on_description) = self.repo_field("Description — optional, shown on GitHub", window, cx);
+                window.focus(&gpui::Focusable::focus_handle(description.read(cx), cx), cx);
+                self.repo_sheet = Some(RepoSheet {
+                    kind: Kind::Publish(PublishRepo {
+                        project,
+                        name,
+                        path,
+                        description,
+                        owners: None,
+                        owner: None,
+                        private: true,
+                        url: None,
+                    }),
+                    working: false,
+                    problem: None,
+                    steps: Vec::new(),
+                    _subscriptions: vec![on_description],
+                });
+                // Who it can be made under is asked at once: there is nothing else to choose first.
+                self.ask_then(
+                    cx,
+                    |api| api.github_owners(),
+                    |shell, owners, cx| {
+                        if let Some(RepoSheet { kind: Kind::Publish(publish), .. }) = &mut shell.repo_sheet {
+                            if let Ok(owners) = &owners {
+                                publish.owner = owners.first().map(|owner| owner.login.clone());
+                            }
+                            publish.owners = Some(owners);
+                            cx.notify();
+                        }
+                    },
+                );
+            }
+            RepoAct::OpenPublished => {
+                if let Some(RepoSheet { kind: Kind::Publish(PublishRepo { url: Some(url), .. }), .. }) = &self.repo_sheet {
+                    let url = url.clone();
+                    self.run(Act::OpenUrl(url), window, cx);
+                }
+                return;
+            }
             RepoAct::Cancel => {
                 if !self.repo_sheet.as_ref().is_some_and(|sheet| sheet.working) {
                     self.repo_sheet = None;
                 }
             }
             RepoAct::PickOwner => {
-                let Some(RepoSheet { kind: Kind::New(new), .. }) = &self.repo_sheet else { return };
-                let Some(Ok(owners)) = &new.owners else { return };
+                let (owners, chosen) = match self.repo_sheet.as_ref().map(|sheet| &sheet.kind) {
+                    Some(Kind::New(new)) => (&new.owners, &new.owner),
+                    Some(Kind::Publish(publish)) => (&publish.owners, &publish.owner),
+                    _ => return,
+                };
+                let Some(Ok(owners)) = owners else { return };
                 let items = owners
                     .iter()
                     .map(|owner| {
                         MenuItem::checked(
                             owner.login.clone(),
-                            new.owner.as_deref() == Some(owner.login.as_str()),
+                            chosen.as_deref() == Some(owner.login.as_str()),
                             Act::Repo(RepoAct::Owner(owner.login.clone())),
                         )
                     })
@@ -198,6 +267,7 @@ impl Shell {
                 self.open_menu(window.mouse_position(), items, cx);
                 return;
             }
+            RepoAct::Create if matches!(self.repo_sheet.as_ref().map(|sheet| &sheet.kind), Some(Kind::Publish(_))) => self.publish_repo(cx),
             RepoAct::Create => self.create_repo(cx),
             RepoAct::Clone(repo) => self.clone_repo(repo, cx),
             change => {
@@ -214,6 +284,8 @@ impl Shell {
                     }
                     (Kind::New(new), RepoAct::Owner(login)) => new.owner = Some(login),
                     (Kind::New(new), RepoAct::Private(private)) => new.private = private,
+                    (Kind::Publish(publish), RepoAct::Owner(login)) => publish.owner = Some(login),
+                    (Kind::Publish(publish), RepoAct::Private(private)) => publish.private = private,
                     _ => {}
                 }
                 if ask_owners {
@@ -305,6 +377,48 @@ impl Shell {
             cx,
             move |api| api.call_tool("create_repo", &args(asked)),
             move |shell, answer, cx| shell.repo_finished(answer, Some(project), cx),
+        );
+    }
+
+    /// Publishes the repository the sheet is about. Its steps stay on the sheet either way:
+    /// done, the sheet offers its page on GitHub.
+    fn publish_repo(&mut self, cx: &mut Context<Self>) {
+        let Some(sheet) = &mut self.repo_sheet else { return };
+        let Kind::Publish(publish) = &sheet.kind else { return };
+        if sheet.working || publish.url.is_some() {
+            return;
+        }
+        let Some(owner) = publish.owner.clone() else {
+            sheet.problem = Some("GitHub has not said who you can create under yet.".into());
+            cx.notify();
+            return;
+        };
+        let (project, name, private) = (publish.project, publish.name.clone(), publish.private);
+        let description = publish.description.read(cx).text().trim().to_string();
+        sheet.working = true;
+        sheet.problem = None;
+        sheet.steps.clear();
+        cx.notify();
+        self.ask_then(
+            cx,
+            move |api| api.publish_repository(project, &name, &owner, private, &description),
+            |shell, answer, cx| {
+                let Some(sheet) = &mut shell.repo_sheet else { return };
+                sheet.working = false;
+                match answer {
+                    Err(why) => sheet.problem = Some(why),
+                    Ok(answer) => {
+                        sheet.steps = steps_of(&answer);
+                        if answer["failed"].as_bool().unwrap_or(false) {
+                            sheet.problem = Some("Publishing did not finish.".into());
+                        }
+                        if let Kind::Publish(publish) = &mut sheet.kind {
+                            publish.url = answer["github_url"].as_str().map(str::to_string);
+                        }
+                    }
+                }
+                cx.notify();
+            },
         );
     }
 
@@ -426,38 +540,7 @@ fn new_repo(shell: &Shell, sheet: &RepoSheet, new: &NewRepo, cx: &mut Context<Sh
             .on_click(act(cx, RepoAct::Publish)),
         );
     if new.publish {
-        let owner: AnyElement = match &new.owners {
-            None => div()
-                .text_size(pt(12.0))
-                .text_color(palette.secondary())
-                .child("Asking GitHub who you can create under…")
-                .into_any_element(),
-            Some(Err(why)) => div().text_size(pt(12.0)).text_color(palette.red()).child(why.clone()).into_any_element(),
-            Some(Ok(_)) => div()
-                .flex()
-                .items_center()
-                .gap(pt(8.0))
-                .child(
-                    div()
-                        .id("repo-owner")
-                        .flex()
-                        .items_center()
-                        .gap(pt(6.0))
-                        .h(pt(28.0))
-                        .px(pt(10.0))
-                        .rounded(pt(6.0))
-                        .border_1()
-                        .border_color(palette.primary(0.14))
-                        .bg(palette.primary(0.04))
-                        .cursor_pointer()
-                        .child(new.owner.clone().unwrap_or_else(|| "Owner".into()))
-                        .child(icon("chevron-down").size(pt(10.0)).text_color(palette.tertiary()))
-                        .on_click(act(cx, RepoAct::PickOwner)),
-                )
-                .child(pill_button(palette, "repo-private", Some("lock"), "Private", new.private).on_click(act(cx, RepoAct::Private(true))))
-                .child(pill_button(palette, "repo-public", None, "Public", !new.private).on_click(act(cx, RepoAct::Private(false))))
-                .into_any_element(),
-        };
+        let owner = owner_row(palette, &new.owners, &new.owner, new.private, cx);
         body = body.child(div().pl(pt(24.0)).child(owner));
     }
     body = body.children(steps(palette, sheet));
@@ -491,6 +574,116 @@ fn new_repo(shell: &Shell, sheet: &RepoSheet, new: &NewRepo, cx: &mut Context<Sh
                         .when(sheet.working, |this| this.opacity(0.5))
                         .when(!sheet.working, |this| this.on_click(act(cx, RepoAct::Create))),
                 ),
+        )
+        .into_any_element()
+}
+
+/// Who the repository is made under and who can see it: asked of GitHub, then chosen.
+fn owner_row(
+    palette: &Palette,
+    owners: &Option<Result<Vec<Owner>, String>>,
+    owner: &Option<String>,
+    private: bool,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    match owners {
+        None => {
+            div().text_size(pt(12.0)).text_color(palette.secondary()).child("Asking GitHub who you can create under…").into_any_element()
+        }
+        Some(Err(why)) => div().text_size(pt(12.0)).text_color(palette.red()).child(why.clone()).into_any_element(),
+        Some(Ok(_)) => div()
+            .flex()
+            .items_center()
+            .gap(pt(8.0))
+            .child(
+                div()
+                    .id("repo-owner")
+                    .flex()
+                    .items_center()
+                    .gap(pt(6.0))
+                    .h(pt(28.0))
+                    .px(pt(10.0))
+                    .rounded(pt(6.0))
+                    .border_1()
+                    .border_color(palette.primary(0.14))
+                    .bg(palette.primary(0.04))
+                    .cursor_pointer()
+                    .child(owner.clone().unwrap_or_else(|| "Owner".into()))
+                    .child(icon("chevron-down").size(pt(10.0)).text_color(palette.tertiary()))
+                    .on_click(act(cx, RepoAct::PickOwner)),
+            )
+            .child(pill_button(palette, "repo-private", Some("lock"), "Private", private).on_click(act(cx, RepoAct::Private(true))))
+            .child(pill_button(palette, "repo-public", None, "Public", !private).on_click(act(cx, RepoAct::Private(false))))
+            .into_any_element(),
+    }
+}
+
+fn publish(shell: &Shell, sheet: &RepoSheet, publish: &PublishRepo, cx: &mut Context<Shell>) -> AnyElement {
+    let palette = &shell.palette;
+    let done = publish.url.is_some();
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap(pt(12.0))
+        .px(pt(20.0))
+        .py(pt(16.0))
+        .child(
+            div()
+                .truncate()
+                .font_family(crate::terminal::FONT)
+                .text_size(pt(11.5))
+                .text_color(palette.secondary())
+                .child(publish.path.clone()),
+        )
+        .child(div().text_size(pt(11.5)).text_color(palette.secondary()).child(format!(
+            "{} has no remote. Publishing makes it on GitHub, points origin at it, pushes the branch its main checkout is on and records that branch as origin’s default.",
+            publish.name
+        )))
+        .child(div().flex().flex_col().gap(pt(5.0)).child(label(palette, "Description")).child(boxed(palette, &publish.description)))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(pt(5.0))
+                .child(label(palette, "On GitHub"))
+                .child(owner_row(palette, &publish.owners, &publish.owner, publish.private, cx)),
+        )
+        .children(steps(palette, sheet));
+    let ready = matches!(publish.owners, Some(Ok(_))) && publish.owner.is_some() && !sheet.working;
+    card(palette, "publish-repo-sheet", 540.0)
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(pt(8.0))
+                .px(pt(20.0))
+                .pt(pt(16.0))
+                .child(div().text_size(pt(15.0)).font_weight(FontWeight::SEMIBOLD).child("Publish to GitHub"))
+                .child(div().flex_1())
+                .child(div().text_size(pt(12.5)).text_color(palette.secondary()).child(publish.name.clone())),
+        )
+        .child(div().id("publish-repo-scroll").flex_1().min_h_0().overflow_y_scroll().child(body))
+        .child(
+            foot(palette)
+                .child(div().flex_1())
+                .when(done, |this| {
+                    this.child(
+                        pill_button(palette, "publish-open", None, "Open on GitHub", false).on_click(act(cx, RepoAct::OpenPublished)),
+                    )
+                    .child(pill_button(palette, "publish-done", None, "Done", true).on_click(act(cx, RepoAct::Cancel)))
+                })
+                .when(!done, |this| {
+                    this.child(
+                        pill_button(palette, "repo-cancel", None, if sheet.steps.is_empty() { "Cancel" } else { "Close" }, false)
+                            .on_click(act(cx, RepoAct::Cancel)),
+                    )
+                    .child(
+                        pill_button(palette, "publish-go", None, if sheet.working { "Publishing…" } else { "Publish" }, true)
+                            .when(!ready, |this| this.opacity(0.5))
+                            .when(ready, |this| this.on_click(act(cx, RepoAct::Create))),
+                    )
+                }),
         )
         .into_any_element()
 }
@@ -612,6 +805,7 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
     let content = match &sheet.kind {
         Kind::New(new) => new_repo(shell, sheet, new, cx),
         Kind::Explore(found) => explore(shell, sheet, found, cx),
+        Kind::Publish(found) => publish(shell, sheet, found, cx),
     };
     Some(
         div()

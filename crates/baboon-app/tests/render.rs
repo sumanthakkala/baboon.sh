@@ -3637,8 +3637,9 @@ fn repos_stand_in(base: &std::path::Path) -> baboon_core::http::standin::StandIn
                 ),
             ),
             ("GET", "/repos/acme/lib") => (200, "application/json", describe("acme/lib", "")),
-            ("POST", "/user/repos") if body["name"] == "fresh" => {
-                let bare = remotes.join("fresh.git");
+            ("POST", "/user/repos") if body["name"] == "fresh" || body["name"] == "web" => {
+                let name = body["name"].as_str().unwrap_or_default().to_string();
+                let bare = remotes.join(format!("{name}.git"));
                 let made = std::process::Command::new("git")
                     .args(["init", "-q", "--bare"])
                     .arg(&bare)
@@ -3646,7 +3647,7 @@ fn repos_stand_in(base: &std::path::Path) -> baboon_core::http::standin::StandIn
                     .map(|s| s.success())
                     .unwrap_or(false);
                 assert!(made, "the stand-in makes a bare repository");
-                (201, "application/json", describe("someone/fresh", ""))
+                (201, "application/json", describe(&format!("someone/{name}"), ""))
             }
             _ => (404, "application/json", r#"{"message":"Not Found"}"#.into()),
         }
@@ -3707,7 +3708,7 @@ fn a_repository_is_made_or_cloned_from_its_sheet_and_ends_in_a_pod() {
         Kind::Explore(found) => {
             found.repos.clone().unwrap().unwrap().iter().map(|repo| repo["repo"].as_str().unwrap().to_string()).collect::<Vec<_>>()
         }
-        Kind::New(_) => Vec::new(),
+        _ => Vec::new(),
     });
     assert_eq!(listed, ["acme/lib", "acme/billing", "someone/copy"]);
     window.picture("explore-github");
@@ -3719,6 +3720,40 @@ fn a_repository_is_made_or_cloned_from_its_sheet_and_ends_in_a_pod() {
     window.until("the project to know it", |shell| {
         shell.snapshot.selected().is_some_and(|project| project.repos.iter().any(|repo| repo.name == "lib"))
     });
+
+    // Publish to GitHub: a repository with no remote is made there, origin pointed at it and
+    // its branch pushed; the sheet keeps the steps and offers its page.
+    let project = uuid::Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap();
+    assert!(window.read(|shell| shell.snapshot.repos.iter().any(|group| group.local_only.contains("web"))), "web has no remote");
+    window.run(baboon_app::Act::Repo(RepoAct::PublishExisting { project, name: "web".into() }));
+    window.until(
+        "who it can be made under",
+        |shell| matches!(&shell.repo_sheet.as_ref().unwrap().kind, Kind::Publish(publish) if publish.owner.as_deref() == Some("someone")),
+    );
+    window.run(baboon_app::Act::Repo(RepoAct::Private(false)));
+    window.picture("publish-repository");
+    window.run(baboon_app::Act::Repo(RepoAct::Create));
+    window.until(
+        "its page on GitHub",
+        |shell| matches!(&shell.repo_sheet.as_ref().map(|sheet| &sheet.kind), Some(Kind::Publish(publish)) if publish.url.is_some()),
+    );
+    let (url, steps, problem) = window.read(|shell| {
+        let sheet = shell.repo_sheet.as_ref().unwrap();
+        let Kind::Publish(publish) = &sheet.kind else { panic!("the publish sheet") };
+        (
+            publish.url.clone(),
+            sheet.steps.iter().map(|step| (step.title.clone(), step.status.clone())).collect::<Vec<_>>(),
+            sheet.problem.clone(),
+        )
+    });
+    assert_eq!(url.as_deref(), Some("https://github.com/someone/web"));
+    assert_eq!(problem, None, "{steps:?}");
+    assert_eq!(steps[0], ("Create someone/web on GitHub (public)".to_string(), "done".to_string()));
+    let origin = git(&base.join("proj/web"), &["remote", "get-url", "origin"]);
+    assert_eq!(origin.trim(), base.join("remotes/web.git").to_str().unwrap());
+    window.picture("publish-repository-done");
+    window.run(baboon_app::Act::Repo(RepoAct::Cancel));
+    window.until("no longer local only", |shell| !shell.snapshot.repos.iter().any(|group| group.local_only.contains("web")));
     let _ = std::fs::remove_dir_all(&base);
 }
 

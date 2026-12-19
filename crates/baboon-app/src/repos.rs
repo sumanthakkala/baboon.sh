@@ -278,11 +278,39 @@ fn card(shell: &Shell, group: &RepoGroup, entry: &Entry, cx: &mut Context<Shell>
         .border_color(palette.primary(0.08))
         .child(icon("box").size(pt(14.0)).text_color(palette.accent))
         .child(div().flex_none().text_size(pt(14.0)).font_weight(FontWeight::SEMIBOLD).child(name.clone()));
+    // Where it is, beside its name.
+    band = band.child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .font_family(crate::terminal::FONT)
+            .text_size(pt(11.0))
+            .text_color(palette.tertiary())
+            .child(group.project.repo_path(&name)),
+    );
     if group.local_only.contains(&name) {
-        band = band.child(chip("Local only", palette.orange()));
+        band = band.child(
+            div()
+                .id(SharedString::from(format!("local-only-{project}-{name}")))
+                .flex_none()
+                .child(chip("Local only", palette.orange()))
+                .tip(palette, "No remote: this repository is on this Mac only"),
+        );
+        // Nothing to publish before the first scan has found its checkout.
+        if !entry.worktrees.is_empty() {
+            let publish_name = name.clone();
+            band = band.child(
+                pill_button(palette, SharedString::from(format!("publish-{project}-{name}")), None, "Publish to GitHub…", false)
+                    .tip(palette, format!("Make {name} on GitHub, point origin at it and push"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let act = crate::repo_sheets::RepoAct::PublishExisting { project, name: publish_name.clone() };
+                        this.run(Act::Repo(act), window, cx)
+                    })),
+            );
+        }
     }
     band = band
-        .child(div().flex_1())
         .child(
             div()
                 .flex_none()
@@ -344,10 +372,25 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             "box",
             "No repositories",
             &format!(
-                "No git repositories were found directly inside {}. Create the first one here, or point the project at a different folder.",
+                "No git repositories were found directly inside {}. Create the first one here — locally, or on GitHub as well — or point the project at a different folder.",
                 project.root_path
             ),
-            None,
+            Some({
+                let id = project.id;
+                div()
+                    .flex()
+                    .gap(pt(8.0))
+                    .child(pill_button(palette, "empty-new-repo", Some("plus"), "New Repository…", true).on_click(cx.listener(
+                        |this, _, window, cx| this.run(Act::Repo(crate::repo_sheets::RepoAct::New), window, cx),
+                    )))
+                    .child(pill_button(palette, "empty-clone-repo", Some("arrow-down"), "Clone from GitHub…", false).on_click(cx.listener(
+                        |this, _, window, cx| this.run(Act::Repo(crate::repo_sheets::RepoAct::Explore), window, cx),
+                    )))
+                    .child(pill_button(palette, "empty-edit-project", None, "Edit Project…", false).on_click(cx.listener(
+                        move |this, _, window, cx| this.run(Act::Project(crate::project_sheet::ProjectAct::Edit(id)), window, cx),
+                    )))
+                    .into_any_element()
+            }),
         )
         .size_full();
     }

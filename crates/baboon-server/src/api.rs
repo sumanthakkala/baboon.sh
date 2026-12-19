@@ -2013,6 +2013,31 @@ impl Api {
         Ok(answer)
     }
 
+    /// Publishes a repository that has no `origin`: made on GitHub under `owner`, origin pointed
+    /// at it, the branch its main checkout is on pushed and recorded as origin's default. The
+    /// answer has the steps as `create_repo`'s does.
+    pub fn publish_repository(
+        &mut self,
+        project: Uuid,
+        repo: &str,
+        owner: &str,
+        private: bool,
+        description: &str,
+    ) -> Result<Value, String> {
+        let owners = self.github_owners().map_err(|e| format!("GitHub: {e}"))?;
+        let owner = owners.iter().find(|o| o.login.to_lowercase() == owner.to_lowercase()).ok_or_else(|| {
+            let known: Vec<&str> = owners.iter().map(|o| o.login.as_str()).collect();
+            format!("{owner} is not an owner this GitHub token can create under; owners: {}", known.join(", "))
+        })?;
+        let target =
+            GitHubTarget { owner: owner.login.clone(), is_organization: owner.is_organization, is_private: private, use_ssh: false };
+        let client = self.github()?;
+        let result = self.engine.publish_repo(project, repo, &target, description, &|name, owner, description, is_private| {
+            client.create_repository(name, owner, description, is_private).map_err(|e| e.message)
+        });
+        Ok(self.repo_answer(&result, repo))
+    }
+
     /// The pod a `create_repo` call asks for: "First steps" unless told otherwise.
     fn pod_plan(args: &Args) -> Result<Option<(String, String)>, String> {
         if flag(args, "no_pod", false) || args.get("pod") == Some(&Value::Bool(false)) {
