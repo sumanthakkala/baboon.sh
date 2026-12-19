@@ -68,6 +68,41 @@ pub const ROW: f32 = 19.0;
 /// line) is cut on screen, and its file is not typed into: see `too_wide`.
 pub const LINE_LIMIT: usize = 20_000;
 const TAB: &str = "    ";
+/// The minimap, as Monaco draws it at its first scale: a strip at the right, a row of the text
+/// two pixels tall, a column three quarters of one, as far as 120 columns.
+const MINIMAP_ROW: f32 = 2.0;
+const MINIMAP_COLUMN: f32 = 0.75;
+const MINIMAP_COLUMNS: usize = 120;
+const MINIMAP_WIDTH: f32 = MINIMAP_COLUMN * MINIMAP_COLUMNS as f32;
+/// How wide the text has to be, the minimap aside, for the minimap to be drawn at all.
+const MINIMAP_LEAST_TEXT: f32 = 320.0;
+
+/// A stretch of a row in the minimap: where it starts and how long it is, in columns, and what
+/// it is coloured as (`None`, the text's own colour).
+#[derive(Clone, Copy)]
+struct Block {
+    row: u32,
+    column: u16,
+    columns: u16,
+    kind: Option<Kind>,
+}
+
+/// What a minimap's blocks were built from: the text's edit count, the folds, the wrap width,
+/// and the rows.
+type MinimapKey = (u64, u64, Option<usize>, usize, usize);
+
+/// The minimap as the last frame laid it out, for the mouse.
+#[derive(Clone)]
+struct MinimapMetrics {
+    left: Pixels,
+    /// The first row it shows.
+    first: usize,
+    /// How far the slider moves for each pixel the text scrolls: the slider's place is this
+    /// times the scroll.
+    per_scroll: f32,
+    slider_top: Pixels,
+    slider_height: Pixels,
+}
 
 /// The keys an editor answers, bound once when the app starts.
 pub fn bind(cx: &mut App) {
@@ -260,6 +295,7 @@ struct Metrics {
     font: Font,
     font_size: Pixels,
     advance: Pixels,
+    minimap: Option<MinimapMetrics>,
 }
 
 pub struct Editor {
@@ -306,6 +342,16 @@ pub struct Editor {
     regions: Option<(u64, Vec<fold::Region>)>,
     /// The pointer is over the numbers: the fold marks show.
     gutter_hover: bool,
+    /// The minimap at the right, as Monaco's (on unless a holder says otherwise; drawn only
+    /// where the pane is wide enough to spare it).
+    pub minimap: bool,
+    /// The pointer is over the minimap: its slider shows.
+    minimap_hover: bool,
+    /// The slider is being dragged, held this far below its top.
+    minimap_drag: Option<Pixels>,
+    /// The minimap's blocks for the rows it last drew, and what they were drawn from: the text's
+    /// edit count, the folds, the wrap width, the rows. Built again when any of these changes.
+    minimap_blocks: Option<(MinimapKey, std::rc::Rc<Vec<Block>>)>,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
@@ -404,6 +450,10 @@ impl Editor {
             fold_generation: 0,
             regions: None,
             gutter_hover: false,
+            minimap: true,
+            minimap_hover: false,
+            minimap_drag: None,
+            minimap_blocks: None,
         }
     }
 
@@ -869,6 +919,65 @@ impl Editor {
             Some(wrap::Layout::new(lines.into_iter(), self.buffer.text(), columns, &hidden, self.buffer.edits, self.fold_generation));
     }
 
+    // MARK: The minimap
+
+    /// The minimap's blocks for rows `first..last`: each row's runs of characters that are not
+    /// space, cut where their colour changes, as far as the minimap's columns.
+    fn minimap_blocks(&mut self, first: usize, last: usize) -> std::rc::Rc<Vec<Block>> {
+        let key = (self.buffer.edits, self.fold_generation, self.laid_out().and_then(|layout| layout.columns), first, last);
+        if let Some((kept, blocks)) = &self.minimap_blocks {
+            if *kept == key {
+                return blocks.clone();
+            }
+        }
+        let rows: Vec<wrap::Row> = (first..last).map(|row| self.row(row)).collect();
+        let (first_line, last_line) = match (rows.first(), rows.last()) {
+            (Some(top), Some(bottom)) => (top.line, bottom.line + 1),
+            _ => (0, 0),
+        };
+        let spans: Vec<Vec<Span>> = match self.states_through(last_line) {
+            Some((language, states)) => {
+                let states = states[first_line.min(states.len())..].to_vec();
+                (first_line..last_line).zip(states).map(|(line, state)| language.line(cut(self.buffer.line(line)), state).0).collect()
+            }
+            None => Vec::new(),
+        };
+        let mut blocks = Vec::new();
+        for (index, row) in rows.iter().enumerate() {
+            let text = &self.buffer.text()[row.range.clone()];
+            let into = row.range.start - self.buffer.line_start(row.line);
+            let spans = spans.get(row.line - first_line).map(|spans| spans_within(spans, into..into + text.len())).unwrap_or_default();
+            let (mut column, mut run, mut next) = (0usize, None::<(usize, Option<Kind>)>, 0usize);
+            let mut flush = |run: &mut Option<(usize, Option<Kind>)>, column: usize| {
+                if let Some((start, kind)) = run.take() {
+                    if column > start {
+                        blocks.push(Block { row: index as u32, column: start as u16, columns: (column - start) as u16, kind });
+                    }
+                }
+            };
+            for (at, ch) in text.char_indices() {
+                if column >= MINIMAP_COLUMNS {
+                    break;
+                }
+                while next < spans.len() && spans[next].end <= at {
+                    next += 1;
+                }
+                let kind = spans.get(next).filter(|span| span.start <= at).map(|span| span.kind);
+                if ch.is_whitespace() {
+                    flush(&mut run, column);
+                } else if run.is_none_or(|(_, running)| running != kind) {
+                    flush(&mut run, column);
+                    run = Some((column, kind));
+                }
+                column += if ch == '\t' { TAB.len() } else { 1 };
+            }
+            flush(&mut run, column.min(MINIMAP_COLUMNS));
+        }
+        let blocks = std::rc::Rc::new(blocks);
+        self.minimap_blocks = Some((key, blocks.clone()));
+        blocks
+    }
+
     // MARK: Folds
 
     /// Where the text can fold: by heading in Markdown, by indentation in everything else. A
@@ -1263,6 +1372,19 @@ impl Editor {
         row.range.start + at
     }
 
+    /// How far the text is scrolled down, and where the minimap is drawn (its left edge, the
+    /// window's top of it, its height, and the middle of its slider), as of the last frame: for
+    /// a test to press it.
+    pub fn minimap_place(&self) -> (Pixels, Option<(Pixels, Pixels, Pixels, Pixels)>) {
+        let minimap = self.metrics.as_ref().and_then(|metrics| {
+            metrics.minimap.as_ref().map(|minimap| {
+                let slider = metrics.bounds.top() + minimap.slider_top + minimap.slider_height / 2.0;
+                (minimap.left, metrics.bounds.top(), metrics.bounds.size.height, slider)
+            })
+        });
+        (self.scroll.y, minimap)
+    }
+
     /// Where the fold mark beside a line is drawn, in the window, as of the last frame: for a
     /// test to press it, and nothing else.
     pub fn mark_center(&self, line: usize) -> Option<Point<Pixels>> {
@@ -1284,6 +1406,23 @@ impl Editor {
     }
 
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A press on the minimap: on the slider it takes hold of it; elsewhere the text goes to
+        // the rows pressed, centred, and the slider is held from its middle.
+        if let Some((metrics, minimap)) = self.metrics.as_ref().and_then(|metrics| Some((metrics, metrics.minimap.as_ref()?))) {
+            if event.position.x >= minimap.left && metrics.bounds.contains(&event.position) {
+                let y = event.position.y - metrics.bounds.top();
+                let grab = if y >= minimap.slider_top && y <= minimap.slider_top + minimap.slider_height {
+                    y - minimap.slider_top
+                } else {
+                    let row = minimap.first as f32 + f32::from(y) / MINIMAP_ROW;
+                    self.scroll.y = (metrics.line_height * row - metrics.bounds.size.height / 2.0).max(px(0.0));
+                    minimap.slider_height / 2.0
+                };
+                self.minimap_drag = Some(grab);
+                cx.notify();
+                return;
+            }
+        }
         // A press on a fold mark folds or unfolds, and puts nothing in the text.
         if let Some(row) = self.mark_at(event.position).map(|row| self.row(row)).filter(|row| row.first) {
             if self.toggle_fold(row.line) {
@@ -1302,8 +1441,11 @@ impl Editor {
         cx.notify();
     }
 
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.selecting = false;
+        if self.minimap_drag.take().is_some() {
+            cx.notify();
+        }
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1314,6 +1456,25 @@ impl Editor {
         if over != self.gutter_hover {
             self.gutter_hover = over;
             cx.notify();
+        }
+        let on_minimap = self.metrics.as_ref().is_some_and(|metrics| {
+            metrics.bounds.contains(&event.position) && metrics.minimap.as_ref().is_some_and(|minimap| event.position.x >= minimap.left)
+        });
+        if on_minimap != self.minimap_hover {
+            self.minimap_hover = on_minimap;
+            cx.notify();
+        }
+        // The slider dragged: the text follows it.
+        if let (Some(grab), Some(metrics)) = (self.minimap_drag, self.metrics.as_ref()) {
+            if event.pressed_button == Some(MouseButton::Left) {
+                if let Some(minimap) = metrics.minimap.as_ref() {
+                    let top = event.position.y - metrics.bounds.top() - grab;
+                    self.scroll.y = px((f32::from(top) / minimap.per_scroll).max(0.0));
+                    cx.notify();
+                }
+                return;
+            }
+            self.minimap_drag = None;
         }
         if self.selecting && event.pressed_button == Some(MouseButton::Left) {
             let offset = self.offset_at(event.position, window);
@@ -1479,6 +1640,8 @@ struct Frame {
     mark_color: Hsla,
     /// The ⋯ after a folded line.
     ellipses: Vec<(Point<Pixels>, ShapedLine)>,
+    /// The minimap's ground, blocks and slider, drawn over the text's right edge.
+    minimap: Vec<PaintQuad>,
 }
 
 impl Element for EditorElement {
@@ -1524,6 +1687,9 @@ impl Element for EditorElement {
         let digits = lines.to_string().len().max(3) as f32;
         let gutter = advance * (digits + 3.5);
         let (width, height) = ((bounds.size.width - gutter).max(advance), bounds.size.height);
+        // The minimap takes its strip from the text's width, where there is width to spare.
+        let show_minimap = self.editor.read(cx).minimap && width > px(MINIMAP_WIDTH + MINIMAP_LEAST_TEXT);
+        let width = if show_minimap { width - px(MINIMAP_WIDTH) } else { width };
         // Wrapped, a row holds as many columns as the text's width, less a little air at the edge.
         let columns = ((width - advance * 2.0) / advance).floor().max(8.0) as usize;
 
@@ -1562,6 +1728,50 @@ impl Element for EditorElement {
 
         let first = (scroll.y / line_height).floor() as usize;
         let last = (first + (height / line_height).ceil() as usize + 1).min(count);
+
+        // The minimap: the rows around the ones on screen, at two pixels a row. When the whole
+        // text does not fit in it, it scrolls too, in step with the text, so its first row is to
+        // its last as the text's scroll is to its furthest.
+        let mut minimap_metrics = None;
+        let mut minimap_frame = None;
+        if show_minimap {
+            let left = bounds.right() - px(MINIMAP_WIDTH);
+            let shown = (height / px(MINIMAP_ROW)).floor().max(1.0) as usize;
+            let most = (line_height * (count as f32 + 3.0) - height).max(px(0.0));
+            let over = count.saturating_sub(shown) as f32;
+            let ratio = if most > px(0.0) { scroll.y / most } else { 0.0 };
+            let first_row = (over * ratio).round() as usize;
+            let last_row = (first_row + shown).min(count);
+            let row_pixels = MINIMAP_ROW / f32::from(line_height);
+            let per_scroll = if most > px(0.0) { row_pixels - over * MINIMAP_ROW / f32::from(most) } else { row_pixels };
+            let slider_top = px(f32::from(scroll.y) * row_pixels - first_row as f32 * MINIMAP_ROW);
+            let slider_height = px(f32::from(height) * row_pixels);
+            let (blocks, hover, dragging) = self
+                .editor
+                .update(cx, |editor, _| (editor.minimap_blocks(first_row, last_row), editor.minimap_hover, editor.minimap_drag.is_some()));
+            let mut quads = Vec::with_capacity(blocks.len() + 2);
+            quads.push(fill(Bounds::new(point(left, bounds.top()), size(px(MINIMAP_WIDTH), height)), colors.ground));
+            for block in blocks.iter() {
+                let tint = block.kind.map_or(color, |kind| colors.syntax[kind as usize]);
+                quads.push(fill(
+                    Bounds::new(
+                        point(left + px(block.column as f32 * MINIMAP_COLUMN), bounds.top() + px(block.row as f32 * MINIMAP_ROW)),
+                        size(px(block.columns as f32 * MINIMAP_COLUMN), px(MINIMAP_ROW)),
+                    ),
+                    tint.opacity(0.6),
+                ));
+            }
+            // The slider over the rows on screen: shown while the pointer is over the minimap.
+            if hover || dragging {
+                quads.push(fill(
+                    Bounds::new(point(left, bounds.top() + slider_top), size(px(MINIMAP_WIDTH), slider_height)),
+                    colors.numbers.opacity(if dragging { 0.3 } else { 0.18 }),
+                ));
+            }
+            minimap_frame = Some(quads);
+            minimap_metrics =
+                Some(MinimapMetrics { left, first: first_row, per_scroll: per_scroll.max(0.0001), slider_top, slider_height });
+        }
         let rows: Vec<wrap::Row> = {
             let editor = self.editor.read(cx);
             (first..last).map(|row| editor.row(row)).collect()
@@ -1620,6 +1830,7 @@ impl Element for EditorElement {
             marks: Vec::new(),
             mark_color: colors.numbers,
             ellipses: Vec::new(),
+            minimap: minimap_frame.unwrap_or_default(),
         };
         let text_left = bounds.left() + gutter;
         let mut widest = px(0.0);
@@ -1651,7 +1862,8 @@ impl Element for EditorElement {
             let most = if wrapping { px(0.0) } else { (editor.widest + advance * 6.0 - width).max(px(0.0)) };
             editor.scroll.x = editor.scroll.x.clamp(px(0.0), most);
             scroll_x = editor.scroll.x;
-            editor.metrics = Some(Metrics { bounds, gutter, line_height, font: font.clone(), font_size, advance });
+            editor.metrics =
+                Some(Metrics { bounds, gutter, line_height, font: font.clone(), font_size, advance, minimap: minimap_metrics.clone() });
         });
 
         for (((visual, (row, (line, _))), shaped), mark) in
@@ -1770,6 +1982,9 @@ impl Element for EditorElement {
             for (origin, dots) in frame.ellipses.drain(..) {
                 let _ = dots.paint(origin, line_height, gpui::TextAlign::Left, None, window, cx);
             }
+            for quad in frame.minimap.drain(..) {
+                window.paint_quad(quad);
+            }
             for (bounds, folded) in frame.marks.drain(..) {
                 let path = if folded { "icons/chevron-right.svg" } else { "icons/chevron-down.svg" };
                 let _ = window.paint_svg(bounds, path.into(), None, gpui::TransformationMatrix::unit(), frame.mark_color, cx);
@@ -1849,8 +2064,9 @@ impl Render for Editor {
             .on_scroll(cx.listener(Self::on_scroll))
             // Leaving the text puts the fold marks away again.
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                if !hovered && this.gutter_hover {
+                if !hovered && (this.gutter_hover || this.minimap_hover) {
                     this.gutter_hover = false;
+                    this.minimap_hover = false;
                     cx.notify();
                 }
             }))

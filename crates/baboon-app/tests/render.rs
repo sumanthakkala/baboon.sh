@@ -7133,6 +7133,89 @@ fn code_folds_by_indentation_from_the_keys_and_the_marks() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// The editor's minimap, as Monaco's: a long file is drawn small at the pane's right; a press
+/// on it takes the text to the rows pressed, and the slider dragged scrolls the text with it.
+/// A narrow pane spares no room for it.
+#[test]
+fn the_minimap_shows_the_whole_file_and_moves_the_text() {
+    let folder = repository("minimap");
+    let mut code = String::new();
+    for step in 0..400 {
+        code.push_str(&format!(
+            "fn step_{step}(tries: u32) -> bool {{\n    // keep going while there are tries left\n    tries > {step}\n}}\n\n"
+        ));
+    }
+    std::fs::write(folder.join("steps.rs"), code).unwrap();
+    let (snapshot, target, path) = on_repository("cursor-dark", &folder);
+    let mut window = Driven::open(1400.0, 800.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+    let file = format!("{path}/steps.rs");
+    window.run(baboon_app::Act::OpenFile { path: file.clone(), beside: false, keep: true });
+    let at = file.clone();
+    window.until("the editor", move |shell| shell.files.editors.contains_key(&at));
+    window.settle();
+    let place = |window: &mut Driven| {
+        let at = file.clone();
+        window.update(move |shell, cx| shell.files.editors[&at].read(cx).minimap_place())
+    };
+    let (scrolled, minimap) = place(&mut window);
+    let (left, top, height, _) = minimap.expect("a wide pane draws the minimap");
+    assert_eq!(scrolled, gpui::px(0.0));
+    let press = |window: &mut Driven, kind: &str, at: gpui::Point<gpui::Pixels>| {
+        let event = match kind {
+            "down" => gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                button: gpui::MouseButton::Left,
+                position: at,
+                modifiers: Default::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            "move" => gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                position: at,
+                pressed_button: Some(gpui::MouseButton::Left),
+                modifiers: Default::default(),
+            }),
+            _ => gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                button: gpui::MouseButton::Left,
+                position: at,
+                modifiers: Default::default(),
+                click_count: 1,
+            }),
+        };
+        window.cx.update_window(window.window.into(), |_, w, cx| w.dispatch_event(event, cx)).unwrap();
+        window.settle();
+    };
+    // A press three quarters of the way down: the text goes there.
+    let x = left + gpui::px(20.0);
+    press(&mut window, "down", gpui::point(x, top + height * 0.75));
+    let (jumped, _) = place(&mut window);
+    assert!(jumped > gpui::px(2000.0), "{jumped:?}");
+    press(&mut window, "up", gpui::point(x, top + height * 0.75));
+    window.settle();
+    window.picture("editor-minimap");
+    // The slider taken where it is and dragged up: the text scrolls back up with it; dragged
+    // down, down again.
+    let slider = place(&mut window).1.unwrap().3;
+    press(&mut window, "down", gpui::point(x, slider));
+    assert_eq!(place(&mut window).0, jumped, "a press on the slider holds it, nothing moves");
+    press(&mut window, "move", gpui::point(x, slider - gpui::px(20.0)));
+    let (dragged, _) = place(&mut window);
+    assert!(dragged < jumped, "{dragged:?} after {jumped:?}");
+    press(&mut window, "move", gpui::point(x, slider + gpui::px(20.0)));
+    assert!(place(&mut window).0 > jumped);
+    press(&mut window, "up", gpui::point(x, slider));
+
+    // In a window too narrow to spare the strip, there is none.
+    drop(window);
+    let (snapshot, target, _) = on_repository("cursor-dark", &folder);
+    let mut narrow = Driven::open(640.0, 600.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+    narrow.run(baboon_app::Act::OpenFile { path: file.clone(), beside: false, keep: true });
+    let at = file.clone();
+    narrow.until("the editor", move |shell| shell.files.editors.contains_key(&at));
+    narrow.settle();
+    assert!(place(&mut narrow).1.is_none());
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 /// A picture file in a pane is decoded behind the window and no longer than 2048 pixels on its
 /// longer side, its shape kept: a large scan is not handed whole to the window.
 #[test]
