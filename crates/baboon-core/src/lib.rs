@@ -24,6 +24,7 @@ pub mod engine;
 pub mod explorer;
 pub mod file_icons;
 pub mod files;
+pub mod find;
 pub mod git;
 pub mod github;
 pub mod hang_watchdog;

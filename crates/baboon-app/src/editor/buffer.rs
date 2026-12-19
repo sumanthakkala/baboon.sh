@@ -38,6 +38,8 @@ pub struct Buffer {
     /// The first line whose text has changed since this was last asked; `usize::MAX` for none.
     /// What is kept per line (a line's syntax state) is good above it and stale from it down.
     changed_from: usize,
+    /// How many times the text has changed: what tells a list of places in it that it is old.
+    pub edits: u64,
 }
 
 fn starts_of(text: &str) -> Vec<usize> {
@@ -67,6 +69,7 @@ impl Buffer {
             redo: Vec::new(),
             indent: if tabs { "\t" } else { "    " },
             changed_from: usize::MAX,
+            edits: 0,
         }
     }
 
@@ -86,6 +89,7 @@ impl Buffer {
         self.text = text.to_string();
         self.starts = starts_of(text);
         self.changed_from = 0;
+        self.edits += 1;
         self.undo.clear();
         self.redo.clear();
         self.goal = None;
@@ -342,6 +346,7 @@ impl Buffer {
         let low = self.starts.partition_point(|start| *start <= at);
         let high = self.starts.partition_point(|start| *start <= end);
         self.changed_from = self.changed_from.min(low.saturating_sub(1));
+        self.edits += 1;
         let delta = inserted.len() as isize - removed as isize;
         for start in &mut self.starts[high..] {
             *start = (*start as isize + delta) as usize;

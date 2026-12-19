@@ -14,6 +14,7 @@ use crate::input::{
     Backspace, Copy, Cut, Delete, DeleteToStart, DeleteWordLeft, End, Home, Left, Paste, Right, SelectAll, SelectEnd, SelectHome,
     SelectLeft, SelectRight, SelectWordLeft, SelectWordRight, WordLeft, WordRight,
 };
+use crate::input::{InputEvent, TextInput};
 use crate::theme::pt;
 use baboon_core::syntax::{Kind, Language, Span, State};
 use gpui::{
@@ -41,9 +42,15 @@ actions!(
         Indent,
         Outdent,
         Undo,
-        Redo
+        Redo,
+        Find,
+        FindNext,
+        FindPrevious
     ]
 );
+
+/// The find bar's own context: the field in it is not the editor, but ⌘G still walks.
+const FIND_CONTEXT: &str = "CodeEditorFind";
 
 const CONTEXT: &str = "CodeEditor";
 /// A line's height, in points; the same as the read-only listing's.
@@ -94,6 +101,13 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("tab", Indent, on),
         KeyBinding::new("shift-tab", Outdent, on),
         KeyBinding::new("cmd-z", Undo, on),
+        KeyBinding::new("cmd-f", Find, on),
+        KeyBinding::new("cmd-g", FindNext, on),
+        KeyBinding::new("cmd-shift-g", FindPrevious, on),
+        KeyBinding::new("cmd-f", Find, Some(FIND_CONTEXT)),
+        KeyBinding::new("cmd-g", FindNext, Some(FIND_CONTEXT)),
+        KeyBinding::new("cmd-shift-g", FindPrevious, Some(FIND_CONTEXT)),
+        KeyBinding::new("shift-enter", FindPrevious, Some(FIND_CONTEXT)),
         KeyBinding::new("cmd-shift-z", Redo, on),
         KeyBinding::new("cmd-v", Paste, on),
         KeyBinding::new("cmd-c", Copy, on),
@@ -116,6 +130,29 @@ pub struct Colors {
     pub current_line: Hsla,
     /// What a comment, a string, a keyword and the rest are drawn in; see `syntax_colors`.
     pub syntax: [Hsla; KINDS],
+    /// Behind every place the words being looked for occur.
+    pub found: Hsla,
+    /// The find bar: its ground, its words, its quieter words and its hairline.
+    pub bar: Hsla,
+    pub text: Hsla,
+    pub quiet: Hsla,
+    pub line: Hsla,
+}
+
+/// The words being looked for in an editor, and where they are.
+struct Finding {
+    input: Entity<TextInput>,
+    query: String,
+    /// Every place, in order; of the text as it was after `edits` changes.
+    places: Vec<Range<usize>>,
+    edits: u64,
+}
+
+impl Finding {
+    /// The place that is selected right now, when the selection is one of them.
+    fn current(&self, selection: &Range<usize>) -> Option<usize> {
+        self.places.binary_search_by_key(&selection.start, |place| place.start).ok().filter(|index| self.places[*index] == *selection)
+    }
 }
 
 /// How many kinds of coloured text there are.
@@ -212,6 +249,8 @@ pub struct Editor {
     /// frame to frame, cut back to the line an edit touched, and read on only as far as the
     /// last line on screen. Owned by the editor and gone with it; one byte or two per line.
     states: Vec<State>,
+    /// The find bar, while it is open.
+    finding: Option<Finding>,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
@@ -287,6 +326,11 @@ impl Editor {
                 selection: gpui::hsla(0.6, 0.8, 0.5, 0.3),
                 current_line: gpui::hsla(0.0, 0.0, 0.5, 0.06),
                 syntax: [gpui::black(); KINDS],
+                found: gpui::hsla(0.13, 0.9, 0.5, 0.3),
+                bar: gpui::black(),
+                text: gpui::white(),
+                quiet: gpui::hsla(0.0, 0.0, 0.5, 0.8),
+                line: gpui::hsla(0.0, 0.0, 0.5, 0.2),
             },
             scroll: Point::default(),
             reveal: false,
@@ -296,7 +340,168 @@ impl Editor {
             metrics: None,
             language: None,
             states: Vec::new(),
+            finding: None,
         }
+    }
+
+    // MARK: Finding
+
+    /// The words in the find bar, and what the bar says about them; `None` while it is shut.
+    pub fn finding(&self) -> Option<(&str, String)> {
+        let finding = self.finding.as_ref()?;
+        let current = finding.current(&self.buffer.selection());
+        Some((&finding.query, baboon_core::find::summary(current, finding.places.len(), &finding.query)))
+    }
+
+    /// Looks the places up again when the text has changed under them.
+    fn refresh_places(&mut self) {
+        let Some(finding) = self.finding.as_mut() else { return };
+        if finding.edits != self.buffer.edits {
+            finding.places = baboon_core::find::matches(self.buffer.text(), &finding.query, baboon_core::find::LIMIT);
+            finding.edits = self.buffer.edits;
+        }
+    }
+
+    /// ⌘F: the bar opens with what is selected in it (when that is words on one line), or
+    /// the bar already open takes the keys again.
+    fn find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = Some(self.buffer.selected_text()).filter(|text| !text.is_empty() && !text.contains('\n') && text.len() <= 200);
+        let selected = selected.map(str::to_string);
+        if self.finding.is_none() {
+            let input = cx.new(|cx| TextInput::new("Find", cx));
+            cx.subscribe_in(&input, window, |editor: &mut Editor, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Changed(query) => editor.look_for(query, cx),
+                InputEvent::Submitted(_) => editor.step(true, cx),
+                InputEvent::Cancelled => editor.close_find(window, cx),
+            })
+            .detach();
+            self.finding = Some(Finding { input, query: String::new(), places: Vec::new(), edits: self.buffer.edits });
+        }
+        let Some(finding) = self.finding.as_ref() else { return };
+        let input = finding.input.clone();
+        if let Some(selected) = selected {
+            input.update(cx, |input, cx| input.set_text(&selected, cx));
+            self.look_for(&selected, cx);
+        }
+        input.update(cx, |input, cx| {
+            window.focus(&input.focus_handle(cx), cx);
+            input.select_everything(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// The words changed: the places are found again and the nearest one from the caret on is
+    /// selected, so typing a longer word keeps the place it is at.
+    fn look_for(&mut self, query: &str, cx: &mut Context<Self>) {
+        let Some(finding) = self.finding.as_mut() else { return };
+        finding.query = query.to_string();
+        finding.places = baboon_core::find::matches(self.buffer.text(), query, baboon_core::find::LIMIT);
+        finding.edits = self.buffer.edits;
+        let from = self.buffer.selection().start;
+        if let Some(index) = baboon_core::find::next_from(&finding.places, from) {
+            let place = finding.places[index].clone();
+            self.buffer.select(place);
+            self.reveal = true;
+        }
+        cx.notify();
+    }
+
+    /// To the next place, or the one before; round the end of the text and on.
+    fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        self.refresh_places();
+        let Some(finding) = self.finding.as_ref() else { return };
+        let selection = self.buffer.selection();
+        let index = if forward {
+            // From a place that is selected, on past it; from a bare caret, the one at it counts.
+            let from = if finding.current(&selection).is_some() { selection.end } else { selection.start };
+            baboon_core::find::next_from(&finding.places, from)
+        } else {
+            baboon_core::find::previous_from(&finding.places, selection.start)
+        };
+        if let Some(index) = index {
+            let place = finding.places[index].clone();
+            self.buffer.select(place);
+            self.reveal = true;
+            cx.notify();
+        }
+    }
+
+    fn find_next(&mut self, _: &FindNext, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(true, cx);
+    }
+
+    fn find_previous(&mut self, _: &FindPrevious, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(false, cx);
+    }
+
+    /// Escape, or the bar's cross: the bar goes and the keys are the text's again, the place
+    /// that was found still selected.
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finding = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn find_bar(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let finding = self.finding.as_ref()?;
+        let colors = self.colors;
+        let said = self.finding().map(|(_, said)| said).unwrap_or_default();
+        let nothing = finding.places.is_empty() && !finding.query.is_empty();
+        let button = |id: &'static str, glyph: &'static str| {
+            div()
+                .id(id)
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(pt(22.0))
+                .rounded(pt(5.0))
+                .cursor_pointer()
+                .hover(move |style| style.bg(colors.line))
+                .child(crate::icons::icon(glyph).size(pt(11.0)).text_color(colors.quiet))
+        };
+        Some(
+            div()
+                .key_context(FIND_CONTEXT)
+                .on_action(cx.listener(Self::find))
+                .on_action(cx.listener(Self::find_next))
+                .on_action(cx.listener(Self::find_previous))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(pt(6.0))
+                .w_full()
+                .h(pt(32.0))
+                .px(pt(10.0))
+                .bg(colors.bar)
+                .border_b_1()
+                .border_color(colors.line)
+                .text_color(colors.text)
+                .child(crate::icons::icon("search").size(pt(11.0)).text_color(colors.quiet))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .w(pt(280.0))
+                        .h(pt(22.0))
+                        .px(pt(7.0))
+                        .rounded(pt(5.0))
+                        .border_1()
+                        .border_color(colors.line)
+                        .child(finding.input.clone()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .min_w(pt(64.0))
+                        .text_color(if nothing { colors.syntax[Kind::Tag as usize] } else { colors.quiet })
+                        .child(said),
+                )
+                .child(button("find-previous", "chevron-up").on_click(cx.listener(|editor, _, _, cx| editor.step(false, cx))))
+                .child(button("find-next", "chevron-down").on_click(cx.listener(|editor, _, _, cx| editor.step(true, cx))))
+                .child(div().flex_1())
+                .child(button("find-close", "x").on_click(cx.listener(|editor, _, window, cx| editor.close_find(window, cx)))),
+        )
     }
 
     /// The state each of the lines `first..last` begins in. Lines above an edit keep what was
@@ -796,6 +1001,18 @@ impl Element for EditorElement {
             let states = states[first.min(states.len())..].to_vec();
             (first..last).zip(states).map(|(row, state)| language.line(cut(editor.buffer.line(row)), state).0).collect()
         });
+        // Where the words being looked for are, among the lines on screen.
+        let found: Vec<Range<usize>> = self.editor.update(cx, |editor, _| {
+            editor.refresh_places();
+            let Some(finding) = editor.finding.as_ref() else { return Vec::new() };
+            if first >= last {
+                return Vec::new();
+            }
+            let (from, to) = (editor.buffer.line_start(first), editor.buffer.line_end(last - 1));
+            let low = finding.places.partition_point(|place| place.end <= from);
+            let high = finding.places.partition_point(|place| place.start < to);
+            finding.places[low..high.max(low)].to_vec()
+        });
         let editor = self.editor.read(cx);
         let selection = editor.buffer.selection();
         let (head, marked, focused) = (editor.buffer.head, editor.marked.clone(), editor.focus.is_focused(window));
@@ -851,6 +1068,20 @@ impl Element for EditorElement {
                 frame
                     .backgrounds
                     .push(fill(Bounds::new(point(bounds.left(), top), size(bounds.size.width, line_height)), colors.current_line));
+            }
+            // Every place the words occur on this line; the one selected wears the selection.
+            let low = found.partition_point(|place| place.end <= *start);
+            for place in found[low..].iter().take_while(|place| place.start < end) {
+                if *place == selection {
+                    continue;
+                }
+                let from = shaped.x_for_index(shown(line, place.start.max(*start) - start));
+                let to = shaped.x_for_index(shown(line, place.end.min(end) - start));
+                if to > from {
+                    frame
+                        .backgrounds
+                        .push(fill(Bounds::new(point(text_left + from - scroll_x, top), size(to - from, line_height)), colors.found));
+                }
             }
             if !selection.is_empty() && selection.start <= end && selection.end >= *start {
                 let from = if selection.start > *start { shaped.x_for_index(shown(line, selection.start - start)) } else { px(0.0) };
@@ -919,10 +1150,17 @@ impl Focusable for Editor {
 
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
+        // The bar is beside the text, not inside it: its field has keys of its own.
+        let bar = self.find_bar(cx);
+        let text = div()
+            .w_full()
+            .flex_1()
+            .min_h_0()
             .overflow_hidden()
             .key_context(CONTEXT)
+            .on_action(cx.listener(Self::find))
+            .on_action(cx.listener(Self::find_next))
+            .on_action(cx.listener(Self::find_previous))
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::left))
@@ -965,7 +1203,8 @@ impl Render for Editor {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_scroll(cx.listener(Self::on_scroll))
-            .child(EditorElement { editor: cx.entity() })
+            .child(EditorElement { editor: cx.entity() });
+        div().flex().flex_col().size_full().children(bar).child(text)
     }
 }
 

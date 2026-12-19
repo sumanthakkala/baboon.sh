@@ -1073,6 +1073,43 @@ fn the_file_tree_opens_folders_and_a_file_shows_as_source_or_as_a_page() {
         (121, "    let retries = 3; // was unbounded".to_string())
     );
     window.picture("file-source");
+
+    // ⌘F finds in the file: every place is marked, the first from the caret is selected,
+    // Return goes on and ⇧Return back, round the ends.
+    let finding = |window: &mut Driven| {
+        let at = source.clone();
+        window.update(move |shell, cx| {
+            let editor = shell.files.editors[&at].read(cx);
+            (editor.finding().map(|(query, said)| (query.to_string(), said)), editor.buffer.selected_text().to_string())
+        })
+    };
+    let at = source.clone();
+    let places =
+        window.update(move |shell, cx| baboon_core::find::matches(shell.files.editors[&at].read(cx).text(), "step_1", 10_000).len());
+    assert!(places > 10, "{places}");
+    window.click(900.0, 500.0);
+    window.keys("cmd-up");
+    assert_eq!(finding(&mut window).0, None);
+    window.keys("cmd-f");
+    window.type_text("step_1");
+    assert_eq!(finding(&mut window), (Some(("step_1".to_string(), format!("1 of {places}"))), "step_1".to_string()));
+    window.picture("file-find");
+    window.keys("enter");
+    assert_eq!(finding(&mut window).0.unwrap().1, format!("2 of {places}"));
+    window.keys("shift-enter shift-enter");
+    assert_eq!(finding(&mut window).0.unwrap().1, format!("{places} of {places}"), "back past the first is the last");
+    window.keys("cmd-g");
+    assert_eq!(finding(&mut window).0.unwrap().1, format!("1 of {places}"));
+    // Words that are nowhere say so and move nothing.
+    window.type_text("zzz");
+    assert_eq!(finding(&mut window), (Some(("step_1zzz".to_string(), "No results".to_string())), "step_1".to_string()));
+    // Escape shuts the bar and hands the keys back to the text: ⌘F there opens it again
+    // with what is selected.
+    window.keys("escape");
+    assert_eq!(finding(&mut window).0, None);
+    window.keys("cmd-f");
+    assert_eq!(finding(&mut window).0.unwrap().0, "step_1");
+    window.keys("escape");
     let guide = format!("{path}/GUIDE.md");
     window.run(baboon_app::Act::OpenFile { path: guide.clone(), beside: false, keep: false });
     let at = guide.clone();

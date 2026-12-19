@@ -734,6 +734,11 @@ pub fn page(shell: &Shell, path: &str, worktrees: &[baboon_core::models::Worktre
                     selection: palette.accent.opacity(0.28),
                     current_line: palette.primary(0.045),
                     syntax: crate::editor::syntax_colors(palette),
+                    found: palette.yellow().opacity(0.3),
+                    bar: palette.editor,
+                    text: palette.text(),
+                    quiet: palette.secondary(),
+                    line: palette.primary(0.12),
                 };
                 editor.update(cx, |editor, _| editor.colors = colors);
                 div()
