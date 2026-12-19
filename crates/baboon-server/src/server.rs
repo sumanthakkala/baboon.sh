@@ -37,6 +37,26 @@ impl Server {
         Ok(Server { listener, api: Arc::new(Mutex::new(api)) })
     }
 
+    /// Starts the look at the routines' schedules: every half minute, from the server itself
+    /// and never from a view, after a moment for the launch to settle.
+    pub fn start_routine_scheduler(&self) {
+        let api = Arc::clone(&self.api);
+        std::thread::spawn(move || {
+            let places = baboon_core::skills::Places::real();
+            std::thread::sleep(Duration::from_secs(10));
+            loop {
+                let notices = {
+                    let mut api = api.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    api.check_routines(baboon_core::time::now_seconds() as i64, &places)
+                };
+                for notice in notices {
+                    eprintln!("baboond: {notice:?}");
+                }
+                std::thread::sleep(Duration::from_secs(30));
+            }
+        });
+    }
+
     /// Serves until the process ends.
     pub fn run(&self) {
         loop {

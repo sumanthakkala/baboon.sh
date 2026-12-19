@@ -32,5 +32,6 @@ fn main() {
             std::process::exit(1);
         }
     };
+    server.start_routine_scheduler();
     server.run();
 }

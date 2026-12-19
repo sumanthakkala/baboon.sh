@@ -23,6 +23,7 @@ use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::time::Instant;
+use uuid::Uuid;
 
 static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
     let list: Value = serde_json::from_str(include_str!("../tools.json")).expect("tools.json is valid JSON");
@@ -62,6 +63,8 @@ pub struct Api {
     updates: update::Updates,
     /// Where this app's releases are; a test names another repository.
     pub updater: update::Updater,
+    /// The terminals the app hosts and the agents in them. A test starts bare shells in them.
+    pub hosting: baboon_core::hosting::Hosting,
 }
 
 type Args = Map<String, Value>;
@@ -99,6 +102,7 @@ impl Api {
             windows_read: None,
             updates: update::Updates::default(),
             updater: update::Updater::default(),
+            hosting: baboon_core::hosting::Hosting::default(),
         }
     }
 
@@ -406,7 +410,10 @@ impl Api {
         }
         let activity = baboon_core::process::scan(&roots);
         let providers = self.enabled_providers();
-        self.sessions = self.scanner.scan(&roots, &activity, &[], &providers);
+        // A session under a hosted terminal's shell is one the app can type into.
+        let hosted = self.hosting.store.hosted_processes();
+        self.sessions = self.scanner.scan(&roots, &activity, &hosted, &providers);
+        self.hosting.adopt_sessions(self.sessions.clone());
         self.scanned = Some((Instant::now(), roots));
     }
 
@@ -514,8 +521,16 @@ impl Api {
                         .iter()
                         .find_map(|path| activity.get(path).and_then(|a| a.servers.first()).map(|server| Page::Process { pid: server.pid }))
                 }
-                // A shell is a terminal the window hosts, and there is no window yet.
-                "terminal" => return Err("page terminal needs a hosted terminal, which the Rust build does not have yet".into()),
+                // A shell in the first worktree; with `command`, running that first.
+                "terminal" => match paths.first() {
+                    Some(path) => {
+                        let terminal = self.hosting.open(path, text(params, "command"), None, None, None, true)?;
+                        self.hosting.take_shown();
+                        self.scanned = None;
+                        Uuid::parse_str(&terminal.id).ok().map(|id| Page::Terminal { id })
+                    }
+                    None => None,
+                },
                 // The file tree unfolded is the sidebar's own state; the tab is what there is to open.
                 _ => None,
             };
@@ -526,6 +541,73 @@ impl Api {
         let page = window.layout.focused_page().description();
         self.keep_window(window);
         Ok(json!({ "workbench": title, "worktrees": paths, "page": page }))
+    }
+
+    /// Continues a session in a terminal the app hosts: the CLI's own resume, interactive.
+    fn resume(&mut self, params: &Args) -> Result<Value, String> {
+        use baboon_core::hosting::Resume;
+        let key = text(params, "session").ok_or("workbench.resume needs a session id")?;
+        self.refresh_activity(true);
+        // The worktree as the scan names it: a session's own folder is spelled canonically,
+        // which is not always how the pod's worktree is.
+        let (worktree, session) = self
+            .sessions
+            .iter()
+            .find_map(|(path, sessions)| {
+                sessions
+                    .iter()
+                    .find(|session| session.session_id == key || session.id() == key)
+                    .map(|session| (path.clone(), session.clone()))
+            })
+            .ok_or_else(|| format!("no session {key} in the scanned worktrees"))?;
+        let target = self.target_around(&worktree);
+        let mut window = self.window();
+        window.activate_workbench(&target);
+        let terminal = match self.hosting.resume(&session) {
+            Resume::Showing(id) | Resume::Typed(id) | Resume::Opened(id) => id,
+            Resume::Refused(why) => {
+                self.keep_window(window);
+                return Err(why);
+            }
+        };
+        self.hosting.take_shown();
+        self.scanned = None;
+        if let Ok(id) = Uuid::parse_str(&terminal) {
+            window.change_layout(None, |layout| layout.display(&Page::Terminal { id }, false, false));
+        }
+        let page = window.layout.focused_page().description();
+        self.keep_window(window);
+        Ok(json!({ "session": session.id(), "command": session.resume_command(), "page": page }))
+    }
+
+    /// The half-minute look at the routines' schedules: a time come due is acted on once, and a
+    /// run starts in a hosted terminal unless the last one is still at work.
+    pub fn check_routines(&mut self, now: i64, places: &baboon_core::skills::Places) -> Vec<baboon_core::routines::Notice> {
+        if !self.engine.routines().iter().any(|routine| routine.schedule.enabled) {
+            return Vec::new();
+        }
+        // Who is at work in which terminal decides whether a run would double one.
+        if !self.hosting.store.terminals().is_empty() {
+            self.refresh_activity(false);
+        }
+        let notices = self.engine.check_routines(&mut self.hosting, places, now, baboon_core::routines::Zone::Local);
+        self.hosting.take_shown();
+        if !notices.is_empty() {
+            self.scanned = None;
+        }
+        notices
+    }
+
+    /// Closes a hosted terminal: its page gives way to the Overview wherever it showed.
+    pub fn close_terminal(&mut self, id: &str) {
+        self.hosting.close(id);
+        self.scanned = None;
+        if let Ok(id) = Uuid::parse_str(id) {
+            let mut window = self.window();
+            let gone = Page::Terminal { id };
+            window.replace_pages(|page| if *page == gone { Page::Overview } else { page.clone() });
+            self.keep_window(window);
+        }
     }
 
     fn sessions_at(&self, path: &str) -> &[Session] {
@@ -644,7 +726,7 @@ impl Api {
                 self.keep_window(window);
                 Ok(json!({ "closed": true }))
             }
-            "workbench.resume" => Err(format!("{method} is not available in the Rust build yet")),
+            "workbench.resume" => self.resume(params),
             // Tools can be called directly by name too.
             other if Self::is_tool(other) => self.call_tool(other, params),
             other => Err(format!("unknown method: {other}")),
@@ -925,6 +1007,19 @@ impl Api {
         }
         let mut errors: Vec<String> = Vec::new();
         let mut removed: Vec<String> = Vec::new();
+        // The pod's terminals inside the app close first, through their store: the whole group
+        // is hung up, so an agent in one saves and leaves before its folder goes.
+        if flag(args, "stop_running", true) {
+            let doomed: Vec<String> = pods
+                .iter()
+                .flat_map(|each| each.member_paths())
+                .flat_map(|path| self.hosting.store.terminals_in(&path))
+                .map(|terminal| terminal.id.clone())
+                .collect();
+            for id in doomed {
+                self.close_terminal(&id);
+            }
+        }
         for each in &pods {
             let done =
                 self.engine.delete_pod_reporting(&each.slug, flag(args, "delete_branches", false), flag(args, "stop_running", true))?;

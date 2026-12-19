@@ -4,10 +4,11 @@
 //! of sight. So they are listed from a fresh read of the process table, asked to stop, given
 //! four seconds, and killed if still there.
 //!
-//! Not here yet: terminals the app hosts and agent sessions as their own kinds (an agent is
-//! listed as the command it is until sessions are read).
+//! Terminals the app hosts are closed through their store (the whole group is hung up, then
+//! terminated, then killed); the rest are signalled here.
 
 use crate::process::{self, WorktreeActivity, WorktreeProcess};
+use crate::sessions::{Host, Session};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -30,6 +31,8 @@ pub struct RunningThing {
     pub detail: String,
     /// The process and everything it started, all of which stop with it.
     pub pids: Vec<i32>,
+    /// The hosted terminal this is, which its store closes.
+    pub terminal: Option<String>,
 }
 
 /// "2 servers and 1 shell", for a sentence about what would stop.
@@ -55,21 +58,51 @@ pub fn summary(things: &[RunningThing]) -> String {
     }
 }
 
+/// A terminal the app hosts, as a delete needs to know it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostedShell {
+    pub id: String,
+    pub cwd: String,
+    pub canonical_cwd: String,
+    pub title: String,
+    pub shell_pid: i32,
+}
+
+impl HostedShell {
+    pub fn of(terminal: &crate::hosted::Terminal) -> HostedShell {
+        HostedShell {
+            id: terminal.id.clone(),
+            cwd: terminal.cwd.clone(),
+            canonical_cwd: terminal.canonical_cwd.clone(),
+            title: terminal.title(),
+            shell_pid: terminal.shell_pid(),
+        }
+    }
+}
+
 /// Everything running in `paths`, from a scan of them: each process at the top of its own tree
 /// (its parent is not in the folder), with what it started.
 pub fn running_things(paths: &[String], activity: &HashMap<String, WorktreeActivity>) -> Vec<RunningThing> {
+    running_things_with(paths, activity, &[], &HashMap::new())
+}
+
+/// The same with what the app knows beyond the process table: the terminals it hosts, each
+/// with the agent inside it when there is one, then agents in other windows, then everything
+/// else at the top of its own tree (servers, shells, builds) with what each started.
+pub fn running_things_with(
+    paths: &[String],
+    activity: &HashMap<String, WorktreeActivity>,
+    hosted: &[HostedShell],
+    sessions: &HashMap<String, Vec<Session>>,
+) -> Vec<RunningThing> {
     let mut out = Vec::new();
+    let none = Vec::new();
     for path in paths {
-        let Some(processes) = activity.get(path).map(|a| &a.processes) else { continue };
+        let processes = activity.get(path).map(|a| &a.processes).unwrap_or(&none);
         let by_pid: HashMap<i32, &WorktreeProcess> = processes.iter().map(|p| (p.pid, p)).collect();
         let mut claimed: HashSet<i32> = HashSet::new();
-        // Oldest first, as the scan lists them.
-        let roots: Vec<&WorktreeProcess> = processes.iter().filter(|p| !by_pid.contains_key(&p.parent_pid)).collect();
-        for root in roots {
-            if claimed.contains(&root.pid) {
-                continue;
-            }
-            let mut pids = vec![root.pid];
+        let tree = |root: i32, claimed: &mut HashSet<i32>| {
+            let mut pids = vec![root];
             let mut next = 0;
             while next < pids.len() {
                 let parent = pids[next];
@@ -79,9 +112,82 @@ pub fn running_things(paths: &[String], activity: &HashMap<String, WorktreeActiv
                 next += 1;
             }
             claimed.extend(&pids);
-            let mut ports: Vec<u16> = pids.iter().flat_map(|pid| by_pid[pid].listening_ports.clone()).collect();
+            pids
+        };
+        let ports = |pids: &[i32]| {
+            let mut ports: Vec<u16> = pids.iter().filter_map(|pid| by_pid.get(pid)).flat_map(|p| p.listening_ports.clone()).collect();
             ports.sort_unstable();
-            let kind = if !ports.is_empty() {
+            ports
+        };
+        let port_list = |ports: &[u16]| ports.iter().map(|p| format!(":{p}")).collect::<Vec<_>>().join(" ");
+        let canonical = crate::canonical_path(path);
+        let live: Vec<&Session> = sessions
+            .get(path)
+            .or_else(|| sessions.get(&crate::sessions::canonical(path)))
+            .map(|list| list.iter().filter(|session| session.state.is_live()).collect())
+            .unwrap_or_default();
+        let hosted_in = |session: &Session| match &session.host {
+            Some(Host::Baboon { terminal_id, .. }) => Some(terminal_id.clone()),
+            _ => None,
+        };
+
+        // 1. Terminals the app hosts, each with the agent inside it when there is one.
+        for terminal in hosted.iter().filter(|terminal| &terminal.cwd == path || terminal.canonical_cwd == canonical) {
+            let session = live.iter().find(|session| hosted_in(session).as_deref() == Some(terminal.id.as_str()));
+            let pids = if terminal.shell_pid > 0 { tree(terminal.shell_pid, &mut claimed) } else { Vec::new() };
+            if let Some(pid) = session.and_then(|session| session.pid()) {
+                claimed.insert(pid);
+            }
+            let open = ports(&pids);
+            let mut detail = vec![match session {
+                Some(session) => format!("{} in a terminal inside Baboon.sh", session.provider.title()),
+                None => "terminal inside Baboon.sh".to_string(),
+            }];
+            if !open.is_empty() {
+                detail.push(port_list(&open));
+            }
+            out.push(RunningThing {
+                id: format!("t:{}", terminal.id),
+                kind: Kind::Terminal,
+                title: session.map(|session| session.title.clone()).unwrap_or_else(|| terminal.title.clone()),
+                detail: detail.join(" · "),
+                pids,
+                terminal: Some(terminal.id.clone()),
+            });
+        }
+        // 2. Agents in other windows.
+        for session in &live {
+            if hosted_in(session).is_some_and(|id| hosted.iter().any(|terminal| terminal.id == id)) {
+                continue;
+            }
+            let Some(pid) = session.pid().filter(|pid| !claimed.contains(pid)) else { continue };
+            let pids = tree(pid, &mut claimed);
+            let open = ports(&pids);
+            let mut detail = vec![format!("{} in another window · pid {pid}", session.provider.title())];
+            if !open.is_empty() {
+                detail.push(port_list(&open));
+            }
+            out.push(RunningThing {
+                id: format!("a:{}", session.id()),
+                kind: Kind::Agent,
+                title: session.title.clone(),
+                detail: detail.join(" · "),
+                pids,
+                terminal: None,
+            });
+        }
+        // 3. Everything else at the top of its own tree, oldest first as the scan lists them.
+        let roots: Vec<&WorktreeProcess> = processes
+            .iter()
+            .filter(|p| !claimed.contains(&p.pid) && (!by_pid.contains_key(&p.parent_pid) || claimed.contains(&p.parent_pid)))
+            .collect();
+        for root in roots {
+            if claimed.contains(&root.pid) {
+                continue;
+            }
+            let pids = tree(root.pid, &mut claimed);
+            let open = ports(&pids);
+            let kind = if !open.is_empty() {
                 Kind::Server
             } else if root.is_shell() {
                 Kind::Shell
@@ -89,8 +195,8 @@ pub fn running_things(paths: &[String], activity: &HashMap<String, WorktreeActiv
                 Kind::Process
             };
             let mut detail = vec![format!("pid {}", root.pid)];
-            if !ports.is_empty() {
-                detail.push(ports.iter().map(|p| format!(":{p}")).collect::<Vec<_>>().join(" "));
+            if !open.is_empty() {
+                detail.push(port_list(&open));
             }
             if pids.len() > 1 {
                 detail.push(format!("{} more under it", pids.len() - 1));
@@ -101,6 +207,7 @@ pub fn running_things(paths: &[String], activity: &HashMap<String, WorktreeActiv
                 title: if root.is_shell() { format!("{} shell", root.name) } else { root.short_command() },
                 detail: detail.join(" · "),
                 pids,
+                terminal: None,
             });
         }
     }
@@ -118,8 +225,18 @@ pub struct StopOutcome {
 /// Stops everything running in `paths`, naming each in the log: all are terminated, given four
 /// seconds, and killed if still there.
 pub fn stop_running(paths: &[String]) -> StopOutcome {
+    stop_running_with(paths, &[], &HashMap::new(), &mut |_| {})
+}
+
+/// The same with the app's terminals and sessions known: `close` closes a hosted terminal.
+pub fn stop_running_with(
+    paths: &[String],
+    hosted: &[HostedShell],
+    sessions: &HashMap<String, Vec<Session>>,
+    close: &mut dyn FnMut(&str),
+) -> StopOutcome {
     let mut outcome = StopOutcome::default();
-    let things = running_things(paths, &process::scan(paths));
+    let things = running_things_with(paths, &process::scan(paths), hosted, sessions);
     if things.is_empty() {
         outcome.log.push("Nothing is running in these folders".into());
         return outcome;
@@ -127,13 +244,18 @@ pub fn stop_running(paths: &[String]) -> StopOutcome {
     let mut pids: Vec<i32> = Vec::new();
     for thing in &things {
         outcome.log.push(format!("Stopping {} — {}", thing.title, thing.detail));
+        if let Some(terminal) = &thing.terminal {
+            close(terminal);
+        }
         for pid in &thing.pids {
             if *pid > 1 && !pids.contains(pid) {
                 pids.push(*pid);
             }
         }
     }
-    for pid in &pids {
+    // The hosted shells have been hung up by their store; a TERM asks the rest to leave as well.
+    let hung_up: HashSet<i32> = things.iter().filter(|thing| thing.terminal.is_some()).flat_map(|thing| thing.pids.clone()).collect();
+    for pid in pids.iter().filter(|pid| !hung_up.contains(pid)) {
         unsafe { libc::kill(*pid, libc::SIGTERM) };
     }
     let mut alive: Vec<i32> = pids.iter().copied().filter(|pid| process::is_alive(*pid)).collect();
@@ -220,6 +342,35 @@ mod tests {
             ]
         );
         assert_eq!(summary(&things), "1 server, 1 shell and 1 process");
+
+        // With the app's terminals and sessions known: the hosted terminal with its agent comes
+        // first, then an agent in another window, and neither is listed again as a process.
+        let hosted =
+            [HostedShell { id: "T1".into(), cwd: "/p/web.x".into(), canonical_cwd: "/p/web.x".into(), title: "zsh".into(), shell_pid: 10 }];
+        let mut inside = Session::bare(crate::process::Provider::ClaudeCode, "s-1", "/p/web.x");
+        inside.title = "Fix the build".into();
+        inside.state = crate::sessions::State::Working;
+        inside.host = Some(Host::Baboon { terminal_id: "T1".into(), pid: 11 });
+        let mut elsewhere = Session::bare(crate::process::Provider::Codex, "s-2", "/p/web.x");
+        elsewhere.title = "Review".into();
+        elsewhere.state = crate::sessions::State::Waiting;
+        elsewhere.host = Some(Host::External { pid: 30 });
+        let mut past = Session::bare(crate::process::Provider::Codex, "s-3", "/p/web.x");
+        past.title = "Long ago".into();
+        let sessions = HashMap::from([("/p/web.x".to_string(), vec![inside, elsewhere, past])]);
+        let known = running_things_with(&["/p/web.x".to_string()], &activity, &hosted, &sessions);
+        type Seen<'a> = (Kind, &'a str, &'a str, &'a [i32], Option<&'a str>);
+        let seen: Vec<Seen> =
+            known.iter().map(|t| (t.kind, t.title.as_str(), t.detail.as_str(), t.pids.as_slice(), t.terminal.as_deref())).collect();
+        assert_eq!(
+            seen,
+            [
+                (Kind::Terminal, "Fix the build", "Claude Code in a terminal inside Baboon.sh · :3000", &[10, 11, 12][..], Some("T1")),
+                (Kind::Agent, "Review", "Codex in another window · pid 30", &[30][..], None),
+                (Kind::Shell, "zsh shell", "pid 20", &[20][..], None),
+            ]
+        );
+        assert_eq!(summary(&known), "1 terminal, 1 agent and 1 shell");
         assert_eq!(summary(&things[..1]), "1 server");
         assert_eq!(summary(&[]), "nothing");
     }

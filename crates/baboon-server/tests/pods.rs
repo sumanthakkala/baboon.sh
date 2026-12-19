@@ -7,6 +7,16 @@ use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// Hosted terminals that run `cat` in a bare shell: a command that would have been an agent's
+/// is only recorded on the terminal, never run, and no profile of the user's is read.
+fn bare_shells() -> baboon_core::hosting::Hosting {
+    baboon_core::hosting::Hosting::starting(|terminal| {
+        let mut env = baboon_core::hosted::environment(std::iter::empty());
+        env.insert("PATH".into(), "/usr/bin:/bin".into());
+        terminal.start_with("/bin/sh", &["-c".into(), "printf 'up\\n'; cat".into()], env)
+    })
+}
+
 struct Fixture {
     root: PathBuf,
     home: PathBuf,
@@ -62,7 +72,9 @@ impl Fixture {
         scanner.claude_config = None;
         scanner.codex_home = None;
         scanner.crush_global = home.join(".local/share/crush");
-        Fixture { root, home, api: Api::with_scanner(engine, scanner) }
+        let mut api = Api::with_scanner(engine, scanner);
+        api.hosting = bare_shells();
+        Fixture { root, home, api }
     }
 
     fn call(&mut self, tool: &str, args: Value) -> Result<Value, String> {
@@ -331,6 +343,64 @@ fn pods_are_listed_newest_first_even_when_made_in_the_same_second() {
     let pods = f.call("list_pods", json!({})).unwrap();
     let slugs: Vec<&str> = pods.as_array().unwrap().iter().map(|p| p["slug"].as_str().unwrap()).collect();
     assert_eq!(slugs, ["mid", "alpha", "zeta"]);
+}
+
+#[test]
+fn a_scheduled_routine_starts_its_agent_in_a_hosted_terminal_once() {
+    let mut f = Fixture::new("routine");
+    let places = baboon_core::skills::Places::at(&f.home);
+    assert!(f.api.check_routines(0, &places).is_empty(), "no schedules, nothing looked at");
+    let mut routine = baboon_core::routines::Routine::new("Sweep", "11111111-1111-1111-1111-111111111111".parse().unwrap());
+    routine.agent = "codex".into();
+    routine.invocation = "$sweep".into();
+    routine.schedule.enabled = true;
+    routine.schedule.mode = baboon_core::routines::Mode::Run;
+    routine.schedule.weekdays = (1..=7).collect();
+    // Saved a minute before its time today, whatever today is.
+    let now = baboon_core::time::now_seconds() as i64;
+    let clock = baboon_core::zones::Zone::local().civil(now);
+    (routine.schedule.hour, routine.schedule.minute) = (clock.hour, clock.minute);
+    let on_the_minute = now - now.rem_euclid(60);
+    f.api.engine.save_routine(&routine, on_the_minute - 60);
+    let notices = f.api.check_routines(on_the_minute + 5, &places);
+    assert!(matches!(&notices[..], [baboon_core::routines::Notice::Ran { title, .. }] if title == "Sweep started"), "{notices:?}");
+    let terminal = f.api.hosting.store.terminals()[0].clone();
+    assert_eq!(
+        (terminal.command.as_deref(), terminal.cwd.clone(), terminal.title()),
+        (Some("codex '$sweep'"), f.path("api").to_string_lossy().into_owned(), "Sweep".to_string())
+    );
+    // The same occurrence is never acted on twice.
+    assert!(f.api.check_routines(on_the_minute + 35, &places).is_empty());
+    assert_eq!(f.api.hosting.store.terminals().len(), 1);
+    f.api.hosting.store.close_all();
+}
+
+#[test]
+fn deleting_a_pod_closes_the_terminals_the_app_hosts_in_it() {
+    let mut f = Fixture::new("hosted");
+    f.call("create_pod", json!({ "name": "Shells", "repos": ["api"] })).unwrap();
+    f.call("create_pod", json!({ "name": "Stays", "repos": ["web"] })).unwrap();
+    let ask = |f: &mut Fixture, pod: &str| {
+        f.api.handle("workbench.open", json!({ "pod": pod, "page": "terminal" }).as_object().unwrap()).unwrap()
+    };
+    ask(&mut f, "shells");
+    ask(&mut f, "stays");
+    let (going, staying) = (f.api.hosting.store.terminals()[0].clone(), f.api.hosting.store.terminals()[1].clone());
+    assert!(going.is_running() && staying.is_running());
+    // Kept running when asked: the terminal survives its folder.
+    // (Not asked here.) By default everything in the pod ends with it, and nothing outside it.
+    f.call("delete_pod", json!({ "pod": "shells" })).unwrap();
+    assert!(!f.path("api.worktrees/api.shells").exists());
+    assert_eq!(
+        f.api.hosting.store.terminals().iter().map(|terminal| terminal.id.clone()).collect::<Vec<_>>(),
+        std::slice::from_ref(&staying.id)
+    );
+    let started = std::time::Instant::now();
+    while going.is_running() && started.elapsed() < std::time::Duration::from_secs(10) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(!going.is_running() && staying.is_running());
+    f.api.hosting.store.close_all();
 }
 
 #[test]
@@ -936,11 +1006,51 @@ fn the_workbench_opens_on_a_pod_or_a_folder_and_remembers_its_tabs() {
     let outside = ask(&mut f, "workbench.open", json!({ "pod": "tabs", "page": "file", "file": "/etc/hosts" })).unwrap_err();
     assert_eq!(outside, "/etc/hosts is not inside the Workbench's worktrees");
     assert!(ask(&mut f, "workbench.open", json!({ "pod": "tabs", "page": "file" })).unwrap_err().starts_with("page file needs a file"));
-    assert!(ask(&mut f, "workbench.open", json!({ "pod": "tabs", "page": "terminal" })).unwrap_err().contains("hosted terminal"));
     // Nothing runs and no agent has been here: the page stays where it was.
     for page in ["agent", "process", "files"] {
         assert_eq!(ask(&mut f, "workbench.open", json!({ "pod": "tabs", "page": page })).unwrap()["page"], absolute["page"]);
     }
+
+    // A shell in the first worktree is a terminal the app hosts, with its own page.
+    let shell = ask(&mut f, "workbench.open", json!({ "pod": "tabs", "page": "terminal", "command": "pnpm dev" })).unwrap();
+    let hosted = f.api.hosting.store.terminals()[0].clone();
+    assert_eq!(shell["page"], format!("terminal(id: {})", hosted.id));
+    assert_eq!((hosted.cwd.clone(), hosted.command.as_deref(), hosted.is_running()), (text(&api), Some("pnpm dev"), true));
+
+    // A past session is continued in a hosted terminal: the CLI's own resume, interactive.
+    let id = "0a0a0a0a-0000-4000-8000-00000000000b";
+    let folder =
+        f.home.join(".claude/projects").join(baboon_core::sessions::claude_project_folder(&baboon_core::sessions::canonical(&text(&web))));
+    std::fs::create_dir_all(&folder).unwrap();
+    let lines = [
+        format!(r#"{{"type":"user","cwd":"{}","timestamp":"2026-09-28T02:41:52Z","message":{{"content":"tidy the tabs"}}}}"#, text(&web)),
+        r#"{"type":"assistant","timestamp":"2026-09-28T02:42:00Z","requestId":"req_1","message":{"model":"claude-opus-5","stop_reason":"end_turn","content":[{"type":"text","text":"Done."}],"usage":{"input_tokens":10,"output_tokens":2}}}"#.to_string(),
+    ];
+    std::fs::write(folder.join(format!("{id}.jsonl")), lines.join("\n") + "\n").unwrap();
+    assert_eq!(ask(&mut f, "workbench.resume", json!({})).unwrap_err(), "workbench.resume needs a session id");
+    assert_eq!(ask(&mut f, "workbench.resume", json!({ "session": "nope" })).unwrap_err(), "no session nope in the scanned worktrees");
+    let resumed = ask(&mut f, "workbench.resume", json!({ "session": id })).unwrap();
+    let continued = f.api.hosting.store.for_session(id).unwrap();
+    assert_eq!(
+        resumed,
+        json!({ "session": format!("claudeCode:{id}"), "command": format!("claude --resume {id}"), "page": format!("terminal(id: {})", continued.id) })
+    );
+    assert_eq!(
+        (continued.cwd.clone(), continued.command.as_deref(), continued.title()),
+        (baboon_core::sessions::canonical(&text(&web)), Some(format!("claude --resume {id}").as_str()), "tidy the tabs".to_string())
+    );
+    // Asked again, the terminal already continuing it is typed into, not doubled.
+    ask(&mut f, "workbench.resume", json!({ "session": id })).unwrap();
+    assert_eq!(f.api.hosting.store.terminals().len(), 2);
+    // A closed terminal's page goes from every pane, and its shell with it.
+    f.api.close_terminal(&continued.id.clone());
+    let after = ask(&mut f, "workbench.open", json!({ "pod": "tabs" })).unwrap()["page"].as_str().unwrap().to_string();
+    assert!(!after.contains(&continued.id), "{after}");
+    assert_eq!(f.api.hosting.store.terminals().len(), 1);
+    f.api.close_terminal(&hosted.id.clone());
+    let after = ask(&mut f, "workbench.open", json!({ "pod": "tabs" })).unwrap()["page"].as_str().unwrap().to_string();
+    assert!(!after.contains("terminal("), "{after}");
+    f.api.hosting.store.close_all();
 
     // A folder inside a pod opens the pod; a main checkout opens on its own, named as one.
     let around = ask(&mut f, "workbench.open", json!({ "path": text(&web) })).unwrap();

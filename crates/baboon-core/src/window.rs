@@ -308,6 +308,17 @@ impl Window {
         }
     }
 
+    /// Replaces every page for which `transform` gives another, in every tab's panes: a closed
+    /// terminal's page goes, a session's page follows the session under its new id. True when
+    /// anything changed.
+    pub fn replace_pages(&mut self, transform: impl Fn(&crate::panes::Page) -> crate::panes::Page) -> bool {
+        let mut changed = self.layout.change(|layout| layout.map_pages(&transform));
+        for layout in self.layouts.values_mut() {
+            changed |= layout.change(|layout| layout.map_pages(&transform));
+        }
+        changed
+    }
+
     /// Whether a Workbench view scoped to `target` is the focused one (no scope: it is).
     pub fn is_focused_scope(&self, target: Option<&Target>) -> bool {
         target.is_none() || target == self.workbench.as_ref()

@@ -14,3 +14,4 @@ baboon-ipc = { path = "../baboon-ipc" }
 baboon-core = { path = "../baboon-core" }
 serde_json.workspace = true
 libc.workspace = true
+uuid.workspace = true

@@ -40,6 +40,7 @@ dependencies = [
  "baboon-ipc",
  "libc",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]
