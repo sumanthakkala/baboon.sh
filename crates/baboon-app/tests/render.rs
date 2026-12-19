@@ -2246,6 +2246,74 @@ fn the_reviews_pane_keeps_who_is_watched_the_standing_instructions_and_ends_a_lo
 }
 
 #[test]
+fn the_tickets_pane_keeps_a_key_only_once_its_service_has_said_whose_it_is() {
+    use baboon_app::settings::SettingsAct;
+    use baboon_app::tickets_pane::{Check, TicketsAct, Tracker};
+    use baboon_core::http::standin::StandIn;
+    use baboon_core::settings_catalog::Tab;
+    use baboon_core::tickets::JiraAuth;
+    // Stand-ins for both services, on this machine: no account, no network, no keychain.
+    let linear = StandIn::serve(|asked| {
+        if asked.header("authorization") == Some("lin_new") {
+            (200, "application/json", r#"{"data":{"viewer":{"id":"u-1","name":"Someone","email":"someone@example.com"}}}"#.into())
+        } else {
+            (401, "application/json", r#"{"errors":[{"message":"Authentication required"}]}"#.into())
+        }
+    });
+    let site = StandIn::serve(|asked| match (asked.path(), asked.header("authorization")) {
+        ("/rest/api/2/myself", Some("Bearer pat2")) => (200, "application/json", r#"{"displayName":"Some One"}"#.into()),
+        _ => (401, "application/json", r#"{"errorMessages":["no"]}"#.into()),
+    });
+    let (mut api, base) = live_project("tickets-pane");
+    api.linear_endpoint = linear.url.clone();
+    let mut window = Driven::open_live(1300.0, 1100.0, api);
+    window.run(baboon_app::Act::Settings(SettingsAct::Open(Some(Tab::Tickets))));
+    window.until("the pane's fields", |shell| shell.settings.tickets.jira_token.is_some());
+    assert_eq!(window.read(|shell| (shell.settings.tickets.linear.clone(), shell.settings.tickets.status.linear)), (Check::Unknown, false));
+    let (key, jira_site, token) = window.read(|shell| {
+        let pane = &shell.settings.tickets;
+        (pane.linear_key.clone().unwrap(), pane.jira_site.clone().unwrap(), pane.jira_token.clone().unwrap())
+    });
+
+    // A key Linear refuses is not kept, and says why; one it knows is, and leaves the field.
+    window.update(|_, cx| key.update(cx, |input, cx| input.set_text("lin_wrong", cx)));
+    window.run(baboon_app::Act::Tickets(TicketsAct::Save(Tracker::Linear)));
+    window.until("the refusal", |shell| matches!(shell.settings.tickets.linear, Check::Failed(_)));
+    assert!(window
+        .read(|shell| !shell.settings.tickets.status.linear && shell.settings.tickets.linear_note.as_ref().is_some_and(|note| note.1)));
+    window.update(|_, cx| key.update(cx, |input, cx| input.set_text("lin_new", cx)));
+    window.run(baboon_app::Act::Tickets(TicketsAct::Save(Tracker::Linear)));
+    window.until("the key to be kept", |shell| shell.settings.tickets.linear == Check::Connected("Someone".into()));
+    assert!(window.read(|shell| shell.settings.tickets.status.linear));
+    assert_eq!(window.update(|_, cx| key.read(cx).text().to_string()), "", "the key is in the keychain now, not on screen");
+
+    // Jira on a server of its own: the site, a personal access token, no email.
+    let address = site.url.clone();
+    window.update(|_, cx| {
+        jira_site.update(cx, |input, cx| input.set_text(&format!("{address}/browse/OPS-7"), cx));
+        token.update(cx, |input, cx| input.set_text("pat2", cx));
+    });
+    window.run(baboon_app::Act::Tickets(TicketsAct::Mode(JiraAuth::Server)));
+    window.run(baboon_app::Act::Tickets(TicketsAct::Save(Tracker::Jira)));
+    window.until("the site to be kept", |shell| shell.settings.tickets.jira == Check::Connected("Some One".into()));
+    assert_eq!(window.update(|_, cx| jira_site.read(cx).text().to_string()), site.url, "as normalised: an issue's path cut off");
+    let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(base.join("home/state.json")).unwrap()).unwrap();
+    assert_eq!(kept["settings"]["jira"], json!({ "baseURL": site.url, "auth": "server", "email": "" }));
+    assert!(
+        !String::from_utf8_lossy(&std::fs::read(base.join("home/state.json")).unwrap()).contains("pat2"),
+        "a credential is never in the state file"
+    );
+    window.picture("settings-tickets");
+
+    // Disconnecting forgets the credential; the Jira site stays for the next token.
+    window.run(baboon_app::Act::Tickets(TicketsAct::Disconnect(Tracker::Linear)));
+    window.run(baboon_app::Act::Tickets(TicketsAct::Disconnect(Tracker::Jira)));
+    window.until("both to be gone", |shell| !shell.settings.tickets.status.linear && !shell.settings.tickets.status.jira);
+    assert_eq!(window.read(|shell| shell.settings.tickets.status.jira_config.base_url.clone()), site.url);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
 fn settings_find_a_setting_by_name_and_write_it_where_the_state_file_keeps_it() {
     use baboon_app::settings::SettingsAct;
     use baboon_core::settings_catalog::Tab;

@@ -308,7 +308,7 @@ impl Shell {
     }
 }
 
-fn head(palette: &Palette, title: &str) -> Div {
+pub(crate) fn head(palette: &Palette, title: &str) -> Div {
     div()
         .px(pt(14.0))
         .pt(pt(14.0))
@@ -319,11 +319,11 @@ fn head(palette: &Palette, title: &str) -> Div {
         .child(title.to_uppercase())
 }
 
-fn note(palette: &Palette, text: &'static str) -> Div {
+pub(crate) fn note(palette: &Palette, text: &'static str) -> Div {
     div().px(pt(14.0)).py(pt(6.0)).text_size(pt(11.5)).text_color(palette.secondary()).child(text)
 }
 
-fn line() -> Div {
+pub(crate) fn line() -> Div {
     div().flex().items_center().gap(pt(10.0)).w_full().min_h(pt(38.0)).px(pt(14.0)).text_size(pt(13.0))
 }
 
@@ -347,7 +347,7 @@ fn toggle(shell: &Shell, flag: Flag, on: bool, title: String, detail: Option<&'s
         .into_any_element()
 }
 
-fn field_box(palette: &Palette, input: &Entity<TextInput>) -> Div {
+pub(crate) fn field_box(palette: &Palette, input: &Entity<TextInput>) -> Div {
     div()
         .flex()
         .flex_1()

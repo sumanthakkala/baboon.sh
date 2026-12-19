@@ -42,6 +42,8 @@ pub struct SettingsView {
     pub query: String,
     /// The Reviews pane's fields.
     pub review: crate::review_pane::ReviewPane,
+    /// The Linear & Jira pane's fields and what is known of each connection.
+    pub tickets: crate::tickets_pane::TicketsPane,
     subscriptions: Vec<Subscription>,
 }
 
@@ -229,6 +231,9 @@ impl Shell {
                 if shell.settings.tab == Some(Tab::Reviews) {
                     shell.sync_review_pane(cx);
                 }
+                if shell.settings.tab == Some(Tab::Tickets) {
+                    shell.sync_tickets_pane(cx);
+                }
                 cx.notify();
             },
         );
@@ -263,6 +268,9 @@ impl Shell {
                 self.settings.tab = Some(tab);
                 if tab == Tab::Reviews {
                     self.sync_review_pane(cx);
+                }
+                if tab == Tab::Tickets {
+                    self.sync_tickets_pane(cx);
                 }
             }
             SettingsAct::Set { path, value } => {
@@ -668,6 +676,7 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         Tab::Shortcuts => detail.child(shortcuts(palette)),
         Tab::Reviews => detail.child(crate::review_pane::view(shell, cx)),
         Tab::SiliconBurn => detail.child(crate::burn::settings_pane(shell, cx)),
+        Tab::Tickets => detail.child(crate::tickets_pane::view(shell, cx)),
         _ => {
             let mut list = card(palette, 12.0).flex().flex_col().w_full().py(pt(4.0));
             for (index, each) in rows(tab, view).into_iter().enumerate() {

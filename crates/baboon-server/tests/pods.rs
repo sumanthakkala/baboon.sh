@@ -688,6 +688,49 @@ fn tickets_come_from_the_connected_trackers_and_name_the_pod() {
     assert!(linear.asked().iter().all(|asked| asked.header("authorization") == Some("lin_key")));
     assert!(jira.asked().iter().all(|asked| asked.header("authorization") == Some("Bearer pat")));
 
+    // Settings → Tickets: a key or a token is kept only once its service has said whose it is.
+    let who = StandIn::serve(|asked| {
+        if asked.header("authorization") == Some("lin_new") {
+            (200, "application/json", r#"{"data":{"viewer":{"id":"u-1","name":"Someone","email":"someone@example.com"}}}"#.into())
+        } else {
+            (401, "application/json", r#"{"errors":[{"message":"Authentication required"}]}"#.into())
+        }
+    });
+    f.api.linear_endpoint = who.url.clone();
+    assert!(f.api.set_linear_key("lin_wrong").is_err());
+    assert!(f.api.verify_linear().is_err(), "the key before it stays, and this stand-in does not know it");
+    assert_eq!(f.api.set_linear_key(" lin_new ").unwrap().as_deref(), Some("Someone"));
+    assert_eq!(f.api.verify_linear().unwrap(), "Someone");
+    assert_eq!(f.api.set_linear_key("").unwrap(), None);
+    assert!(!f.api.tracker_status().linear, "an empty key disconnects");
+    let site = StandIn::serve(|asked| match (asked.path(), asked.header("authorization")) {
+        ("/rest/api/2/myself", Some("Bearer pat2")) => (200, "application/json", r#"{"displayName":"Some One"}"#.into()),
+        _ => (401, "application/json", r#"{"errorMessages":["no"]}"#.into()),
+    });
+    let server = baboon_core::tickets::JiraConfig::new(&site.url, baboon_core::tickets::JiraAuth::Server, "");
+    assert!(f.api.set_jira(&server, "wrong").is_err());
+    assert_ne!(f.api.tracker_status().jira_config.base_url, site.url, "a site that refused is not kept");
+    assert_eq!(f.api.set_jira(&server, " pat2 ").unwrap(), "Some One");
+    assert_eq!((f.api.tracker_status().jira, f.api.tracker_status().jira_config.base_url), (true, site.url.clone()));
+    assert_eq!(f.api.verify_jira().unwrap(), "Some One");
+    assert_eq!(f.api.set_jira(&server, "").unwrap(), "Some One", "no token typed: the stored one");
+    let cloud = baboon_core::tickets::JiraConfig::new(&site.url, baboon_core::tickets::JiraAuth::Cloud, " ");
+    assert_eq!(
+        f.api.set_jira(&cloud, "x").unwrap_err(),
+        "Jira Cloud signs in with the account's email beside the API token; enter the email."
+    );
+    assert_eq!(
+        f.api.set_jira(&baboon_core::tickets::JiraConfig::default(), "x").unwrap_err(),
+        "Enter the site's address, like https://your-team.atlassian.net."
+    );
+    f.api.disconnect_jira();
+    assert!(!f.api.tracker_status().jira && f.api.tracker_status().jira_config.base_url == site.url, "the site stays for the next token");
+    // Back to the first stand-ins for what follows.
+    f.api = std::mem::replace(&mut f.api, Api::new(Engine::open(&f.home).unwrap()))
+        .with_secrets(Box::new(MemorySecrets::with(&[("linear-api-key", "lin_key"), ("jira-api-token", "pat")])));
+    f.api.linear_endpoint = linear.url.clone();
+    f.api.engine.set_setting(&["jira"], json!({ "baseURL": jira.url, "auth": "server" }));
+
     // A ticket in Linear names the pod: its title, its branch, its identifier as the folder.
     let made = f.call("create_pod", json!({ "ticket": "demo-12", "repos": ["api"] })).unwrap();
     assert_eq!(

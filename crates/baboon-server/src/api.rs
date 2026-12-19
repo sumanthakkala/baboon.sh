@@ -14,7 +14,7 @@ use baboon_core::sessions::{Host, Scanner, Session, SessionLogSet};
 use baboon_core::spend::{PodSpend, SessionSpend, SpendShare};
 use baboon_core::spinoffs::{Log, SpinoffScanner};
 use baboon_core::terminals;
-use baboon_core::tickets::{self, Jira, JiraConfig, Linear};
+use baboon_core::tickets::{self, Jira, JiraAuth, JiraConfig, Linear};
 use baboon_core::update;
 use baboon_core::window::Window;
 use baboon_core::windows::{Controller, Desktop, WindowInfo};
@@ -70,6 +70,14 @@ pub struct Api {
 }
 
 type Args = Map<String, Value>;
+
+/// Which ticket trackers can be asked, and the Jira site as the settings keep it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TrackerStatus {
+    pub linear: bool,
+    pub jira: bool,
+    pub jira_config: JiraConfig,
+}
 
 /// What to do with the windows Cursor has on some folders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -454,6 +462,69 @@ impl Api {
     fn jira(&mut self) -> Jira {
         let config = JiraConfig::from_settings(self.engine.state.extra.get("settings"));
         Jira::new(config, self.credentials().1)
+    }
+
+    /// Whether each tracker has what it needs to be asked, and the Jira site as kept.
+    pub fn tracker_status(&mut self) -> TrackerStatus {
+        TrackerStatus {
+            linear: self.linear().is_configured(),
+            jira: self.jira().is_configured(),
+            jira_config: JiraConfig::from_settings(self.engine.state.extra.get("settings")),
+        }
+    }
+
+    /// Asks Linear who the stored key belongs to.
+    pub fn verify_linear(&mut self) -> Result<String, String> {
+        self.linear().viewer().map(|viewer| viewer.name).map_err(|error| error.message)
+    }
+
+    /// Keeps a Linear key, once Linear has said whose it is; an empty one disconnects. A key
+    /// that fails is never stored, and the one before it stays.
+    pub fn set_linear_key(&mut self, key: &str) -> Result<Option<String>, String> {
+        let key = key.trim();
+        if key.is_empty() {
+            self.secrets.delete(secrets::LINEAR_ACCOUNT);
+            self.credentials = None;
+            return Ok(None);
+        }
+        let asked = Linear { endpoint: self.linear_endpoint.clone(), api_key: Some(key.to_string()) };
+        let viewer = asked.viewer().map_err(|error| error.message)?;
+        self.secrets.set(key, secrets::LINEAR_ACCOUNT)?;
+        self.credentials = None;
+        Ok(Some(viewer.name))
+    }
+
+    /// Asks the Jira site who the stored token belongs to.
+    pub fn verify_jira(&mut self) -> Result<String, String> {
+        self.jira().myself().map(|viewer| viewer.display_name).map_err(|error| error.message)
+    }
+
+    /// Keeps a Jira site and its token, once the site has said whose they are. An empty token
+    /// means the stored one, with the site or the sign-in changed. Nothing is kept on a failure.
+    pub fn set_jira(&mut self, raw: &JiraConfig, token: &str) -> Result<String, String> {
+        let base = tickets::normalize_base_url(&raw.base_url).ok_or("Enter the site's address, like https://your-team.atlassian.net.")?;
+        let config = JiraConfig::new(&base, raw.auth, raw.email.trim());
+        if config.auth == JiraAuth::Cloud && config.email.is_empty() {
+            return Err("Jira Cloud signs in with the account's email beside the API token; enter the email.".into());
+        }
+        let token = match token.trim() {
+            "" => self.credentials().1,
+            typed => Some(typed.to_string()),
+        }
+        .filter(|token| !token.is_empty())
+        .ok_or_else(|| format!("Paste {}.", if config.auth == JiraAuth::Cloud { "an API token" } else { "a personal access token" }))?;
+        let viewer = Jira::new(config.clone(), Some(token.clone())).myself().map_err(|error| error.message)?;
+        self.secrets.set(&token, secrets::JIRA_ACCOUNT)?;
+        self.credentials = None;
+        let auth = if config.auth == JiraAuth::Server { "server" } else { "cloud" };
+        self.engine.set_setting(&["jira"], json!({ "baseURL": config.base_url, "auth": auth, "email": config.email }));
+        Ok(viewer.display_name)
+    }
+
+    /// Forgets the Jira token. The site stays, for the next one.
+    pub fn disconnect_jira(&mut self) {
+        self.secrets.delete(secrets::JIRA_ACCOUNT);
+        self.credentials = None;
     }
 
     /// A tracker's tickets: the caller's open ones for an empty query, else a search (an
