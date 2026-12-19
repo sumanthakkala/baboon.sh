@@ -15,6 +15,8 @@ path = "src/main.rs"
 [dependencies]
 baboon-core = { path = "../baboon-core" }
 baboon-ipc = { path = "../baboon-ipc" }
+baboon-server = { path = "../baboon-server" }
+futures = "0.3"
 gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["runtime_shaders"] }
 serde_json.workspace = true

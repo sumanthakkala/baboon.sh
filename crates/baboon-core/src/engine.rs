@@ -256,6 +256,16 @@ impl Engine {
     }
 
     /// Selects the project named (by name or id, case ignored) when it is not the selected one.
+    /// Makes a project the current one. False for a project that is not there, or already is.
+    pub fn select_project(&mut self, id: Uuid) -> bool {
+        if self.state.selected_project_id == Some(id) || !self.state.projects.iter().any(|project| project.id == id) {
+            return false;
+        }
+        self.state.selected_project_id = Some(id);
+        self.save_quietly();
+        true
+    }
+
     pub fn select_project_if_needed(&mut self, key: Option<&str>) -> Result<(), String> {
         let Some(key) = key.map(str::trim).filter(|k| !k.is_empty()) else {
             return if self.selected_project().is_some() { Ok(()) } else { Err("no project configured in Baboon.sh".into()) };

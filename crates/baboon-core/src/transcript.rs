@@ -236,7 +236,7 @@ fn prefix(text: &str, characters: usize) -> String {
 
 /// JSON the way Foundation writes it compactly with sorted keys: `/` escaped.
 fn compact_json(object: &Object) -> String {
-    serde_json::to_string(object).unwrap_or_default().replace('/', "\\/")
+    crate::json::to_string(object).unwrap_or_default().replace('/', "\\/")
 }
 
 /// One line that says what a tool call is about: the command, the file, the pattern.
@@ -299,7 +299,7 @@ pub(crate) fn pretty(object: &Object) -> String {
     if object.is_empty() {
         return String::new();
     }
-    serde_json::to_string_pretty(object).unwrap_or_default()
+    crate::json::to_string_pretty(object).unwrap_or_default()
 }
 
 fn tool_call(id: String, block: &Object, stamp: Option<f64>) -> Entry {

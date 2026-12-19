@@ -23,6 +23,12 @@ impl Server {
     /// Binds the socket. A socket another process is answering on is left alone (two servers
     /// on one data folder would write one state file); a stale one is replaced.
     pub fn bind(path: &Path, api: Api) -> Result<Server, IpcError> {
+        Server::bind_shared(path, Arc::new(Mutex::new(api)))
+    }
+
+    /// `bind`, for an API something else acts through too (the window): when the socket cannot
+    /// be had, the caller still has its API.
+    pub fn bind_shared(path: &Path, api: Arc<Mutex<Api>>) -> Result<Server, IpcError> {
         baboon_ipc::check_socket_path(path)?;
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| IpcError::new(format!("cannot create {}: {e}", dir.display())))?;
@@ -34,7 +40,12 @@ impl Server {
         let listener = UnixListener::bind(path).map_err(|e| IpcError::new(format!("bind() failed for {}: {e}", path.display())))?;
         // Only this user may talk to the app.
         let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-        Ok(Server { listener, api: Arc::new(Mutex::new(api)) })
+        Ok(Server { listener, api })
+    }
+
+    /// The API behind the socket: the window acts through the same one, one request at a time.
+    pub fn api(&self) -> Arc<Mutex<Api>> {
+        Arc::clone(&self.api)
     }
 
     /// Starts the look at the routines' schedules: every half minute, from the server itself

@@ -1,11 +1,21 @@
 //! Baboon.sh's window, in GPUI.
+//!
+//! The engine (`baboon-core`) and its socket API (`baboon-server`) do the work; this crate
+//! draws what they know and tells them what was clicked. `Store` is the boundary: the engine
+//! runs on its own thread and the window draws from snapshots, so nothing here waits on git,
+//! a scan or the network.
 
-use gpui::{div, prelude::*, rgb, Context, Window};
+pub mod backdrop;
+pub mod controls;
+pub mod icons;
+pub mod menu;
+pub mod pods;
+pub mod shell;
+pub mod store;
+pub mod tabstrip;
+pub mod theme;
+pub mod topbar;
+pub mod workbench;
 
-pub struct Hello;
-
-impl Render for Hello {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().bg(rgb(0x141414)).text_color(rgb(0xffffff)).p_4().child("Baboon.sh")
-    }
-}
+pub use shell::{Act, Shell};
+pub use store::{Snapshot, Store};

@@ -271,7 +271,7 @@ impl Store {
     }
 
     fn append(&mut self, record: &Record) -> Result<(), String> {
-        let mut line = record.to_json().to_string().into_bytes();
+        let mut line = crate::json::sorted(record.to_json()).to_string().into_bytes();
         line.push(b'\n');
         std::fs::create_dir_all(&self.directory).map_err(|e| e.to_string())?;
         let mut file = std::fs::OpenOptions::new().create(true).append(true).open(self.log_path()).map_err(|e| e.to_string())?;
@@ -288,7 +288,7 @@ impl Store {
         }
         let mut data = Vec::new();
         for message in self.ordered() {
-            data.extend(Record { put: Some(message), delete: None }.to_json().to_string().into_bytes());
+            data.extend(crate::json::sorted(Record { put: Some(message), delete: None }.to_json()).to_string().into_bytes());
             data.push(b'\n');
         }
         let temporary = self.directory.join(format!(".stash.jsonl.{}", std::process::id()));

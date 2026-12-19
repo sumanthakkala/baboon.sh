@@ -430,7 +430,7 @@ impl Api {
     }
 
     /// Keeps the window, writing the state file only when what it would hold changed.
-    fn keep_window(&mut self, window: Window) {
+    pub fn keep_window(&mut self, window: Window) {
         self.engine.set_window(&window);
         self.window = Some(window);
     }

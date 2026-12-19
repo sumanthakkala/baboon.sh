@@ -77,8 +77,22 @@ pub type Result<T> = std::result::Result<T, IpcError>;
 pub mod framing {
     use super::*;
 
+    /// Every object's keys in order, whatever order the build's JSON maps keep: a dependency
+    /// of the window turns on `serde_json`'s `preserve_order` for everything built with it.
+    pub fn sorted(value: Value) -> Value {
+        match value {
+            Value::Object(map) => {
+                let mut entries: Vec<(String, Value)> = map.into_iter().collect();
+                entries.sort_by(|a, b| a.0.cmp(&b.0));
+                Value::Object(entries.into_iter().map(|(key, value)| (key, sorted(value))).collect())
+            }
+            Value::Array(items) => Value::Array(items.into_iter().map(sorted).collect()),
+            other => other,
+        }
+    }
+
     pub fn encode(object: &Value) -> Vec<u8> {
-        let mut data = serde_json::to_vec(object).expect("a JSON value always serializes");
+        let mut data = serde_json::to_vec(&sorted(object.clone())).expect("a JSON value always serializes");
         data.push(b'\n');
         data
     }
@@ -95,7 +109,7 @@ pub mod framing {
     /// and ` : ` between a key and its value.
     pub fn pretty(value: &Value) -> String {
         let mut out = String::new();
-        write_pretty(value, 0, &mut out);
+        write_pretty(&sorted(value.clone()), 0, &mut out);
         out
     }
 

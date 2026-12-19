@@ -1,0 +1,547 @@
+//! The Pods page: this project's pods or every project's under its own header, your own pods
+//! apart from review pods, pinned ones first, the rest sorted, two rows of them before "Show
+//! more". A tile is a pod at a glance: its tickets, its name, its repositories with what is
+//! changed in each, what is running, its branch.
+
+use crate::controls::{card, chip, divider, empty_state, icon_button, pill_button, segment, segmented_well, Segment};
+use crate::icons::icon;
+use crate::menu::MenuItem;
+use crate::shell::{Act, Shell};
+use crate::theme::{pt, Palette};
+use baboon_core::models::{Pod, PodMember, Project, WorktreeStatus};
+use baboon_core::pods_page::{self, Arrangement, PodKind, PodSort, ProjectScope};
+use gpui::{div, prelude::*, AnyElement, Context, Div, FontWeight, MouseButton, SharedString, Stateful, Window};
+
+pub const TILE_MINIMUM: f64 = 340.0;
+pub const TILE_SPACING: f64 = 16.0;
+const PAGE_PADDING: f32 = 20.0;
+
+pub fn page(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
+    let palette = &shell.palette;
+    let snapshot = &shell.snapshot;
+    let kind = snapshot.kind;
+    let searching = !shell.search.trim().is_empty();
+    let groups = pods_page::filtered(&snapshot.groups, &shell.search);
+    let width = f64::from(f32::from(window.viewport_size().width)) / snapshot.zoom;
+    let all = snapshot.scope == ProjectScope::All;
+    // A project's section is padded inside the page's own padding.
+    let room = width - 2.0 * PAGE_PADDING as f64 - if all { 32.0 } else { 0.0 };
+    let columns = pods_page::columns(room, TILE_MINIMUM, TILE_SPACING);
+
+    let mut content = div().flex().flex_col().gap(pt(14.0)).p(pt(PAGE_PADDING)).w_full();
+    if kind == PodKind::Routines {
+        content = content.child(empty_state(
+            palette,
+            "clock",
+            "Routines",
+            "Named, per-project runs of a skill, by hand or on a schedule. This page is on its way in the Rust app.",
+            None,
+        ));
+    } else if snapshot.projects.is_empty() {
+        content = content.child(empty_state(
+            palette,
+            "folder-plus",
+            "Create your first project",
+            "Pick the folder that holds your repositories. Baboon.sh will find every git repository inside it and group their worktrees into pods.",
+            None,
+        ));
+    } else if snapshot.pods_in_scope() == 0 {
+        content = content.child(empty_state(
+            palette,
+            "grid",
+            "No pods yet",
+            "A pod is a set of worktrees, one per repository, for a single task or ticket. Existing worktrees under <repo>.worktrees/ show up here on their own.",
+            Some(pill_button(palette, "empty-new-pod", Some("plus"), "New Pod…", true).into_any_element()),
+        ));
+    } else if groups.is_empty() {
+        content = content.child(
+            div()
+                .w_full()
+                .pt(pt(40.0))
+                .text_center()
+                .text_color(palette.secondary())
+                .child(format!("No pods match “{}”", shell.search.trim())),
+        );
+    } else if all {
+        let mut sections = div().flex().flex_col().gap(pt(20.0));
+        for group in &groups {
+            let shown = group.pods.iter().filter(|pod| pods_page::is_review(pod) == (kind == PodKind::Reviews)).count();
+            let noun = if kind == PodKind::Reviews { "review pod" } else { "pod" };
+            let detail = if shown == 0 {
+                if kind == PodKind::Reviews {
+                    "no review pods".to_string()
+                } else {
+                    "no pods yet".to_string()
+                }
+            } else {
+                format!("{shown} {noun}{}", if shown == 1 { "" } else { "s" })
+            };
+            let current = snapshot.selected_project == Some(group.project.id);
+            let mut section = project_section(shell, &group.project, &detail, current, cx);
+            if shown > 0 {
+                section = section.child(arranged(shell, &group.project, &group.pods, columns, searching, cx));
+            }
+            sections = sections.child(section);
+        }
+        content = content.child(sections);
+    } else {
+        let pods: Vec<Pod> = groups.iter().flat_map(|group| group.pods.iter().cloned()).collect();
+        if pods.iter().any(|pod| pods_page::is_review(pod) == (kind == PodKind::Reviews)) {
+            if let Some(group) = groups.first() {
+                content = content.child(arranged(shell, &group.project, &pods, columns, searching, cx));
+            }
+        } else {
+            content = content.child(div().w_full().pt(pt(40.0)).text_center().text_size(pt(12.0)).text_color(palette.secondary()).child(if kind == PodKind::Reviews {
+                "No review pods. Git Ops → Pull Requests → Review makes one for a pull request, and it is kept here, apart from your own pods."
+            } else {
+                "No pods of your own here — only review pods, under Reviews."
+            }));
+        }
+    }
+
+    div()
+        .flex()
+        .flex_col()
+        .size_full()
+        .child(scope_bar(shell, cx))
+        .child(divider(palette))
+        .child(div().id("pods-scroll").flex_1().min_h_0().w_full().overflow_y_scroll().child(content))
+}
+
+/// Above the pods: this project's or every project's, which kind, how many, how sorted.
+fn scope_bar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
+    let palette = &shell.palette;
+    let snapshot = &shell.snapshot;
+    let mut scope = segmented_well(palette);
+    for choice in ProjectScope::ALL {
+        let one = Segment {
+            id: SharedString::from(format!("scope-{}", choice.raw())),
+            title: choice.title().into(),
+            icon: None,
+            selected: snapshot.scope == choice,
+        };
+        scope = scope.child(
+            segment(palette, &one, false, 22.0)
+                .on_click(cx.listener(move |this, _, window, cx| this.run(Act::SetScope(choice), window, cx))),
+        );
+    }
+    let pods = snapshot.pods_in_scope();
+    let reviews = snapshot.groups.iter().flat_map(|group| &group.pods).filter(|pod| pods_page::is_review(pod)).count();
+    let mut kinds = segmented_well(palette);
+    for choice in PodKind::ALL {
+        let title = match choice {
+            PodKind::Work => format!("Pods {}", pods - reviews),
+            PodKind::Reviews => format!("Reviews {reviews}"),
+            PodKind::Routines => "Routines".to_string(),
+        };
+        let one = Segment {
+            id: SharedString::from(format!("kind-{}", choice.raw())),
+            title: title.into(),
+            icon: None,
+            selected: snapshot.kind == choice,
+        };
+        kinds = kinds.child(
+            segment(palette, &one, false, 22.0)
+                .on_click(cx.listener(move |this, _, window, cx| this.run(Act::SetKind(choice), window, cx))),
+        );
+    }
+    let caption = pods_page::scope_caption(snapshot.scope, snapshot.projects.len(), pods, "pod");
+    let sort = div()
+        .id("pods-sort")
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(pt(5.0))
+        .h(pt(24.0))
+        .px(pt(9.0))
+        .rounded(pt(6.0))
+        .bg(palette.primary(0.06))
+        .border_1()
+        .border_color(palette.primary(0.1))
+        .text_size(pt(12.5))
+        .cursor_pointer()
+        .hover(|style| style.bg(palette.primary(0.1)))
+        .child(snapshot.sort.title())
+        .child(icon("chevron-updown").size(pt(10.0)).text_color(palette.secondary()))
+        .on_click(cx.listener(|this, _, window, cx| {
+            let current = this.snapshot.sort;
+            let items = PodSort::ALL.iter().map(|sort| MenuItem::checked(sort.title(), *sort == current, Act::SetSort(*sort))).collect();
+            this.open_menu(window.mouse_position(), items, cx);
+        }));
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(pt(10.0))
+        .w_full()
+        .px(pt(PAGE_PADDING))
+        .py(pt(8.0))
+        .child(scope)
+        .child(kinds)
+        .child(div().text_size(pt(10.5)).text_color(palette.secondary()).child(caption))
+        .child(div().flex_1())
+        .when(snapshot.kind != PodKind::Routines, |this| this.child(sort))
+        .child(pill_button(palette, "new-pod", Some("plus"), "New Pod", true))
+}
+
+/// One project's group when every project is showing: a faint rounded field with a hairline
+/// edge, the project's title row at the top and its tiles inside. The current project's field
+/// is tinted a touch more and edged in the accent.
+fn project_section(shell: &Shell, project: &Project, detail: &str, current: bool, cx: &mut Context<Shell>) -> Div {
+    let palette = &shell.palette;
+    let id = project.id;
+    let home = std::env::var("HOME").unwrap_or_default();
+    let root = match project.root_path.strip_prefix(&home) {
+        Some(rest) if !home.is_empty() => format!("~{rest}"),
+        _ => project.root_path.clone(),
+    };
+    let header = div()
+        .flex()
+        .items_center()
+        .gap(pt(10.0))
+        .w_full()
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(pt(28.0))
+                .rounded(pt(7.0))
+                .bg(palette.accent.opacity(if current { 0.22 } else { 0.14 }))
+                .child(icon("folder").size(pt(13.0)).text_color(palette.accent)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .gap(pt(1.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(pt(6.0))
+                        .child(div().truncate().text_size(pt(15.0)).font_weight(FontWeight::SEMIBOLD).child(project.name.clone()))
+                        .when(current, |this| {
+                            this.child(
+                                div()
+                                    .px(pt(6.0))
+                                    .py(pt(2.0))
+                                    .rounded_full()
+                                    .bg(palette.accent.opacity(0.18))
+                                    .text_size(pt(10.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(palette.accent)
+                                    .child("current"),
+                            )
+                        }),
+                )
+                .child(div().truncate().text_size(pt(10.0)).text_color(palette.tertiary()).child(root)),
+        )
+        .child(div().flex_1())
+        .child(div().flex_none().text_size(pt(12.0)).text_color(palette.secondary()).child(detail.to_string()))
+        .when(!current, |this| {
+            this.child(
+                div()
+                    .id(SharedString::from(format!("switch-{id}")))
+                    .flex_none()
+                    .px(pt(8.0))
+                    .py(pt(3.0))
+                    .rounded_full()
+                    .text_size(pt(12.0))
+                    .text_color(palette.secondary())
+                    .cursor_pointer()
+                    .hover(|style| style.bg(palette.primary(0.08)))
+                    .child("Switch")
+                    .on_click(cx.listener(move |this, _, window, cx| this.run(Act::SelectProject(id), window, cx))),
+            )
+        })
+        .child(
+            div()
+                .id(SharedString::from(format!("section-new-pod-{id}")))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(pt(4.0))
+                .px(pt(8.0))
+                .py(pt(3.0))
+                .rounded_full()
+                .text_size(pt(12.0))
+                .text_color(palette.accent)
+                .cursor_pointer()
+                .hover(|style| style.bg(palette.primary(0.08)))
+                .child(icon("plus").size(pt(11.0)).text_color(palette.accent))
+                .child("New Pod"),
+        );
+    div()
+        .flex()
+        .flex_col()
+        .gap(pt(14.0))
+        .p(pt(16.0))
+        .w_full()
+        .rounded(pt(18.0))
+        .bg(palette.accent.opacity(if current { 0.08 } else { 0.04 }))
+        .border_1()
+        .border_color(if current { palette.accent.opacity(0.4) } else { palette.border })
+        .child(header)
+}
+
+/// A project's pods, laid out: the pinned ones under their own label, always all of them; then
+/// the rest, two rows of them and "Show more" under.
+fn arranged(shell: &Shell, project: &Project, pods: &[Pod], columns: usize, searching: bool, cx: &mut Context<Shell>) -> Div {
+    let palette = &shell.palette;
+    let snapshot = &shell.snapshot;
+    let kind = snapshot.kind;
+    let arrangement = Arrangement::arrange(pods, kind, snapshot.sort, |pod| {
+        snapshot.live_summary(pod.members.iter().map(|member| member.worktree.path.as_str())).agents() > 0
+    });
+    let expanded = shell.unfolded.contains(&project.id);
+    let (rest, hidden) = arrangement.visible_rest(columns, expanded, searching);
+    let grid = |pods: &[Pod], cx: &mut Context<Shell>| {
+        let mut grid = div().grid().grid_cols(columns as u16).gap(pt(TILE_SPACING as f32)).w_full();
+        for pod in pods {
+            grid = grid.child(tile(shell, pod, cx));
+        }
+        grid
+    };
+    let label = |glyph: &'static str, title: &str, count: usize| {
+        div()
+            .flex()
+            .items_center()
+            .gap(pt(6.0))
+            .text_color(palette.secondary())
+            .child(icon(glyph).size(pt(10.0)).text_color(palette.secondary()))
+            .child(div().text_size(pt(10.5)).font_weight(FontWeight::SEMIBOLD).child(title.to_uppercase()))
+            .child(div().text_size(pt(10.5)).child(count.to_string()))
+    };
+    let mut column = div().flex().flex_col().gap(pt(12.0)).w_full();
+    if !arrangement.pinned.is_empty() {
+        column = column.child(label("pin", "Pinned", arrangement.pinned.len())).child(grid(&arrangement.pinned, cx));
+    }
+    if !arrangement.rest.is_empty() {
+        if !arrangement.pinned.is_empty() {
+            let (glyph, title) = if kind == PodKind::Reviews { ("sparkle-search", "Reviews") } else { ("grid", "Everything else") };
+            column = column.child(label(glyph, title, arrangement.rest.len()));
+        }
+        column = column.child(grid(rest, cx));
+        if let Some(hidden) = hidden {
+            let id = project.id;
+            let rule = || div().flex_1().h(gpui::px(1.0)).bg(palette.primary(0.1));
+            column = column.child(
+                div()
+                    .id(SharedString::from(format!("show-more-{id}")))
+                    .flex()
+                    .items_center()
+                    .gap(pt(10.0))
+                    .w_full()
+                    .cursor_pointer()
+                    .child(rule())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(pt(5.0))
+                            .px(pt(12.0))
+                            .py(pt(4.0))
+                            .rounded_full()
+                            .bg(palette.accent.opacity(0.07))
+                            .text_size(pt(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(palette.secondary())
+                            .child(if expanded { "Show less".to_string() } else { format!("Show {hidden} more") })
+                            .child(
+                                icon(if expanded { "chevron-up" } else { "chevron-down" }).size(pt(10.0)).text_color(palette.secondary()),
+                            ),
+                    )
+                    .child(rule())
+                    .on_click(cx.listener(move |this, _, window, cx| this.run(Act::ToggleFold(id), window, cx))),
+            );
+        }
+    }
+    column
+}
+
+fn status_summary(palette: &Palette, status: Option<&WorktreeStatus>) -> Div {
+    let mut row = div().flex().flex_none().items_center().gap(pt(6.0)).text_size(pt(12.0));
+    let Some(status) = status else { return row };
+    let counted = |glyph: &'static str, count: u64, tint: gpui::Hsla| {
+        div()
+            .flex()
+            .items_center()
+            .gap(pt(2.0))
+            .text_color(tint)
+            .child(icon(glyph).size(pt(10.0)).text_color(tint))
+            .child(count.to_string())
+    };
+    if status.changed_files > 0 {
+        row = row.child(counted("brush", status.changed_files, palette.orange()));
+    }
+    if status.commits_on_branch > 0 {
+        row = row.child(counted("branch", status.commits_on_branch, palette.purple()));
+    }
+    if status.ahead > 0 {
+        row = row.child(div().text_color(palette.secondary()).child(format!("↑{}", status.ahead)));
+    }
+    if status.behind > 0 {
+        row = row.child(div().text_color(palette.secondary()).child(format!("↓{}", status.behind)));
+    }
+    if status.changed_files == 0 && status.ahead == 0 && status.behind == 0 && status.commits_on_branch == 0 {
+        row = row.child(icon("check").size(pt(11.0)).text_color(palette.green().opacity(0.8)));
+    }
+    row
+}
+
+fn member_row(shell: &Shell, pod: &Pod, member: &PodMember, cx: &mut Context<Shell>) -> Stateful<Div> {
+    let palette = &shell.palette;
+    let path = member.worktree.path.clone();
+    div()
+        .id(SharedString::from(format!("member-{}-{}", pod.slug, member.repo_name)))
+        .flex()
+        .items_center()
+        .gap(pt(6.0))
+        .h(pt(24.0))
+        .px(pt(4.0))
+        .rounded(pt(5.0))
+        .cursor_pointer()
+        .hover(|style| style.bg(palette.primary(0.08)))
+        .child(icon("box").size(pt(11.0)).text_color(palette.tertiary()))
+        .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(member.repo_name.clone()))
+        .child(status_summary(palette, shell.snapshot.statuses.get(&member.worktree.path)))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            this.run(Act::OpenWorktree { path: path.clone() }, window, cx)
+        }))
+}
+
+/// A pod at a glance.
+fn tile(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
+    let palette = &shell.palette;
+    let snapshot = &shell.snapshot;
+    let (project, slug) = (pod.project_id, pod.slug.clone());
+    let open_tab = shell.selection.open.iter().any(|target| matches!(target, baboon_core::panes::Target::Pod { project_id, slug } if *project_id == pod.project_id && *slug == pod.slug));
+
+    let mut head = div().flex().flex_col().flex_1().min_w_0().gap(pt(6.0));
+    if !pod.issues().is_empty() {
+        let mut chips = div().flex().flex_wrap().gap(pt(4.0));
+        for issue in pod.issues() {
+            chips = chips.child(chip(issue.identifier.clone(), issue_tint(palette, &issue.state_type)));
+        }
+        head = head.child(chips);
+    }
+    head = head.child(
+        div()
+            .flex()
+            .items_start()
+            .gap(pt(6.0))
+            .when(pod.is_pinned(), |this| this.child(icon("pin").size(pt(11.0)).mt(pt(3.0)).text_color(palette.accent)))
+            .child(div().min_w_0().line_clamp(2).text_size(pt(13.0)).font_weight(FontWeight::BOLD).child(pod.name())),
+    );
+
+    let mut members = div().flex().flex_col().gap(pt(2.0));
+    if pod.is_missing_on_disk() {
+        members = members.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(pt(5.0))
+                .text_size(pt(12.0))
+                .text_color(palette.orange())
+                .child(icon("warning").size(pt(11.0)).text_color(palette.orange()))
+                .child("Worktrees not found on disk"),
+        );
+    }
+    for member in &pod.members {
+        members = members.child(member_row(shell, pod, member, cx));
+    }
+
+    let live = snapshot.live_summary(pod.members.iter().map(|member| member.worktree.path.as_str()));
+    let (pin_project, pin_slug) = (project, slug.clone());
+    let pinned = pod.is_pinned();
+    let foot = div()
+        .flex()
+        .items_center()
+        .gap(pt(6.0))
+        .text_color(palette.secondary())
+        .child(icon("branch").size(pt(11.0)).text_color(palette.secondary()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_family("Menlo")
+                .text_size(pt(11.5))
+                .child(pod.branch().unwrap_or_else(|| "detached HEAD".into())),
+        )
+        .child(
+            icon_button(palette, SharedString::from(format!("tile-cursor-{slug}")), "code", 13.0)
+                .on_click(|_, _, cx| cx.stop_propagation()),
+        )
+        .child(
+            icon_button(palette, SharedString::from(format!("tile-terminal-{slug}")), "terminal", 13.0)
+                .on_click(|_, _, cx| cx.stop_propagation()),
+        )
+        .child(icon_button(palette, SharedString::from(format!("tile-more-{slug}")), "more", 14.0).on_click(cx.listener(
+            move |this, _, window, cx| {
+                cx.stop_propagation();
+                let items = pod_menu(pin_project, &pin_slug, pinned);
+                this.open_menu(window.mouse_position(), items, cx);
+            },
+        )));
+
+    let (menu_project, menu_slug) = (project, slug.clone());
+    card(palette, 14.0)
+        .id(SharedString::from(format!("tile-{project}-{slug}")))
+        .flex()
+        .flex_col()
+        .gap(pt(8.0))
+        .p(pt(14.0))
+        .min_h(pt(172.0))
+        .cursor_pointer()
+        .shadow_sm()
+        .when(open_tab, |this| this.border_color(palette.accent.opacity(0.7)))
+        .hover(|style| style.border_color(palette.accent.opacity(0.5)))
+        .child(div().flex().items_start().gap(pt(8.0)).child(head))
+        .child(div().flex_1())
+        .child(members)
+        .children(live.summary().map(|text| {
+            div()
+                .flex()
+                .items_center()
+                .gap(pt(5.0))
+                .text_size(pt(12.0))
+                .text_color(palette.secondary())
+                .child(div().size(pt(6.0)).rounded_full().bg(if live.working_agents > 0 { palette.green() } else { palette.orange() }))
+                .child(text)
+        }))
+        .child(foot)
+        .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenPod { project, slug: slug.clone() }, window, cx)))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, _, window, cx| {
+                let items = pod_menu(menu_project, &menu_slug, pinned);
+                this.open_menu(window.mouse_position(), items, cx);
+            }),
+        )
+        .into_any_element()
+}
+
+fn pod_menu(project: uuid::Uuid, slug: &str, pinned: bool) -> Vec<MenuItem> {
+    vec![
+        MenuItem::action("Open Workbench", Act::OpenPod { project, slug: slug.to_string() }),
+        MenuItem::Separator,
+        MenuItem::action(if pinned { "Unpin" } else { "Pin to Top" }, Act::TogglePin { project, slug: slug.to_string() }),
+    ]
+}
+
+/// A ticket's colour by where it stands in its workflow.
+fn issue_tint(palette: &Palette, state_type: &str) -> gpui::Hsla {
+    match state_type {
+        "started" => palette.yellow(),
+        "completed" => palette.green(),
+        "canceled" | "cancelled" => palette.tertiary(),
+        "backlog" | "triage" => palette.secondary(),
+        _ => palette.blue(),
+    }
+}

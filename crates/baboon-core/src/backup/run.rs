@@ -469,7 +469,7 @@ impl Engine {
         let mut finish = None;
         if let Some(w) = log.begin("Writing") {
             let written = (|| -> Result<u64, String> {
-                let text = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
+                let text = crate::json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
                 std::fs::write(manifest_root.join(archive::MANIFEST_PATH), text).map_err(|e| e.to_string())?;
                 archive::write(&sources, &choice.destination, &choice.passphrase, cancel, |_| {}).map_err(|failure| failure.to_string())?;
                 Ok(std::fs::metadata(&choice.destination).map(|info| info.len()).unwrap_or(0))

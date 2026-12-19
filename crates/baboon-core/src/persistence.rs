@@ -27,7 +27,7 @@ pub fn save(dir: &Path, state: &PersistedState) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let path = state_path(dir);
     let temporary = dir.join(format!(".state.json.{}.tmp", std::process::id()));
-    let data = serde_json::to_vec_pretty(state).map_err(|e| e.to_string())?;
+    let data = crate::json::to_vec_pretty(state).map_err(|e| e.to_string())?;
     std::fs::write(&temporary, data).map_err(|e| format!("cannot write {}: {e}", temporary.display()))?;
     std::fs::rename(&temporary, &path).map_err(|e| {
         let _ = std::fs::remove_file(&temporary);

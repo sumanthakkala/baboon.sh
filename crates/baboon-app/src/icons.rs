@@ -1,0 +1,161 @@
+//! The window's glyphs: small line drawings on a 24-point grid, drawn here rather than taken
+//! from the system so they are the same wherever the app runs. Each is tinted by the text
+//! colour of whatever it sits in.
+
+use gpui::{svg, AssetSource, SharedString, Styled, Svg};
+use std::borrow::Cow;
+
+/// The drawing of a glyph, as the inside of an SVG.
+fn drawing(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "plus" => r#"<path d="M12 5v14M5 12h14"/>"#,
+        "minus" => r#"<path d="M5 12h14"/>"#,
+        "x" => r#"<path d="M18 6L6 18M6 6l12 12"/>"#,
+        "check" => r#"<path d="M20 6L9 17l-5-5"/>"#,
+        "chevron-down" => r#"<path d="M6 9l6 6 6-6"/>"#,
+        "chevron-right" => r#"<path d="M9 6l6 6-6 6"/>"#,
+        "chevron-up" => r#"<path d="M18 15l-6-6-6 6"/>"#,
+        "chevron-updown" => r#"<path d="M7 15l5 5 5-5M7 9l5-5 5 5"/>"#,
+        "search" => r#"<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>"#,
+        "zoom-in" => r#"<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M11 8v6M8 11h6"/>"#,
+        "zoom-out" => r#"<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M8 11h6"/>"#,
+        "branch" => r#"<path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>"#,
+        "folder" => {
+            r#"<path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9l-.8-1.2A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z"/>"#
+        }
+        "folder-plus" => {
+            r#"<path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9l-.8-1.2A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2zM12 10v6M9 13h6"/>"#
+        }
+        "file" => r#"<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>"#,
+        "terminal" => r#"<path d="M4 17l6-6-6-6M12 19h8"/>"#,
+        "code" => r#"<path d="M16 18l6-6-6-6M8 6l-6 6 6 6"/>"#,
+        "command" => r#"<path d="M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3"/>"#,
+        "brush" => {
+            r#"<path d="M18.4 2.6a2.1 2.1 0 0 1 3 3L12 15l-3.5.5L9 12z"/><path d="M7.5 15.5C5 15.5 4 17.5 4 19c0 1-1 1.5-2 2 2 .5 6.5.5 7.5-3"/>"#
+        }
+        "gear" => {
+            r#"<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>"#
+        }
+        "pin" => {
+            r#"<path d="M12 17v5M9 10.8a2 2 0 0 1-1.1 1.8l-1.8.9A2 2 0 0 0 5 15.2V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.8a2 2 0 0 0-1.1-1.8l-1.8-.9A2 2 0 0 1 15 10.8V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>"#
+        }
+        "grid" => r#"<path d="M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z"/>"#,
+        "more" => r#"<circle cx="12" cy="12" r="10"/><path d="M8 12h.01M12 12h.01M16 12h.01"/>"#,
+        "refresh" => r#"<path d="M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-15 6.7L3 16M3 21v-5h5"/>"#,
+        "warning" => r#"<path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0zM12 9v4M12 17h.01"/>"#,
+        "box" => {
+            r#"<path d="M21 8a2 2 0 0 0-1-1.7l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.7l7 4a2 2 0 0 0 2 0l7-4a2 2 0 0 0 1-1.7z"/><path d="M3.3 7L12 12l8.7-5M12 22V12"/>"#
+        }
+        "lock" => r#"<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>"#,
+        "arrow-up" => r#"<path d="M12 19V5M5 12l7-7 7 7"/>"#,
+        "arrow-down" => r#"<path d="M12 5v14M19 12l-7 7-7-7"/>"#,
+        "sparkle-search" => {
+            r#"<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M11 8l.9 2.1L14 11l-2.1.9L11 14l-.9-2.1L8 11l2.1-.9z"/>"#
+        }
+        "clock" => r#"<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>"#,
+        "play" => r#"<path d="M6 3l14 9-14 9z"/>"#,
+        "pull-request" => r#"<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7M6 9v12"/>"#,
+        "flame" => {
+            r#"<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.4-.5-2-1-3-1.1-2.1-.2-4 2-6 .5 2.5 2 4.9 4 6.500 2 1.600 3 3.500 3 5.500a7 7 0 1 1-14 0c0-1.150.430-2.290 1-3a2.500 2.500 0 0 0 2.500 2.500z"/>"#
+        }
+        "pulse" => r#"<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>"#,
+        "cave" => r#"<path d="M3 20c0-9 4-15 9-15s9 6 9 15zM9 20c0-4 1.300-6 3-6s3 2 3 6"/>"#,
+        "dock" => r#"<rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 16h.01M10 16h.01M14 16h.01"/>"#,
+        "sidebar" => r#"<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/>"#,
+        "circle" => r#"<circle cx="12" cy="12" r="9"/>"#,
+        "dot" => r#"<circle cx="12" cy="12" r="4" fill="black"/>"#,
+        "sun" => {
+            r#"<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.900 4.900l1.400 1.400M17.700 17.700l1.400 1.400M2 12h2M20 12h2M6.300 17.700l-1.400 1.400M19.100 4.900l-1.400 1.400"/>"#
+        }
+        _ => return None,
+    })
+}
+
+/// The glyphs there are, for a test and a render of all of them.
+pub const NAMES: [&str; 43] = [
+    "plus",
+    "minus",
+    "x",
+    "check",
+    "chevron-down",
+    "chevron-right",
+    "chevron-up",
+    "chevron-updown",
+    "search",
+    "zoom-in",
+    "zoom-out",
+    "branch",
+    "folder",
+    "folder-plus",
+    "file",
+    "terminal",
+    "code",
+    "command",
+    "brush",
+    "gear",
+    "pin",
+    "grid",
+    "more",
+    "refresh",
+    "warning",
+    "box",
+    "lock",
+    "arrow-up",
+    "arrow-down",
+    "sparkle-search",
+    "clock",
+    "play",
+    "pull-request",
+    "flame",
+    "pulse",
+    "cave",
+    "dock",
+    "sidebar",
+    "circle",
+    "dot",
+    "sun",
+    "folder",
+    "file",
+];
+
+pub fn document(name: &str) -> Option<String> {
+    let drawing = drawing(name)?;
+    Some(format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{drawing}</svg>"#
+    ))
+}
+
+/// What the app's `svg()` elements are loaded from: `icons/<name>.svg`.
+pub struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        let name = path.strip_prefix("icons/").and_then(|rest| rest.strip_suffix(".svg"));
+        Ok(name.and_then(document).map(|text| Cow::Owned(text.into_bytes())))
+    }
+
+    fn list(&self, _path: &str) -> gpui::Result<Vec<SharedString>> {
+        Ok(NAMES.iter().map(|name| SharedString::from(format!("icons/{name}.svg"))).collect())
+    }
+}
+
+/// A glyph, to be sized and coloured where it is used.
+pub fn icon(name: &str) -> Svg {
+    svg().path(SharedString::from(format!("icons/{name}.svg"))).flex_none()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_named_glyph_has_a_drawing_and_an_unknown_one_has_none() {
+        for name in NAMES {
+            let text = document(name).unwrap_or_else(|| panic!("{name} has no drawing"));
+            assert!(text.starts_with("<svg") && text.ends_with("</svg>"));
+            assert!(Assets.load(&format!("icons/{name}.svg")).unwrap().is_some());
+        }
+        assert!(Assets.load("icons/nope.svg").unwrap().is_none());
+        assert!(Assets.load("elsewhere/plus.svg").unwrap().is_none());
+    }
+}

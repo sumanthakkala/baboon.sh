@@ -616,6 +616,48 @@ impl crate::Engine {
     }
 }
 
+/// The sizes the window's zoom steps through.
+pub const ZOOM_STEPS: [f64; 9] = [0.7, 0.8, 0.9, 1.0, 1.1, 1.25, 1.4, 1.6, 1.8];
+
+/// The step `steps` away from the one nearest `current`, kept inside the range.
+pub fn zoom_stepped(current: f64, steps: i64) -> f64 {
+    let nearest = (0..ZOOM_STEPS.len())
+        .min_by(|a, b| (ZOOM_STEPS[*a] - current).abs().total_cmp(&(ZOOM_STEPS[*b] - current).abs()))
+        .unwrap_or(3) as i64;
+    ZOOM_STEPS[(nearest + steps).clamp(0, ZOOM_STEPS.len() as i64 - 1) as usize]
+}
+
+/// "110%".
+pub fn zoom_percent(zoom: f64) -> String {
+    format!("{}%", (zoom * 100.0).round() as i64)
+}
+
+impl crate::engine::Engine {
+    /// The window's zoom: 1 is actual size.
+    pub fn ui_zoom(&self) -> f64 {
+        self.state
+            .extra
+            .get("settings")
+            .and_then(|settings| settings.get("uiZoom"))
+            .and_then(Value::as_f64)
+            .filter(|zoom| zoom.is_finite() && *zoom > 0.0)
+            .unwrap_or(1.0)
+    }
+
+    pub fn set_ui_zoom(&mut self, zoom: f64) -> bool {
+        let zoom = zoom.clamp(ZOOM_STEPS[0], ZOOM_STEPS[ZOOM_STEPS.len() - 1]);
+        if (self.ui_zoom() - zoom).abs() < 0.001 {
+            return false;
+        }
+        let settings = self.state.extra.entry("settings".to_string()).or_insert_with(|| json!({}));
+        if let Some(settings) = settings.as_object_mut() {
+            settings.insert("uiZoom".into(), json!(zoom));
+        }
+        self.save_quietly();
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -873,5 +915,19 @@ mod tests {
         assert_eq!(MainView::ALL.iter().filter(|view| view.has_filter()).count(), 2);
         assert_eq!(MainView::ALL.iter().filter(|view| view.needs_project()).count(), 4);
         assert_eq!(MainView::from_raw("hologram"), None);
+    }
+    #[test]
+    fn the_zoom_steps_from_the_nearest_size_and_stays_in_range() {
+        assert_eq!(zoom_stepped(1.0, 1), 1.1);
+        assert_eq!(zoom_stepped(1.0, -1), 0.9);
+        assert_eq!(zoom_stepped(1.2, 1), 1.4, "from the nearest step, 1.25");
+        assert_eq!((zoom_stepped(1.8, 1), zoom_stepped(0.7, -3)), (1.8, 0.7));
+        assert_eq!((zoom_percent(1.25).as_str(), zoom_percent(0.9).as_str()), ("125%", "90%"));
+        let (mut engine, _home) = crate::board::tests::engine("zoom", false);
+        assert_eq!(engine.ui_zoom(), 1.0);
+        assert!(engine.set_ui_zoom(1.25) && !engine.set_ui_zoom(1.25));
+        assert!(engine.set_ui_zoom(9.0));
+        assert_eq!(engine.ui_zoom(), 1.8);
+        assert_eq!(crate::engine::Engine::open(engine.data_dir()).unwrap().ui_zoom(), 1.8);
     }
 }

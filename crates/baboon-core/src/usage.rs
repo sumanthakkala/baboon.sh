@@ -503,7 +503,7 @@ impl Snapshot {
     pub fn save(&self, dir: &Path) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let temporary = dir.join(format!(".silicon-burn.json.{}", std::process::id()));
-        std::fs::write(&temporary, serde_json::to_vec(&self.to_json()).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        std::fs::write(&temporary, crate::json::to_vec(&self.to_json()).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         std::fs::rename(&temporary, Snapshot::path(dir)).map_err(|e| e.to_string())?;
         let _ = std::fs::remove_file(Snapshot::legacy_path(dir));
         Ok(())
