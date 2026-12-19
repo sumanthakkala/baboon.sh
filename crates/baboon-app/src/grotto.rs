@@ -10,10 +10,14 @@ use crate::icons::icon;
 use crate::input::{InputEvent, TextInput};
 use crate::menu::MenuItem;
 use crate::shell::{Act, Shell};
+use crate::textarea::{Inks, TextArea};
 use crate::theme::pt;
+use crate::tip::Tipped;
+use baboon_core::markdown_edit::Format;
 use baboon_core::panes::Target;
 use baboon_core::spaces::{Section, Space};
 use baboon_core::stash::{Attachment, Kind, Message};
+use gpui::Focusable;
 use gpui::{div, img, prelude::*, AnyElement, Context, Div, Entity, FontWeight, MouseButton, SharedString, Subscription, Window};
 use std::path::PathBuf;
 use uuid::Uuid;
@@ -53,6 +57,10 @@ pub enum GrottoAct {
     Keep(String),
     /// Keeps the text on the clipboard.
     StashClipboard,
+    /// A format from the bar, on what is selected in the composer.
+    Format(Format),
+    /// Shows or hides the formatting bar.
+    ToggleFormatting,
 }
 
 /// What the page draws, as the engine last handed it over.
@@ -71,7 +79,9 @@ pub struct GrottoBoard {
 #[derive(Default)]
 pub struct GrottoView {
     pub board: GrottoBoard,
-    pub composer: Option<Entity<TextInput>>,
+    pub composer: Option<Entity<TextArea>>,
+    /// The formatting bar is put away.
+    pub plain: bool,
     /// The message the composer is editing rather than adding.
     pub editing: Option<Uuid>,
     /// The space whose name the composer's twin is taking.
@@ -147,7 +157,25 @@ impl Shell {
                 shell.grotto.subscriptions.push(subscription);
                 input
             };
-            self.grotto.composer = Some(field("Message yourself", false, self, cx));
+            let inks = Inks {
+                placeholder: hint,
+                caret,
+                selection,
+                accent: self.palette.accent,
+                quiet: self.palette.tertiary(),
+                code: self.palette.orange(),
+                code_ground: self.palette.primary(0.07),
+            };
+            let composer = cx.new(|cx| {
+                let mut area = TextArea::new("Message yourself", cx);
+                area.inks = inks;
+                area
+            });
+            let subscription = cx.subscribe_in(&composer, window, |this: &mut Shell, _, event: &InputEvent, window, cx| {
+                this.grotto_typed(false, event, window, cx)
+            });
+            self.grotto.subscriptions.push(subscription);
+            self.grotto.composer = Some(composer);
             self.grotto.rename = Some(field("Name", true, self, cx));
         }
         if !self.grotto.asked && self.has_engine() {
@@ -343,6 +371,18 @@ impl Shell {
                 }
             }
             GrottoAct::Keep(text) => self.keep_in_stash(text, cx),
+            GrottoAct::Format(format) => {
+                if let Some(area) = self.grotto.composer.clone() {
+                    // The words stay selected and the caret stays in the box, as after a shortcut.
+                    area.update(cx, |area, cx| area.format(format, cx));
+                    let focus = area.read(cx).focus_handle(cx);
+                    window.focus(&focus, cx);
+                }
+            }
+            GrottoAct::ToggleFormatting => {
+                self.grotto.plain = !self.grotto.plain;
+                cx.notify();
+            }
             GrottoAct::StashClipboard => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                     self.keep_in_stash(text, cx);
@@ -398,7 +438,7 @@ impl Shell {
                 self.grotto.renaming = Some(id);
                 if let Some(input) = self.grotto.rename.clone() {
                     input.update(cx, |input, cx| input.set_text(&name, cx));
-                    window.focus(&gpui::Focusable::focus_handle(&input, cx), cx);
+                    window.focus(&input.focus_handle(cx), cx);
                 }
             }
             GrottoAct::RemoveSpace(id) => {
@@ -768,37 +808,103 @@ fn stash_page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         }
         composer = composer.child(files);
     }
-    composer = composer.child(
+    let tool = |id: &'static str, glyph: &'static str, help: String, on: bool, act: GrottoAct, cx: &mut Context<Shell>| {
         div()
+            .id(id)
             .flex()
+            .flex_none()
             .items_center()
-            .gap(pt(8.0))
-            .w_full()
-            .min_h(pt(38.0))
-            .px(pt(10.0))
-            .rounded(pt(10.0))
-            .border_1()
-            .border_color(palette.primary(0.14))
-            .bg(palette.surface)
-            .child(
-                div()
-                    .id("stash-attach")
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(pt(24.0))
-                    .rounded(pt(6.0))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(palette.primary(0.08)))
-                    .child(icon("plus").size(pt(13.0)).text_color(palette.secondary()))
-                    .on_click(cx.listener(|this, _, window, cx| this.run(Act::Grotto(GrottoAct::ChooseFiles), window, cx))),
-            )
-            .children(view.composer.clone().map(|input| div().flex_1().min_w_0().text_size(pt(13.5)).child(input)))
-            .child(
-                pill_button(palette, "stash-send", Some("arrow-up"), if view.editing.is_some() { "Save" } else { "Send" }, true)
-                    .on_click(cx.listener(|this, _, window, cx| this.run(Act::Grotto(GrottoAct::Send), window, cx))),
-            ),
-    );
+            .justify_center()
+            .size(pt(24.0))
+            .rounded(pt(6.0))
+            .cursor_pointer()
+            .when(on, |this| this.bg(palette.primary(0.1)))
+            .hover(|style| style.bg(palette.primary(0.08)))
+            .child(icon(glyph).size(pt(13.0)).text_color(if on { palette.text() } else { palette.secondary() }))
+            .tip(palette, help)
+            .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Grotto(act.clone()), window, cx)))
+    };
+    let rule = || div().flex_none().w(gpui::px(1.0)).h(pt(14.0)).mx(pt(5.0)).bg(palette.primary(0.14));
+    let mut field = div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .rounded(pt(10.0))
+        .border_1()
+        .border_color(palette.primary(0.14))
+        .bg(palette.surface)
+        .overflow_hidden();
+    if !view.plain {
+        // Slack's bar: the formats in their groups, each on its shortcut.
+        let groups: [&[Format]; 5] = [
+            &[Format::Bold, Format::Italic, Format::Strikethrough],
+            &[Format::Link],
+            &[Format::OrderedList, Format::BulletList],
+            &[Format::Quote],
+            &[Format::Code, Format::CodeBlock],
+        ];
+        let mut bar = div().flex().items_center().gap(pt(2.0)).px(pt(8.0)).py(pt(4.0)).bg(palette.primary(0.035));
+        for (index, group) in groups.iter().enumerate() {
+            if index > 0 {
+                bar = bar.child(rule());
+            }
+            for format in group.iter().copied() {
+                let (id, glyph) = match format {
+                    Format::Bold => ("stash-format-bold", "bold"),
+                    Format::Italic => ("stash-format-italic", "italic"),
+                    Format::Strikethrough => ("stash-format-strike", "strikethrough"),
+                    Format::Link => ("stash-format-link", "link"),
+                    Format::OrderedList => ("stash-format-numbers", "list-number"),
+                    Format::BulletList => ("stash-format-bullets", "list-bullet"),
+                    Format::Quote => ("stash-format-quote", "quote"),
+                    Format::Code => ("stash-format-code", "code"),
+                    Format::CodeBlock => ("stash-format-block", "code-block"),
+                };
+                let help = format!("{} ({})", format.title(), format.shortcut());
+                bar = bar.child(tool(id, glyph, help, false, GrottoAct::Format(format), cx));
+            }
+        }
+        field = field.child(bar);
+    }
+    field = field
+        .children(
+            view.composer
+                .clone()
+                .map(|input| div().flex().w_full().min_w_0().px(pt(12.0)).pt(pt(8.0)).pb(pt(4.0)).text_size(pt(13.5)).child(input)),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(pt(2.0))
+                .px(pt(8.0))
+                .pb(pt(6.0))
+                .child(tool("stash-attach", "plus", "Attach files or folders".into(), false, GrottoAct::ChooseFiles, cx))
+                .child(tool(
+                    "stash-formatting",
+                    "textformat",
+                    if view.plain { "Show formatting" } else { "Hide formatting" }.into(),
+                    !view.plain,
+                    GrottoAct::ToggleFormatting,
+                    cx,
+                ))
+                .child(rule())
+                .child(tool(
+                    "stash-clipboard",
+                    "clipboard",
+                    "Stash what is on the clipboard now, as a message of its own".into(),
+                    false,
+                    GrottoAct::StashClipboard,
+                    cx,
+                ))
+                .child(div().flex_1())
+                .child(
+                    pill_button(palette, "stash-send", Some("arrow-up"), if view.editing.is_some() { "Save" } else { "Send" }, true)
+                        .tip(palette, "Send (Return · Shift-Return for a new line)")
+                        .on_click(cx.listener(|this, _, window, cx| this.run(Act::Grotto(GrottoAct::Send), window, cx))),
+                ),
+        );
+    composer = composer.child(field);
     div()
         .flex()
         .flex_col()

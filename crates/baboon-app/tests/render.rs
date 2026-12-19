@@ -4229,3 +4229,63 @@ fn the_cup_keeps_the_mac_awake_from_the_top_bar_and_the_panel_with_the_tab_off()
     window.keys("alt-cmd-k");
     assert!(window.read(|shell| !shell.pulse.awake.requested));
 }
+
+#[test]
+fn the_stash_composer_takes_lines_and_slacks_formats() {
+    use baboon_app::grotto::GrottoAct;
+    use baboon_core::markdown_edit::Format;
+    let (api, _base) = live_project("composer");
+    let mut window = Driven::open_live(1100.0, 760.0, api);
+    window.run(baboon_app::Act::ShowMainView(MainView::Grotto));
+    window.until("the stash to be read", |shell| shell.grotto.board.loaded && shell.grotto.composer.is_some());
+    let text = |window: &mut Driven| window.update(|shell, cx| shell.grotto.composer.clone().unwrap().read(cx).text().to_string());
+    let selected = |window: &mut Driven| {
+        window.update(|shell, cx| {
+            let area = shell.grotto.composer.clone().unwrap();
+            let area = area.read(cx);
+            area.text()[area.selection()].to_string()
+        })
+    };
+    // A click in the box puts the keyboard there; what is typed goes in.
+    window.click(500.0, 700.0);
+    window.type_text("ship it");
+    assert_eq!(text(&mut window), "ship it");
+    // ⌘B with nothing selected opens a pair with the caret inside; typing fills it.
+    window.keys("space cmd-b");
+    window.type_text("now");
+    assert_eq!(text(&mut window), "ship it **now**");
+    // Shift-Return is a new line, not a send; in a list it carries the marker on.
+    window.keys("cmd-right shift-enter");
+    window.type_text("- one");
+    window.keys("shift-enter");
+    window.type_text("two");
+    assert_eq!(text(&mut window), "ship it **now**\n- one\n- two");
+    assert_eq!(window.read(|shell| shell.grotto.board.messages.len()), 0, "nothing was sent by a new line");
+    // Up keeps to the column; ⌘⇧← selects back to the line's start, and the bar's button formats it.
+    window.keys("up cmd-shift-left");
+    assert_eq!(selected(&mut window), "- one");
+    window.run(baboon_app::Act::Grotto(GrottoAct::Format(Format::OrderedList)));
+    assert_eq!(text(&mut window), "ship it **now**\n1. one\n- two", "a list changes kind");
+    // A double click takes a word; the bar's Italic wraps it and leaves it selected.
+    window.update(|shell, cx| shell.grotto.composer.clone().unwrap().update(cx, |area, cx| area.select(0..4, cx)));
+    window.run(baboon_app::Act::Grotto(GrottoAct::Format(Format::Italic)));
+    assert_eq!((text(&mut window).as_str(), selected(&mut window).as_str()), ("_ship_ it **now**\n1. one\n- two", "ship"));
+    // A new line carries the list on; a second, on the empty item, ends it.
+    window.keys("cmd-down shift-enter shift-enter");
+    window.type_text("see `cargo` and [docs](https://example.test) ~~later~~");
+    window.picture("composer-styled");
+    // The bar goes away and comes back.
+    window.run(baboon_app::Act::Grotto(GrottoAct::ToggleFormatting));
+    assert!(window.read(|shell| shell.grotto.plain));
+    window.picture("composer-plain");
+    window.run(baboon_app::Act::Grotto(GrottoAct::ToggleFormatting));
+    // Return sends the lot as one message, and the box is empty again.
+    window.keys("enter");
+    window.until("the message", |shell| shell.grotto.board.messages.len() == 1);
+    assert_eq!(
+        window.read(|shell| shell.grotto.board.messages[0].text.clone()),
+        "_ship_ it **now**\n1. one\n- two\nsee `cargo` and [docs](https://example.test) ~~later~~"
+    );
+    assert_eq!(text(&mut window), "");
+    window.picture("composer-sent");
+}

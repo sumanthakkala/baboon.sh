@@ -49,6 +49,7 @@ const CONTEXT: &str = "Shell";
 /// The window's own keys, bound once when the app starts.
 pub fn bind(cx: &mut App) {
     crate::input::bind(cx);
+    crate::textarea::bind(cx);
     crate::jump::bind(cx);
     crate::editor::bind(cx);
     crate::app_menu::bind(cx);

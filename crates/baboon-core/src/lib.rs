@@ -39,6 +39,7 @@ pub mod live;
 pub mod locks;
 pub mod logreader;
 pub mod markdown;
+pub mod markdown_edit;
 pub mod models;
 pub mod naming;
 pub mod operations;
