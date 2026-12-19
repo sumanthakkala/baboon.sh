@@ -208,6 +208,8 @@ pub enum Act {
         beside: bool,
         keep: bool,
     },
+    /// The window's columns: open to the side, show, split, close.
+    Column(crate::columns::ColumnAct),
     /// Starts naming a new file or folder in a folder of a tree.
     NewEntry {
         worktree: String,
@@ -354,6 +356,10 @@ pub struct Shell {
     pub reviews_checked: f64,
     /// A divider between panes being dragged: the split's shares as they are under the pointer.
     pub divider_drag: Option<DividerDrag>,
+    /// A divider between two of the window's columns, held.
+    pub column_drag: Option<crate::columns::ColumnDrag>,
+    /// The width of the column a main page is being drawn in, while it is drawn; none unsplit.
+    pub page_width: std::cell::Cell<Option<f32>>,
     /// What the window holds about each worktree's changes, by the worktree's path.
     pub changes: std::collections::HashMap<String, crate::changes::Changes>,
     /// The file trees read so far and the files open in panes.
@@ -411,6 +417,8 @@ impl Shell {
             screens: Default::default(),
             focus_terminal: None,
             divider_drag: None,
+            column_drag: None,
+            page_width: std::cell::Cell::new(None),
             sheet: None,
             operations: Default::default(),
             watching_operations: false,
@@ -485,7 +493,7 @@ impl Shell {
 
     /// A main page came to the front, or is still there at a tick: what it shows is brought up
     /// to date when it has gone old.
-    fn page_shown(&mut self, view: MainView, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn page_shown(&mut self, view: MainView, window: &mut Window, cx: &mut Context<Self>) {
         if view == MainView::Grotto {
             self.show_grotto(window, cx);
         }
@@ -600,6 +608,19 @@ impl Shell {
             self.keep_selection();
         }
         cx.notify();
+    }
+
+    /// One of the main pages, wherever it is shown: the window's content, or a column.
+    pub(crate) fn main_page(&self, view: MainView, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        match view {
+            MainView::Pods => pods::page(self, window, cx).into_any_element(),
+            MainView::Repos => crate::repos::page(self, cx).into_any_element(),
+            MainView::SiliconBurn => crate::burn::page(self, cx).into_any_element(),
+            MainView::GitOps => crate::gitops::page(self, cx).into_any_element(),
+            MainView::Grotto => crate::grotto::page(self, cx).into_any_element(),
+            MainView::PulseDeck => crate::pulse::page(self, cx).into_any_element(),
+            MainView::DockedApps => crate::docked::page(self, cx).into_any_element(),
+        }
     }
 
     pub(crate) fn keep_selection(&self) {
@@ -830,6 +851,10 @@ impl Shell {
                 self.load_file(&path, cx);
                 let page = Page::file(&path);
                 self.panes(|layout| layout.display(&page, beside, !keep));
+            }
+            Act::Column(act) => {
+                self.column_act(act, window, cx);
+                return;
             }
             Act::NewEntry { worktree, parent, directory } => self.start_new_entry(&worktree, &parent, directory, window, cx),
             Act::SaveFile(path) => {
@@ -1223,16 +1248,15 @@ impl Render for Shell {
         let content = match &self.selection.workbench {
             // Settings take the window's content while they are open; the tabs wait behind.
             _ if self.settings.open => crate::settings::page(self, cx).into_any_element(),
-            Some(target) => crate::workbench::page(self, target, window, cx).into_any_element(),
-            None => match self.selection.main_view {
-                MainView::Pods => pods::page(self, window, cx).into_any_element(),
-                MainView::Repos => crate::repos::page(self, cx).into_any_element(),
-                MainView::SiliconBurn => crate::burn::page(self, cx).into_any_element(),
-                MainView::GitOps => crate::gitops::page(self, cx).into_any_element(),
-                MainView::Grotto => crate::grotto::page(self, cx).into_any_element(),
-                MainView::PulseDeck => crate::pulse::page(self, cx).into_any_element(),
-                MainView::DockedApps => crate::docked::page(self, cx).into_any_element(),
-            },
+            // Split, the window is its columns side by side: the selection is the focused one.
+            _ if self.selection.is_split() => crate::columns::view(self, window, cx).into_any_element(),
+            Some(target) => {
+                let zoom = self.snapshot.zoom as f32;
+                let viewport = window.viewport_size();
+                let height = f32::from(viewport.height) / zoom - crate::topbar::HEIGHT - crate::tabstrip::HEIGHT;
+                crate::workbench::page(self, target, f32::from(viewport.width) / zoom, height, window, cx).into_any_element()
+            }
+            None => self.main_page(self.selection.main_view, window, cx),
         };
         div()
             .id("shell")

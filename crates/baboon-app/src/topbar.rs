@@ -100,7 +100,18 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
         };
         switcher = switcher.child(
             segment(palette, &one, folds, 26.0)
-                .on_click(cx.listener(move |this, _, window, cx| this.run(Act::ShowMainView(view), window, cx))),
+                .on_click(cx.listener(move |this, _, window, cx| this.run(Act::ShowMainView(view), window, cx)))
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(move |this, _, window, cx| {
+                        let content = baboon_core::window::ColumnContent::Main(view);
+                        if this.selection.can_open_to_side(&content) {
+                            let items =
+                                vec![MenuItem::action("Open to the Side", Act::Column(crate::columns::ColumnAct::OpenToSide(content)))];
+                            this.open_menu(window.mouse_position(), items, cx);
+                        }
+                    }),
+                ),
         );
     }
 

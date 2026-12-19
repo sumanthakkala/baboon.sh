@@ -1274,6 +1274,76 @@ fn a_new_file_is_named_in_the_tree_made_with_its_folders_and_opened() {
 }
 
 #[test]
+fn the_window_splits_into_columns_and_a_press_in_one_makes_it_the_selection() {
+    use baboon_app::columns::ColumnAct;
+    use baboon_core::window::ColumnContent;
+    let snapshot = busy("cursor-dark");
+    let target = pod_target(&snapshot);
+    let pod = target.clone();
+    let mut window = Driven::open(1600.0, 900.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+    // Unsplit, the window is exactly as before.
+    assert!(window.read(|shell| !shell.selection.is_split()));
+
+    // A page opened to the side: two columns, the new one focused, so it is the selection.
+    window.run(baboon_app::Act::Column(ColumnAct::OpenToSide(ColumnContent::Main(MainView::Repos))));
+    let shape = |window: &mut Driven| {
+        window.read(|shell| {
+            let focused = shell.selection.focused_column;
+            shell
+                .selection
+                .columns
+                .iter()
+                .map(|column| {
+                    let name = match shell.selection.content_of(column) {
+                        ColumnContent::Main(view) => view.title().to_string(),
+                        ColumnContent::Workbench(target) => shell.tab_title(&target),
+                    };
+                    format!("{name}{}", if Some(column.id) == focused { " *" } else { "" })
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(shape(&mut window), ["Fix the login loop on expired sessions", "Repositories *"]);
+    assert_eq!(window.read(|shell| (shell.selection.workbench.clone(), shell.selection.main_view)), (None, MainView::Repos));
+    window.picture("columns");
+
+    // A press anywhere in the other column focuses it before the press is handled: the row
+    // clicked in the pod's sidebar opens in the pod, not in the page that was focused.
+    window.click(120.0, 262.0);
+    assert_eq!(shape(&mut window), ["Fix the login loop on expired sessions *", "Repositories"]);
+    assert_eq!(window.read(|shell| shell.selection.workbench.clone()), Some(pod.clone()));
+
+    // Asking for what another column shows moves the focus there; nothing is in two columns.
+    window.run(baboon_app::Act::Column(ColumnAct::OpenToSide(ColumnContent::Main(MainView::Repos))));
+    assert_eq!(shape(&mut window), ["Fix the login loop on expired sessions", "Repositories *"]);
+
+    // The split button puts the first page not on screen beside its column.
+    let first = window.read(|shell| shell.selection.columns[0].id);
+    window.run(baboon_app::Act::Column(ColumnAct::Split(first)));
+    assert_eq!(shape(&mut window), ["Fix the login loop on expired sessions", "Pods *", "Repositories"]);
+    window.picture("columns-three");
+
+    // The hairline between two columns drags to share their width; the third keeps its own.
+    let before = window.read(|shell| shell.selection.columns.iter().map(|column| column.weight).collect::<Vec<_>>());
+    assert_eq!(before, [1.0, 1.0, 1.0]);
+    window.drag((533.0, 400.0), &[(600.0, 400.0), (653.0, 400.0)]);
+    let after = window.read(|shell| shell.selection.columns.iter().map(|column| column.weight).collect::<Vec<_>>());
+    assert!(window.read(|shell| shell.column_drag.is_none()));
+    assert!((after[0] - after[1] - 240.0).abs() < 4.0 && (after[0] + after[1] + after[2] - 1598.0).abs() < 1.0, "{after:?}");
+    assert!((after[2] - 1598.0 / 3.0).abs() < 1.0, "{after:?}");
+
+    // Showing something else in a column, and closing columns: one left is no split at all.
+    let last = window.read(|shell| shell.selection.columns[2].id);
+    window.run(baboon_app::Act::Column(ColumnAct::Show { column: last, content: ColumnContent::Main(MainView::SiliconBurn) }));
+    assert_eq!(shape(&mut window), ["Fix the login loop on expired sessions", "Pods", "Silicon Burn *"]);
+    window.run(baboon_app::Act::Column(ColumnAct::Close(last)));
+    assert_eq!(window.read(|shell| shell.selection.columns.len()), 2);
+    window.run(baboon_app::Act::Column(ColumnAct::CloseOthers(first)));
+    assert!(window.read(|shell| !shell.selection.is_split()));
+    assert_eq!(window.read(|shell| shell.selection.workbench.clone()), Some(pod), "what the kept column showed is the window");
+}
+
+#[test]
 fn the_commit_graph_draws_lanes_and_a_commit_shows_its_files_and_diff() {
     let folder = repository("graph");
     // A side branch merged back, so that there are two lanes and a merge.

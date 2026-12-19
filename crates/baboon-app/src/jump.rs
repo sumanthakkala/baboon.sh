@@ -446,14 +446,17 @@ impl Shell {
             Action::ZoomReset => go(self, Act::SetZoom(1.0), window, cx),
             Action::NextFavouriteTheme => go(self, Act::CycleTheme, window, cx),
             Action::SetTheme(id) => go(self, Act::SetTheme(id), window, cx),
-            // The window does not split into columns yet and has no pets:
-            // their commands are listed by the core and do nothing here until those arrive.
             Action::NewProject => go(self, Act::Project(crate::project_sheet::ProjectAct::New), window, cx),
-            Action::OpenToSide(_)
-            | Action::CloseColumn(_)
-            | Action::CloseOtherColumns
-            | Action::TogglePetsStage
-            | Action::TogglePetSounds => {}
+            Action::OpenToSide(content) => go(self, Act::Column(crate::columns::ColumnAct::OpenToSide(content)), window, cx),
+            Action::CloseColumn(id) => go(self, Act::Column(crate::columns::ColumnAct::Close(id)), window, cx),
+            Action::CloseOtherColumns => {
+                if let Some(id) = self.selection.focused_column {
+                    go(self, Act::Column(crate::columns::ColumnAct::CloseOthers(id)), window, cx)
+                }
+            }
+            // The window has no pets yet: their commands are listed by the core and do nothing
+            // here until they arrive.
+            Action::TogglePetsStage | Action::TogglePetSounds => {}
         }
         cx.notify();
     }

@@ -58,13 +58,12 @@ pub fn page_title(snapshot: &Snapshot, worktrees: &[Worktree], page: &Page) -> S
     })
 }
 
-pub fn page(shell: &Shell, target: &Target, window: &mut Window, cx: &mut Context<Shell>) -> Div {
+/// A tab's page in an area `width` by `height` points: the whole window's content, or one of
+/// its columns.
+pub fn page(shell: &Shell, target: &Target, width: f32, height: f32, window: &mut Window, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
     let worktrees = worktrees(&shell.snapshot, target);
-    let zoom = shell.snapshot.zoom as f32;
-    let viewport = window.viewport_size();
-    let width = f32::from(viewport.width) / zoom - SIDEBAR_WIDTH - 1.0;
-    let height = f32::from(viewport.height) / zoom - crate::topbar::HEIGHT - crate::tabstrip::HEIGHT;
+    let width = width - SIDEBAR_WIDTH - 1.0;
     div()
         .flex()
         .size_full()

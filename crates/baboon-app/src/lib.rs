@@ -9,6 +9,7 @@ pub mod backdrop;
 pub mod backup_sheets;
 pub mod burn;
 pub mod changes;
+pub mod columns;
 pub mod controls;
 pub mod conversation;
 pub mod docked;

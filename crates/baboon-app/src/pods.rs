@@ -22,7 +22,8 @@ pub fn page(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div 
     let kind = snapshot.kind;
     let searching = !shell.search.trim().is_empty();
     let groups = pods_page::filtered(&snapshot.groups, &shell.search);
-    let width = f64::from(f32::from(window.viewport_size().width)) / snapshot.zoom;
+    // The grid fits the area the page is given: the window, or the column it is in.
+    let width = shell.page_width.get().map_or(f64::from(f32::from(window.viewport_size().width)) / snapshot.zoom, f64::from);
     let all = snapshot.scope == ProjectScope::All;
     // A project's section is padded inside the page's own padding.
     let room = width - 2.0 * PAGE_PADDING as f64 - if all { 32.0 } else { 0.0 };

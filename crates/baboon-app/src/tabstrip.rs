@@ -62,7 +62,7 @@ pub fn strip(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             Target::Worktree { .. } => ("branch", true),
             Target::Space { .. } => ("cave", false),
         };
-        let (select, close, middle) = (target.clone(), target.clone(), target.clone());
+        let (select, close, middle, side) = (target.clone(), target.clone(), target.clone(), target.clone());
         row = row.child(
             tab(SharedString::from(format!("tab-{index}")), glyph, shell.tab_title(target), selected, dashed)
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::SelectTab(select.clone()), window, cx)))
@@ -70,6 +70,22 @@ pub fn strip(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                 .on_mouse_down(
                     MouseButton::Middle,
                     cx.listener(move |this, _, window, cx| this.run(Act::CloseTab(middle.clone()), window, cx)),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _, window, cx| {
+                        let content = baboon_core::window::ColumnContent::Workbench(side.clone());
+                        let mut items = Vec::new();
+                        if this.selection.can_open_to_side(&content) || !this.selection.open.contains(&side) {
+                            items.push(crate::menu::MenuItem::action(
+                                "Open to the Side",
+                                Act::Column(crate::columns::ColumnAct::OpenToSide(content)),
+                            ));
+                            items.push(crate::menu::MenuItem::Separator);
+                        }
+                        items.push(crate::menu::MenuItem::action("Close Tab", Act::CloseTab(side.clone())));
+                        this.open_menu(window.mouse_position(), items, cx);
+                    }),
                 )
                 .child(
                     div()
