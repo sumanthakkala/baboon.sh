@@ -28,7 +28,9 @@ pub fn worktrees(snapshot: &Snapshot, target: &Target) -> Vec<Worktree> {
             .map(|pod| pod.members.iter().map(|member| member.worktree.clone()).collect())
             .unwrap_or_default(),
         Target::Worktree { path } => snapshot.worktrees.get(path).cloned().into_iter().collect(),
-        Target::Space { .. } => Vec::new(),
+        Target::Space { id } => {
+            snapshot.spaces.iter().find(|(space, _)| space.id == *id).map(|(_, folders)| folders.clone()).unwrap_or_default()
+        }
     }
 }
 

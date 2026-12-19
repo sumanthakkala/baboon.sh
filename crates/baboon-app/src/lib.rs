@@ -13,6 +13,7 @@ pub mod conversation;
 pub mod files;
 pub mod gitops;
 pub mod graph;
+pub mod grotto;
 pub mod icons;
 pub mod input;
 pub mod markdown;

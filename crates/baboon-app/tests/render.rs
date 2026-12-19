@@ -1569,6 +1569,86 @@ fn git_ops_lists_pull_requests_in_bands_and_what_asks_for_a_review() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+#[test]
+fn the_grotto_keeps_a_stash_and_opens_folders_as_spaces() {
+    use baboon_app::grotto::GrottoAct;
+    use baboon_core::spaces::Section;
+    let (api, base) = live_project("grotto");
+    let home = base.join("home");
+    let mut window = Driven::open_live(1400.0, 900.0, api);
+    window.run(baboon_app::Act::ShowMainView(MainView::Grotto));
+    window.until("the stash to be read", |shell| shell.grotto.board.loaded && shell.grotto.composer.is_some());
+    assert_eq!(window.read(|shell| shell.grotto.board.messages.len()), 0);
+    window.picture("grotto-empty");
+    let say = |window: &mut Driven, text: &str| {
+        let text = text.to_string();
+        window.update(move |shell, cx| shell.grotto.composer.clone().unwrap().update(cx, |input, cx| input.set_text(&text, cx)));
+        window.run(baboon_app::Act::Grotto(GrottoAct::Send));
+    };
+    say(&mut window, "Remember: `cargo fmt` before every commit");
+    say(&mut window, "The staging URL is **https://staging.example.test**");
+    window.until("two messages", |shell| shell.grotto.board.messages.len() == 2);
+    // A file rides with the next message; its copy is the stash's own.
+    let note = base.join("notes.txt");
+    std::fs::write(&note, "a note to keep\n").unwrap();
+    window.run(baboon_app::Act::Grotto(GrottoAct::Attach(vec![note.clone()])));
+    window.until("the draft's file", |shell| shell.grotto.board.draft.len() == 1);
+    say(&mut window, "the notes");
+    window.until("three messages", |shell| shell.grotto.board.messages.len() == 3 && shell.grotto.board.draft.is_empty());
+    let (first, third) = window.read(|shell| (shell.grotto.board.messages[0].id, shell.grotto.board.messages[2].clone()));
+    assert_eq!((third.text.as_str(), third.attachments[0].name.as_str()), ("the notes", "notes.txt"));
+    let copy = window.read(move |shell| shell.grotto.board.files[&third.attachments[0].id].clone());
+    std::fs::remove_file(&note).unwrap();
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), "a note to keep\n");
+    // Pinned, edited, and found by the filter.
+    window.run(baboon_app::Act::Grotto(GrottoAct::Pin { id: first, pinned: true }));
+    window.run(baboon_app::Act::Grotto(GrottoAct::Edit(first)));
+    assert_eq!(window.read(|shell| shell.grotto.editing), Some(first));
+    say(&mut window, "Remember: `cargo fmt` and clippy before every commit");
+    window.until("the edit", |shell| shell.grotto.board.messages[0].edited_at.is_some() && shell.grotto.board.messages[0].pinned);
+    assert_eq!(window.read(|shell| (shell.grotto.editing, shell.grotto.board.messages.len())), (None, 3));
+    window.run(baboon_app::Act::Grotto(GrottoAct::Menu(first)));
+    assert_eq!(window.read(|shell| shell.menu.as_ref().map(|menu| menu.items.len())), Some(5));
+    window.run(baboon_app::Act::DismissMenu);
+    window.picture("grotto-stash");
+    // Deleting a message takes its file.
+    let last = window.read(|shell| shell.grotto.board.messages[2].id);
+    window.run(baboon_app::Act::Grotto(GrottoAct::Delete(last)));
+    window.until("two left", |shell| shell.grotto.board.messages.len() == 2);
+    assert!(home.join("Stash").exists());
+    // A folder opens as a space: a tab of its own, with no project around it.
+    let scratch = base.join("scratch");
+    std::fs::create_dir_all(&scratch).unwrap();
+    std::fs::write(scratch.join("todo.md"), "# To do\n").unwrap();
+    let folder = scratch.to_string_lossy().into_owned();
+    window.run(baboon_app::Act::Grotto(GrottoAct::OpenFolders(vec![folder.clone()])));
+    window.until("the space's tab", |shell| {
+        matches!(shell.selection.workbench, Some(Target::Space { .. })) && shell.snapshot.spaces.len() == 1
+    });
+    let (id, name, folders) = window.read(|shell| {
+        let (space, folders) = &shell.snapshot.spaces[0];
+        (space.id, space.name.clone(), folders.iter().map(|worktree| worktree.path.clone()).collect::<Vec<_>>())
+    });
+    // A space keeps the folder's path as the Finder says it, without the kernel's `/private`.
+    assert_eq!((name.as_str(), folders), ("scratch", vec![folder.trim_start_matches("/private").to_string()]));
+    assert_eq!(window.read(move |shell| shell.tab_title(&Target::Space { id })), "scratch");
+    window.picture("grotto-space-tab");
+    // The same folder again is the same space; back on the page it is listed, pinned, and gone.
+    window.run(baboon_app::Act::ShowAll);
+    window.run(baboon_app::Act::Grotto(GrottoAct::OpenFolders(vec![folder])));
+    window.until("still one space", |shell| shell.grotto.board.spaces.len() == 1);
+    window.run(baboon_app::Act::ShowAll);
+    window.run(baboon_app::Act::Grotto(GrottoAct::Show(Section::Spaces)));
+    window.run(baboon_app::Act::Grotto(GrottoAct::PinSpace { id, pinned: true }));
+    window.until("the pin", |shell| shell.grotto.board.section == Section::Spaces && shell.grotto.board.spaces[0].pinned);
+    window.picture("grotto-spaces");
+    window.run(baboon_app::Act::Grotto(GrottoAct::RemoveSpace(id)));
+    window.until("no spaces", |shell| shell.grotto.board.spaces.is_empty() && shell.snapshot.spaces.is_empty());
+    assert!(scratch.join("todo.md").exists(), "the folder is the user's");
+    assert!(window.read(|shell| !shell.selection.open.iter().any(|tab| matches!(tab, Target::Space { .. }))));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A provider's month, made up: a figure a day that rises towards today.
 fn burnt(provider: baboon_core::process::Provider, now: f64, scale: i64) -> baboon_core::usage::ProviderUsage {
     use baboon_core::pricing::Tokens;

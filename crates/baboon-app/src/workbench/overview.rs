@@ -27,7 +27,12 @@ pub fn page(shell: &Shell, target: &Target, worktrees: &[Worktree], width: f32, 
         .gap(pt(4.0))
         .child(div().text_size(pt(20.0)).font_weight(FontWeight::BOLD).child(shell.tab_title(target)))
         .child(div().text_size(pt(12.5)).text_color(palette.secondary()).child(live.summary().unwrap_or_else(|| {
-            format!("{} repositor{} · nothing running", worktrees.len(), if worktrees.len() == 1 { "y" } else { "ies" })
+            {
+                // A space's folders need not be git's; say what they are.
+                let folders = worktrees.iter().any(|worktree| !worktree.is_repository);
+                let (one, many) = if folders { ("folder", "folders") } else { ("repository", "repositories") };
+                format!("{} {} · nothing running", worktrees.len(), if worktrees.len() == 1 { one } else { many })
+            }
         })));
 
     let mut grid = div().grid().grid_cols(columns as u16).gap(pt(SPACING as f32)).w_full();
@@ -126,11 +131,12 @@ pub fn page(shell: &Shell, target: &Target, worktrees: &[Worktree], width: f32, 
                         .text_color(palette.secondary())
                         .child(icon("branch").size(pt(11.0)).text_color(palette.secondary()))
                         .child(
-                            div()
-                                .truncate()
-                                .font_family("Menlo")
-                                .text_size(pt(11.5))
-                                .child(worktree.branch.clone().unwrap_or_else(|| "detached HEAD".into())),
+                            div().truncate().font_family("Menlo").text_size(pt(11.5)).child(
+                                worktree
+                                    .branch
+                                    .clone()
+                                    .unwrap_or_else(|| if worktree.is_repository { "detached HEAD" } else { "folder" }.into()),
+                            ),
                         ),
                 )
                 .child(crate::controls::divider(palette))

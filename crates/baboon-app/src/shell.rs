@@ -211,6 +211,7 @@ pub enum Act {
     Burn(crate::burn::BurnAct),
     GitOps(crate::gitops::GitOpsAct),
     Pulls(crate::pulls::PullsAct),
+    Grotto(crate::grotto::GrottoAct),
     StopProcess {
         pid: i32,
         force: bool,
@@ -294,6 +295,8 @@ pub struct Shell {
     pub gitops: crate::gitops::GitOpsView,
     /// Git Ops' pull requests and review requests.
     pub pulls: crate::pulls::PullsView,
+    /// The Grotto: the stash and the spaces.
+    pub grotto: crate::grotto::GrottoView,
     /// A divider between panes being dragged: the split's shares as they are under the pointer.
     pub divider_drag: Option<DividerDrag>,
     /// What the window holds about each worktree's changes, by the worktree's path.
@@ -360,6 +363,7 @@ impl Shell {
             burn: crate::burn::BurnView::default(),
             gitops: crate::gitops::GitOpsView::default(),
             pulls: crate::pulls::PullsView::default(),
+            grotto: crate::grotto::GrottoView::default(),
             changes: Default::default(),
             files: Default::default(),
             talks: Default::default(),
@@ -411,7 +415,10 @@ impl Shell {
 
     /// A main page came to the front, or is still there at a tick: what it shows is brought up
     /// to date when it has gone old.
-    fn page_shown(&mut self, view: MainView, cx: &mut Context<Self>) {
+    fn page_shown(&mut self, view: MainView, window: &mut Window, cx: &mut Context<Self>) {
+        if view == MainView::Grotto {
+            self.show_grotto(window, cx);
+        }
         if view == MainView::SiliconBurn && self.burn.is_old() {
             self.refresh_burn(false, cx);
         }
@@ -523,7 +530,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn keep_selection(&self) {
+    pub(crate) fn keep_selection(&self) {
         let selection = self.selection.clone();
         self.ask(move |api| api.keep_window(selection));
     }
@@ -566,7 +573,9 @@ impl Shell {
             Target::Worktree { path } => {
                 std::path::Path::new(path).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone())
             }
-            Target::Space { .. } => "Space".to_string(),
+            Target::Space { id } => {
+                self.snapshot.spaces.iter().find(|(space, _)| space.id == *id).map_or("Space".to_string(), |(space, _)| space.name.clone())
+            }
         }
     }
 
@@ -753,6 +762,10 @@ impl Shell {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                 return;
             }
+            Act::Grotto(act) => {
+                self.grotto_act(act, window, cx);
+                return;
+            }
             Act::Pulls(act) => {
                 self.pulls_act(act, window, cx);
                 return;
@@ -804,7 +817,7 @@ impl Shell {
                 self.read_talks(cx);
                 self.read_graphs(cx);
                 if self.selection.workbench.is_none() {
-                    self.page_shown(self.selection.main_view, cx);
+                    self.page_shown(self.selection.main_view, window, cx);
                 }
                 // An output page that lost its tab stops being followed.
                 let open: std::collections::HashSet<i32> = match self.selection.workbench {
@@ -892,14 +905,14 @@ impl Shell {
                     self.selection.show_main_view(view);
                     self.selection.show_all_pods();
                     self.keep_selection();
-                    self.page_shown(view, cx);
+                    self.page_shown(view, window, cx);
                 }
             }
             Act::ShowMainView(view) => {
                 self.selection.show_main_view(view);
                 self.selection.show_all_pods();
                 self.keep_selection();
-                self.page_shown(view, cx);
+                self.page_shown(view, window, cx);
             }
             Act::ShowAll => {
                 self.selection.show_all_pods();
@@ -1045,6 +1058,7 @@ impl Render for Shell {
                 MainView::Repos => crate::repos::page(self, cx).into_any_element(),
                 MainView::SiliconBurn => crate::burn::page(self, cx).into_any_element(),
                 MainView::GitOps => crate::gitops::page(self, cx).into_any_element(),
+                MainView::Grotto => crate::grotto::page(self, cx).into_any_element(),
                 other => crate::controls::empty_state(&palette, "grid", other.title(), "This page is on its way in the Rust app.", None)
                     .into_any_element(),
             },

@@ -436,7 +436,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
         Item::SectionHead(worktree) => {
             let path = worktree.path.clone();
             let open = !shell.folds.contains(&fold_key("collapsed", &path));
-            let branch = worktree.branch.clone().unwrap_or_else(|| "detached".into());
+            let branch = worktree.branch.clone().unwrap_or_else(|| if worktree.is_repository { "detached" } else { "folder" }.into());
             let body = div()
                 .flex()
                 .items_center()

@@ -31,6 +31,8 @@ pub struct Snapshot {
     pub groups: Vec<Group>,
     /// The repositories of the same projects, each with its worktrees, unfiltered.
     pub repos: Vec<baboon_core::repos_page::RepoGroup>,
+    /// The spaces, each with its folders as the Workbench lists them.
+    pub spaces: Vec<(baboon_core::spaces::Space, Vec<baboon_core::models::Worktree>)>,
     pub statuses: HashMap<String, WorktreeStatus>,
     /// What is going on in a worktree, by its path; absent where nothing is.
     pub live: HashMap<String, LiveSummary>,
@@ -57,7 +59,14 @@ impl Snapshot {
         let mut past = HashMap::new();
         let mut live = HashMap::new();
         let members = groups.iter().flat_map(|group| &group.pods).flat_map(|pod| &pod.members).map(|member| &member.worktree);
-        for worktree in engine.all_worktrees().into_iter().chain(members) {
+        let spaces: Vec<_> = engine
+            .ordered_spaces()
+            .into_iter()
+            .map(|space| (engine.space_worktrees(&space), space))
+            .map(|(folders, space)| (space, folders))
+            .collect();
+        let folders = spaces.iter().flat_map(|(_, folders)| folders);
+        for worktree in engine.all_worktrees().into_iter().chain(members).chain(folders) {
             let path = &worktree.path;
             if worktrees.contains_key(path) {
                 continue;
@@ -88,6 +97,7 @@ impl Snapshot {
             sort: engine.pods_sort(),
             groups,
             repos: engine.repo_groups(),
+            spaces: spaces.clone(),
             statuses,
             live,
             available: engine.available_main_views(),
