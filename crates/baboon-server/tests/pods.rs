@@ -688,6 +688,13 @@ fn tickets_come_from_the_connected_trackers_and_name_the_pod() {
     assert!(linear.asked().iter().all(|asked| asked.header("authorization") == Some("lin_key")));
     assert!(jira.asked().iter().all(|asked| asked.header("authorization") == Some("Bearer pat")));
 
+    // Settings → GitHub: no token and no CLI asked is "none"; a stored one is named as such.
+    assert_eq!(f.api.github_status(false), ("none".to_string(), Some("No token was found.".to_string())));
+    f.api.set_github_token(" ghp_pasted ").unwrap();
+    assert_eq!(f.api.github_status(false), ("token from Settings (keychain)".to_string(), None));
+    f.api.set_github_token("").unwrap();
+    assert_eq!(f.api.github_status(true).0, "none");
+
     // Settings → Tickets: a key or a token is kept only once its service has said whose it is.
     let who = StandIn::serve(|asked| {
         if asked.header("authorization") == Some("lin_new") {

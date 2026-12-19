@@ -208,6 +208,8 @@ pub enum Act {
         beside: bool,
         keep: bool,
     },
+    /// Settings → GitHub.
+    GitHubPane(crate::github_pane::GitHubPaneAct),
     /// Settings → Linear & Jira.
     Tickets(crate::tickets_pane::TicketsAct),
     /// Settings → Reviews.
@@ -860,6 +862,10 @@ impl Shell {
                 self.load_file(&path, cx);
                 let page = Page::file(&path);
                 self.panes(|layout| layout.display(&page, beside, !keep));
+            }
+            Act::GitHubPane(act) => {
+                self.github_pane_act(act, cx);
+                return;
             }
             Act::Tickets(act) => {
                 self.tickets_act(act, cx);

@@ -15,6 +15,7 @@ pub mod conversation;
 pub mod docked;
 pub mod editor;
 pub mod files;
+pub mod github_pane;
 pub mod gitops;
 pub mod graph;
 pub mod grotto;

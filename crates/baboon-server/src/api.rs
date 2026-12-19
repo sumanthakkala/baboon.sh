@@ -336,6 +336,34 @@ impl Api {
         }
     }
 
+    /// Where the GitHub token in use comes from, in words ("none" when there is none), and
+    /// why there is none when that is known. `fresh` looks for the CLI's sign-in again.
+    pub fn github_status(&mut self, fresh: bool) -> (String, Option<String>) {
+        if fresh {
+            self.github_access.forget();
+            self.github_stored = None;
+        }
+        let stored = self.github_stored();
+        let source = self.github_access.token_source(stored.as_deref());
+        let problem = (source == "none").then(|| {
+            self.github_access.problem(stored.as_deref()).map(github::Problem::explanation).unwrap_or_else(|| "No token was found.".into())
+        });
+        (source, problem)
+    }
+
+    /// Keeps a GitHub token in the keychain; an empty one removes the stored token, and the
+    /// gh CLI's sign-in is used again.
+    pub fn set_github_token(&mut self, token: &str) -> Result<(), String> {
+        let token = token.trim();
+        if token.is_empty() {
+            self.secrets.delete(secrets::GITHUB_ACCOUNT);
+        } else {
+            self.secrets.set(token, secrets::GITHUB_ACCOUNT)?;
+        }
+        self.github_stored = None;
+        Ok(())
+    }
+
     /// A failure in words; a refused token is forgotten and comes with how to sign in.
     fn github_failure(&mut self, error: GitHubError) -> String {
         if !error.unauthorized {

@@ -2305,6 +2305,27 @@ fn the_tickets_pane_keeps_a_key_only_once_its_service_has_said_whose_it_is() {
     );
     window.picture("settings-tickets");
 
+    // Settings → GitHub: no token is said in red; one pasted is kept and named, then removed.
+    use baboon_app::github_pane::GitHubPaneAct;
+    window.run(baboon_app::Act::Settings(SettingsAct::Show(Tab::GitHub)));
+    window.until("the look for a token", |shell| shell.settings.github.source == "none" && !shell.settings.github.checking);
+    assert_eq!(window.read(|shell| shell.settings.github.problem.clone()).as_deref(), Some("No token was found."));
+    let pasted = window.read(|shell| shell.settings.github.token.clone().unwrap());
+    window.update(|_, cx| pasted.update(cx, |input, cx| input.set_text("ghp_pasted", cx)));
+    window.run(baboon_app::Act::GitHubPane(GitHubPaneAct::SaveToken));
+    window.until("the token to be kept", |shell| shell.settings.github.source == "token from Settings (keychain)");
+    assert_eq!(
+        window.read(|shell| (shell.settings.github.problem.clone(), shell.settings.github.message.clone())),
+        (None, Some("Token saved to the keychain.".into()))
+    );
+    assert_eq!(window.update(|_, cx| pasted.read(cx).text().to_string()), "");
+    window.picture("settings-github");
+    window.run(baboon_app::Act::GitHubPane(GitHubPaneAct::RemoveToken));
+    window.until("the token to go", |shell| {
+        shell.settings.github.source == "none" && shell.settings.github.message.as_deref() == Some("Token removed.")
+    });
+    window.run(baboon_app::Act::Settings(SettingsAct::Show(Tab::Tickets)));
+
     // Disconnecting forgets the credential; the Jira site stays for the next token.
     window.run(baboon_app::Act::Tickets(TicketsAct::Disconnect(Tracker::Linear)));
     window.run(baboon_app::Act::Tickets(TicketsAct::Disconnect(Tracker::Jira)));
