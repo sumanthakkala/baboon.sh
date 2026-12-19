@@ -160,13 +160,49 @@ fn drawing(name: &str) -> Option<&'static str> {
         "compact" => r#"<path d="M4 20l6-6M10 19v-5H5M20 4l-6 6M14 5v5h5"/>"#,
         "ring-track" => r#"<circle cx="12" cy="12" r="9"/>"#,
         "info" => r#"<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>"#,
+        "sunrise" => {
+            r#"<path d="M12 3v5M9.500 5.500L12 3l2.500 2.500M5 12.500l1.400 1.400M19 12.500l-1.400 1.400M2 18h2M20 18h2M17 18a5 5 0 0 0-10 0M3 22h18"/>"#
+        }
+        "sunset" => {
+            r#"<path d="M12 8V3M9.500 5.500L12 8l2.500-2.500M5 12.500l1.400 1.400M19 12.500l-1.400 1.400M2 18h2M20 18h2M17 18a5 5 0 0 0-10 0M3 22h18"/>"#
+        }
+        "cloud" => r#"<path d="M7 18a4.500 4.500 0 0 1-.500-9A6 6 0 0 1 18 10.500a3.800 3.800 0 0 1-.500 7.500z"/>"#,
+        "cloud-sun" => {
+            r#"<path d="M12 2v2M4.900 4.900l1.400 1.400M2 12h2M19.100 4.900l-1.400 1.400M8 9a4 4 0 0 1 7.500-1.500"/><path d="M9 20a3.500 3.500 0 0 1-.300-7A4.800 4.800 0 0 1 18 14a3 3 0 0 1-.500 6z"/>"#
+        }
+        "cloud-rain" => {
+            r#"<path d="M7 15a4.500 4.500 0 0 1-.500-9A6 6 0 0 1 18 7.500a3.800 3.800 0 0 1-.500 7.500z"/><path d="M8 18.500l-1 2.500M12 18.500l-1 2.500M16 18.500l-1 2.500"/>"#
+        }
+        "cloud-snow" => {
+            r#"<path d="M7 15a4.500 4.500 0 0 1-.500-9A6 6 0 0 1 18 7.500a3.800 3.800 0 0 1-.500 7.500z"/><path d="M8 18.500v.01M12 18.500v.01M16 18.500v.01M10 21.500v.01M14 21.500v.01"/>"#
+        }
+        "cloud-bolt" => {
+            r#"<path d="M7 15a4.500 4.500 0 0 1-.500-9A6 6 0 0 1 18 7.500a3.800 3.800 0 0 1-.500 7.500"/><path d="M13 13l-3 4.500h4L11 22"/>"#
+        }
+        "cloud-fog" => {
+            r#"<path d="M7 14a4.500 4.500 0 0 1-.500-9A6 6 0 0 1 18 6.500a3.800 3.800 0 0 1-.500 7.500z"/><path d="M5 18h14M7 21.500h10"/>"#
+        }
+        "snowflake" => {
+            r#"<path d="M12 2v20M3.300 7l17.400 10M20.700 7L3.300 17M9.500 3.500L12 6l2.500-2.500M9.500 20.500L12 18l2.500 2.500"/>"#
+        }
+        "location" => r#"<path d="M21 3L3 10.500l7.500 3L13.500 21z"/>"#,
         _ => return None,
     })
 }
 
 /// The glyphs there are, for a test and a render of all of them.
-pub const NAMES: [&str; 101] = [
+pub const NAMES: [&str; 111] = [
     "info",
+    "sunrise",
+    "sunset",
+    "cloud",
+    "cloud-sun",
+    "cloud-rain",
+    "cloud-snow",
+    "cloud-bolt",
+    "cloud-fog",
+    "snowflake",
+    "location",
     "sparkles",
     "hash",
     "bold",

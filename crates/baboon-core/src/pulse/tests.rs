@@ -27,6 +27,18 @@ fn speeds(changes: &[FanChange]) -> Vec<Option<i64>> {
 }
 
 #[test]
+fn a_city_is_pinned_beside_the_main_clock_up_to_four() {
+    let mut settings = Settings::default();
+    for id in ["Asia/Kolkata", "Europe/Berlin", "Asia/Tokyo", "America/New_York", "Australia/Sydney"] {
+        settings.toggle_world_clock(id);
+    }
+    assert_eq!(settings.world_time_zone_ids, ["Asia/Kolkata", "Europe/Berlin", "Asia/Tokyo", "America/New_York"]);
+    settings.toggle_world_clock("Europe/Berlin");
+    settings.toggle_world_clock("Australia/Sydney");
+    assert_eq!(settings.world_time_zone_ids, ["Asia/Kolkata", "Asia/Tokyo", "America/New_York", "Australia/Sydney"]);
+}
+
+#[test]
 fn the_curve_takes_the_fans_at_the_start_and_runs_them_to_full() {
     let mut curve = CoolingCurve::default();
     assert_eq!(curve.step(Some(70.0), false, &fans(1200.0), &on(), 0.0), []);

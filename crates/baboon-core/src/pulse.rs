@@ -240,6 +240,15 @@ impl Default for Settings {
 impl Settings {
     pub const MAXIMUM_WORLD_CLOCKS: usize = 4;
 
+    /// Pins a city beside the main clock, or takes it down; a fifth is not pinned.
+    pub fn toggle_world_clock(&mut self, id: &str) {
+        if let Some(index) = self.world_time_zone_ids.iter().position(|each| each == id) {
+            self.world_time_zone_ids.remove(index);
+        } else if self.world_time_zone_ids.len() < Self::MAXIMUM_WORLD_CLOCKS {
+            self.world_time_zone_ids.push(id.to_string());
+        }
+    }
+
     /// As stored: zones the database does not know dropped, pinned clocks once each and four
     /// at most, readings in the list's own order.
     pub fn from_json(value: &Value) -> Settings {

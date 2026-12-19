@@ -44,6 +44,12 @@ pub enum PulseAct {
     AutoCooling(bool),
     /// Read the Bluetooth batteries again now rather than at the minute.
     ReadBatteries,
+    /// Opens the sheet that chooses the clocks, or puts it away.
+    Zones(bool),
+    /// The large clock's zone; none follows the Mac's own.
+    MainZone(Option<String>),
+    /// Pins a city beside the large clock, or takes it down.
+    PinZone(String),
 }
 
 /// What reads macOS's list of connected Bluetooth devices: a subprocess in the app, a list
@@ -68,7 +74,7 @@ pub struct PulseView {
     /// The Bluetooth batteries the card and the top bar show.
     pub bluetooth: baboon_core::bluetooth::Monitor,
     pub battery_reader: Option<BatteryReader>,
-    showing: bool,
+    pub(crate) showing: bool,
     /// The top bar has readings to show, and the deck has been told so.
     bar_on: bool,
     /// The menu bar's panel is showing its Pulse Deck page.
@@ -79,6 +85,22 @@ pub struct PulseView {
     started: bool,
     /// The clock the page says the time by; a test fixes it.
     pub now: Option<f64>,
+    /// The clocks the card and the top bar draw, made from the settings off the drawing path.
+    pub faces: Vec<ClockFace>,
+    pub(crate) faces_key: Option<crate::pulse_clock::FacesKey>,
+    pub(crate) faces_at: f64,
+    /// Each face's sky, while the page shows.
+    pub weather: baboon_core::weather::Weather,
+    /// What is asked for it; absent under test, where nothing leaves the Mac.
+    pub weather_service: Option<crate::pulse_clock::Sky>,
+    /// Whether this Mac reads Fahrenheit; asked once, or fixed by a test.
+    pub fahrenheit: Option<bool>,
+    pub(crate) asking_degrees: bool,
+    /// The deck's settings have come from the engine: before that the clocks are a guess.
+    pub(crate) settings_read: bool,
+    pub(crate) weather_at: f64,
+    /// The sheet that chooses the clocks, while it is up.
+    pub zones: Option<crate::pulse_clock::ZonePicker>,
 }
 
 impl PulseView {
@@ -117,6 +139,9 @@ impl Shell {
                 |api| (api.engine.pulse_deck_settings(), api.engine.awake_settings(), api.engine.headroom_limits()),
                 |shell, (settings, awake, limits), cx| {
                     shell.pulse.settings = settings;
+                    shell.pulse.settings_read = true;
+                    shell.pulse_faces();
+                    shell.pulse_weather(cx);
                     shell.pulse.limits = limits;
                     shell.pulse.awake_settings = awake.clone();
                     if !shell.pulse.started {
@@ -155,6 +180,9 @@ impl Shell {
         }
         let wants = wants || panel;
         self.pulse_batteries(cx);
+        if enabled && self.pulse.asked {
+            self.pulse_faces();
+        }
         // The page's own loop takes the readings while it shows.
         if wants && !self.pulse.showing {
             if let Some(deck) = &self.pulse.deck {
@@ -180,7 +208,11 @@ impl Shell {
         self.pulse.showing = visible;
         if !visible {
             self.pulse.speed.cancel();
+            self.pulse.zones = None;
         }
+        // Weather stops with the page and starts with it.
+        self.pulse_faces();
+        self.pulse_weather(cx);
         self.pulse_apply_visibility();
         if visible && !self.pulse.watching {
             // One light loop while the page shows: the deck's revision is looked at, and the
@@ -244,6 +276,8 @@ impl Shell {
     /// Takes what the deck has read since the last look.
     pub fn pulse_read(&mut self, cx: &mut Context<Self>) {
         self.pulse_batteries(cx);
+        self.pulse_faces();
+        self.pulse_weather(cx);
         let Some(deck) = &self.pulse.deck else { return };
         let state = deck.state();
         if state.revision != self.pulse.state.revision || state.monitoring != self.pulse.state.monitoring {
@@ -261,6 +295,8 @@ impl Shell {
 
     fn pulse_settings(&mut self, cx: &mut Context<Self>, change: impl Fn(&mut Settings) + Send + 'static) {
         change(&mut self.pulse.settings);
+        self.pulse_faces();
+        self.pulse_weather(cx);
         self.pulse_apply_visibility();
         self.ask(move |api| {
             api.engine.update_pulse_deck_settings(|settings| change(settings));
@@ -358,6 +394,9 @@ impl Shell {
             PulseAct::ShowSeconds(on) => self.pulse_settings(cx, move |settings| settings.show_seconds = on),
             PulseAct::TwentyFour(on) => self.pulse_settings(cx, move |settings| settings.use_24_hour_clock = on),
             PulseAct::AutoCooling(on) => self.pulse_settings(cx, move |settings| settings.cooling.enabled = on),
+            PulseAct::Zones(open) => self.pulse_zones(open, cx),
+            PulseAct::MainZone(id) => self.pulse_settings(cx, move |settings| settings.clock_time_zone_id = id.clone()),
+            PulseAct::PinZone(id) => self.pulse_settings(cx, move |settings| settings.toggle_world_clock(&id)),
         }
         cx.notify();
     }
@@ -396,7 +435,7 @@ pub fn bar_stat_width(stat: Stat) -> f32 {
 pub fn bar_faces(shell: &Shell) -> Vec<ClockFace> {
     let on = shell.snapshot.available.contains(&baboon_core::window::MainView::PulseDeck) && shell.pulse.asked;
     if on && shell.pulse.settings.show_clocks_in_toolbar {
-        ClockFace::faces(&shell.pulse.settings)
+        shell.pulse.faces.clone()
     } else {
         Vec::new()
     }
@@ -855,29 +894,6 @@ fn note(palette: &Palette, text: impl Into<SharedString>) -> Div {
     div().text_size(pt(11.5)).text_color(palette.secondary()).child(text.into())
 }
 
-fn clocks(shell: &Shell) -> Div {
-    let palette = &shell.palette;
-    let view = &shell.pulse;
-    let unix = view.now() as i64;
-    let mut row = div().flex().flex_wrap().items_end().gap(pt(28.0)).w_full();
-    for (index, face) in ClockFace::faces(&view.settings).iter().enumerate() {
-        let main = index == 0;
-        row = row.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(pt(2.0))
-                .child(div().text_size(pt(11.5)).text_color(palette.secondary()).child(face.title.clone()))
-                .child(div().text_size(pt(if main { 44.0 } else { 24.0 })).font_weight(FontWeight::SEMIBOLD).child(if main {
-                    face.time(unix)
-                } else {
-                    face.hour_minute(unix)
-                })),
-        );
-    }
-    row
-}
-
 fn thermals(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
     let view = &shell.pulse;
@@ -1282,7 +1298,7 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let history = &view.state.history;
     let mut body = div().flex().flex_col().gap(pt(18.0)).w_full().px(pt(20.0)).py(pt(16.0));
     if view.settings.show_clock {
-        body = body.child(clocks(shell));
+        body = body.child(crate::pulse_clock::clock_card(shell, cx));
     }
     body = body.child(
         div()

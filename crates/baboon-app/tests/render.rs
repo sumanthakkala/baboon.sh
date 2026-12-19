@@ -4384,6 +4384,102 @@ impl baboon_core::system::Reading for MadeUpMac {
     }
 }
 
+/// A sky that is made up: every place is partly cloudy at 21°, and what was asked is kept.
+struct MadeUpSky {
+    asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    sunrise: i64,
+}
+
+impl baboon_core::weather::Fetching for MadeUpSky {
+    fn reading(&mut self, zone: &str, fahrenheit: bool) -> Result<baboon_core::weather::Reading, baboon_core::weather::Failure> {
+        self.asked.lock().unwrap().push(zone.to_string());
+        Ok(baboon_core::weather::Reading {
+            temperature: 21.4,
+            unit: if fahrenheit { "°F" } else { "°C" }.into(),
+            code: 2,
+            is_day: true,
+            sunrise: Some(self.sunrise),
+            sunset: Some(self.sunrise + 11 * 3600),
+            fetched_at: 0.0,
+        })
+    }
+}
+
+/// The clock card: the large clock with its day and sky, the cities pinned beside it, and the
+/// sheet that chooses them. Weather is asked only while the page shows, of a stand-in here.
+#[test]
+fn the_clock_card_shows_each_places_day_and_sky_and_its_sheet_chooses_the_zones() {
+    use baboon_app::pulse::PulseAct;
+    let (mut api, base) = live_project("pulse-clock");
+    api.engine.update_pulse_deck_settings(|settings| {
+        settings.enabled = true;
+        settings.clock_time_zone_id = Some("Asia/Kolkata".into());
+        settings.world_time_zone_ids = vec!["Europe/Berlin".into(), "America/Los_Angeles".into()];
+    });
+    let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let now = baboon_core::time::parse_iso("2026-12-18T09:41:07Z").unwrap();
+    let mut window = Driven::open_live(1400.0, 1000.0, api);
+    let (counter, sky) = (reads.clone(), asked.clone());
+    window.update(move |shell, _| {
+        shell.pulse.reader = Some(Box::new(move || Box::new(MadeUpMac { reads: counter.clone() })));
+        shell.pulse.now = Some(now);
+        shell.pulse.fahrenheit = Some(false);
+        let service: Box<dyn baboon_core::weather::Fetching + Send> = Box::new(MadeUpSky { asked: sky, sunrise: now as i64 - 8 * 3600 });
+        shell.pulse.weather_service = Some(std::sync::Arc::new(std::sync::Mutex::new(service)));
+    });
+    // Hidden, nothing is asked of anyone.
+    assert!(asked.lock().unwrap().is_empty());
+    window.run(baboon_app::Act::ShowMainView(MainView::PulseDeck));
+    window.until("the three skies", |shell| shell.pulse.weather.readings.len() == 3);
+    assert_eq!(*asked.lock().unwrap(), ["Asia/Kolkata", "Europe/Berlin", "America/Los_Angeles"]);
+    let faces = window.read(|shell| {
+        let unix = shell.pulse.now() as i64;
+        shell.pulse.faces.iter().map(|face| (face.title.clone(), face.time(unix), face.zone.abbreviation(unix))).collect::<Vec<_>>()
+    });
+    let told = |title: &str, time: &str, zone: &str| (title.to_string(), time.to_string(), zone.to_string());
+    assert_eq!(faces, [told("Kolkata", "15:11:07", "IST"), told("Berlin", "10:41:07", "CET"), told("Los Angeles", "01:41:07", "PST")]);
+    window.picture("pulse-clock");
+
+    // The sheet: the database's zones by city, narrowed by a search; a city is pinned, a fifth is not.
+    window.run(baboon_app::Act::Pulse(PulseAct::Zones(true)));
+    window.until("the zones", |shell| shell.pulse.zones.as_ref().is_some_and(|picker| picker.loaded));
+    assert!(window.update(|shell, cx| shell.pulse.zones.as_ref().unwrap().matches(cx).len()) > 300);
+    window.update(|shell, cx| shell.pulse.zones.as_ref().unwrap().search.clone().update(cx, |input, cx| input.set_text("tok", cx)));
+    let found = window.update(|shell, cx| shell.pulse.zones.as_ref().unwrap().matches(cx).into_iter().cloned().collect::<Vec<_>>());
+    assert!(found.contains(&"Asia/Tokyo".to_string()) && found.len() < 10, "{found:?}");
+    for id in ["Asia/Tokyo", "Asia/Dubai", "Asia/Seoul"] {
+        window.run(baboon_app::Act::Pulse(PulseAct::PinZone(id.into())));
+    }
+    assert_eq!(
+        window.read(|shell| shell.pulse.settings.world_time_zone_ids.clone()),
+        ["Europe/Berlin", "America/Los_Angeles", "Asia/Tokyo", "Asia/Dubai"]
+    );
+    window.picture("pulse-zones");
+    // The new cities' skies follow; the large clock goes back to the Mac's own zone.
+    window.until("five skies", |shell| shell.pulse.weather.readings.len() == 5);
+    window.run(baboon_app::Act::Pulse(PulseAct::PinZone("Asia/Dubai".into())));
+    window.run(baboon_app::Act::Pulse(PulseAct::MainZone(None)));
+    let (first, count) = window.read(|shell| (shell.pulse.faces[0].title.clone(), shell.pulse.faces.len()));
+    assert!(first.starts_with("Local time · ") && (3..=4).contains(&count), "{first} {count}");
+    window.run(baboon_app::Act::Pulse(PulseAct::Zones(false)));
+    assert!(window.read(|shell| shell.pulse.zones.is_none()));
+    window.settle();
+    let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(base.join("home/state.json")).unwrap()).unwrap();
+    let deck = &kept["settings"]["pulseDeck"];
+    assert_eq!(deck["worldTimeZoneIDs"], json!(["Europe/Berlin", "America/Los_Angeles", "Asia/Tokyo"]));
+    assert!(deck.get("clockTimeZoneID").is_none_or(|id| id.is_null()), "{deck}");
+
+    // Away from the page the weather stops: nothing more is asked.
+    window.run(baboon_app::Act::ShowMainView(MainView::Pods));
+    window.until("the weather to stop", |shell| !shell.pulse.weather.is_active());
+    let so_far = asked.lock().unwrap().len();
+    window.settle();
+    window.settle();
+    assert_eq!(asked.lock().unwrap().len(), so_far);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 #[test]
 fn the_pulse_deck_reads_while_it_shows_and_pauses_when_it_does_not() {
     use baboon_app::pulse::PulseAct;

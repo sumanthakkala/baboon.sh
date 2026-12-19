@@ -342,6 +342,9 @@ impl Shell {
                 // The pages that draw from a copy of their own settings take the change too.
                 if let Some(deck) = self.settings.values.get("pulseDeck") {
                     self.pulse.settings = baboon_core::pulse::Settings::from_json(deck);
+                    // The clocks and their weather follow what was just set.
+                    self.pulse_faces();
+                    self.pulse_weather(cx);
                 }
                 if let Some(awake) = self.settings.values.get("awake") {
                     self.pulse.awake_settings = baboon_core::pulse::AwakeSettings::from_json(awake);

@@ -31,6 +31,8 @@ pub struct Zone {
     indexes: Vec<u8>,
     /// Seconds east of UTC, and whether it is summer time.
     types: Vec<(i32, bool)>,
+    /// What each type is called in the file: "PST", "CEST", or "+0530" where it has no name.
+    names: Vec<String>,
     rule: Option<Rule>,
 }
 
@@ -66,6 +68,44 @@ pub fn local_id() -> String {
         .unwrap_or_else(|| "UTC".into())
 }
 
+/// "GMT", "GMT+5:30", "GMT-8": seconds east of Greenwich as a clock's small print has them.
+pub fn gmt_label(offset: i32) -> String {
+    if offset == 0 {
+        return "GMT".into();
+    }
+    let (sign, minutes) = (if offset < 0 { '-' } else { '+' }, offset.abs() / 60);
+    match minutes % 60 {
+        0 => format!("GMT{sign}{}", minutes / 60),
+        rest => format!("GMT{sign}{}:{rest:02}", minutes / 60),
+    }
+}
+
+/// Every zone a clock can be set to: the database's own table of them, by city.
+pub fn catalog() -> Vec<String> {
+    catalog_from(Path::new(DATABASE))
+}
+
+pub fn catalog_from(root: &Path) -> Vec<String> {
+    let table = std::fs::read_to_string(root.join("zone.tab")).unwrap_or_default();
+    let mut ids: Vec<String> = table
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .filter_map(|line| line.split('\t').nth(2))
+        .map(str::to_string)
+        .collect();
+    ids.sort_by_key(|id| (city(id).to_lowercase(), id.clone()));
+    ids.dedup();
+    ids
+}
+
+/// The part of a zone's name before its city: "America / Argentina" for
+/// `America/Argentina/Salta`.
+pub fn region(id: &str) -> String {
+    let mut parts: Vec<&str> = id.split('/').collect();
+    parts.pop();
+    parts.join(" / ").replace('_', " ")
+}
+
 /// A zone's city, as every clock names it: the last part of the identifier, spaces for
 /// underscores.
 pub fn city(id: &str) -> String {
@@ -94,7 +134,14 @@ impl Zone {
     }
 
     pub fn utc() -> Zone {
-        Zone { id: "UTC".into(), transitions: Vec::new(), indexes: Vec::new(), types: vec![(0, false)], rule: None }
+        Zone {
+            id: "UTC".into(),
+            transitions: Vec::new(),
+            indexes: Vec::new(),
+            types: vec![(0, false)],
+            names: vec!["UTC".into()],
+            rule: None,
+        }
     }
 
     /// A compiled zone file (RFC 8536): the 64-bit block of a version 2 file, else the 32-bit.
@@ -136,15 +183,52 @@ impl Zone {
             })
             .collect();
         let indexes = take(times)?.to_vec();
+        let kinds_block = take(kinds * 6)?;
         let types: Vec<(i32, bool)> =
-            take(kinds * 6)?.chunks(6).map(|chunk| (i32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]), chunk[4] != 0)).collect();
-        take(characters + leap * (wide + 4) + standard + utc)?;
+            kinds_block.chunks(6).map(|chunk| (i32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]), chunk[4] != 0)).collect();
+        // Each type's name starts at its own place in one block of NUL-ended strings.
+        let named: Vec<usize> = kinds_block.chunks(6).map(|chunk| chunk[5] as usize).collect();
+        let letters = take(characters)?;
+        let names: Vec<String> = named
+            .iter()
+            .map(|start| {
+                let rest = letters.get(*start..).unwrap_or_default();
+                let end = rest.iter().position(|byte| *byte == 0).unwrap_or(rest.len());
+                String::from_utf8_lossy(&rest[..end]).into_owned()
+            })
+            .collect();
+        take(leap * (wide + 4) + standard + utc)?;
         if types.is_empty() || indexes.iter().any(|index| *index as usize >= types.len()) {
             return None;
         }
         let footer = if wide == 8 { bytes.get(at..).and_then(|rest| std::str::from_utf8(rest).ok()).map(str::trim) } else { None };
         let rule = footer.filter(|text| !text.is_empty()).and_then(Rule::parse);
-        Some(Zone { id: id.to_string(), transitions, indexes, types, rule })
+        Some(Zone { id: id.to_string(), transitions, indexes, types, names, rule })
+    }
+
+    /// What the zone's time is called at a moment: its own name where it has one ("PST",
+    /// "CEST"), else its distance from Greenwich ("GMT+5:30").
+    pub fn abbreviation(&self, unix: i64) -> String {
+        let offset = self.offset_at(unix);
+        let after = self.transitions.partition_point(|at| *at <= unix);
+        let kind = if after == 0 || after == self.transitions.len() {
+            // Outside the listed transitions: the type used last that has this offset.
+            self.indexes
+                .iter()
+                .rev()
+                .map(|index| *index as usize)
+                .find(|index| self.types[*index].0 == offset)
+                .or_else(|| self.types.iter().position(|kind| kind.0 == offset))
+        } else {
+            Some(self.indexes[after - 1] as usize)
+        };
+        match kind
+            .and_then(|index| self.names.get(index))
+            .filter(|name| !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphabetic()))
+        {
+            Some(name) => name.clone(),
+            None => gmt_label(offset),
+        }
     }
 
     /// Seconds east of UTC at a moment.
@@ -348,6 +432,39 @@ mod tests {
 
     fn at(text: &str) -> i64 {
         parse_iso(text).unwrap() as i64
+    }
+
+    #[test]
+    fn a_zone_is_called_by_its_own_name_or_by_its_distance_from_greenwich() {
+        let pacific = Zone::load("America/Los_Angeles").unwrap();
+        assert_eq!(pacific.abbreviation(at("2026-01-15T12:00:00Z")), "PST");
+        assert_eq!(pacific.abbreviation(at("2026-07-15T12:00:00Z")), "PDT");
+        // Past the file's listed transitions the footer's rule decides, and the name follows it.
+        assert_eq!(pacific.abbreviation(at("2061-07-15T12:00:00Z")), "PDT");
+        assert_eq!(Zone::load("Europe/Berlin").unwrap().abbreviation(at("2026-07-15T12:00:00Z")), "CEST");
+        // A zone the database only numbers ("+0530" has no letters) is told from Greenwich.
+        assert_eq!(Zone::load("Asia/Kolkata").unwrap().abbreviation(at("2026-07-15T12:00:00Z")), "IST");
+        assert_eq!(Zone::load("America/Sao_Paulo").unwrap().abbreviation(at("2026-07-15T12:00:00Z")), "GMT-3");
+        assert_eq!(Zone::utc().abbreviation(0), "UTC");
+        assert_eq!(
+            (gmt_label(0), gmt_label(19_800), gmt_label(-28_800), gmt_label(-12_600)),
+            ("GMT".into(), "GMT+5:30".into(), "GMT-8".into(), "GMT-3:30".into())
+        );
+    }
+
+    #[test]
+    fn the_catalog_lists_the_databases_zones_by_city() {
+        let all = catalog();
+        assert!(all.len() > 300, "{}", all.len());
+        assert!(all.iter().any(|id| id == "Asia/Kolkata") && all.iter().any(|id| id == "America/Argentina/Salta"));
+        let cities: Vec<String> = all.iter().map(|id| city(id).to_lowercase()).collect();
+        assert!(cities.windows(2).all(|pair| pair[0] <= pair[1]), "sorted by city");
+        assert!(all.iter().all(|id| is_valid(id)), "every one can be loaded");
+        assert_eq!(
+            (region("America/Argentina/Salta"), region("Asia/Ho_Chi_Minh"), region("UTC")),
+            ("America / Argentina".into(), "Asia".into(), String::new())
+        );
+        assert!(catalog_from(Path::new("/nowhere/at/all")).is_empty());
     }
 
     #[test]

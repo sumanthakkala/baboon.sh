@@ -114,6 +114,9 @@ fn main() {
                 shell.docked.desktop = Some(std::sync::Arc::new(std::sync::Mutex::new(Box::new(baboon_app::docked::Mac))));
                 shell.pulse.reader = Some(Box::new(|| Box::new(baboon_core::system::Reader::default())));
                 shell.pulse.battery_reader = Some(std::sync::Arc::new(baboon_core::bluetooth::system_profile));
+                // The one thing on the deck that leaves the Mac: a zone's coordinates, for its sky.
+                shell.pulse.weather_service =
+                    Some(std::sync::Arc::new(std::sync::Mutex::new(Box::new(baboon_core::weather::OpenMeteo::default()))));
                 shell.pulse.awake_driver = Some(Box::new(baboon_core::system::PowerAssertions::default()));
                 cx.spawn(async move |this, cx| {
                     while let Some(update) = updates.next().await {
