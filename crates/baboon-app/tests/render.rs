@@ -4188,6 +4188,50 @@ fn tabs_in_a_pod_of_two_say_their_repository() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A deploy on its way on the Git Ops page keeps one frame a second going, so its chip's clock
+/// counts; with nothing deploying, or another page in front, nothing ticks for it.
+#[test]
+fn a_deploy_on_its_way_ticks_its_clock_every_second() {
+    use baboon_core::deployments::{Env, EnvDeploy, Health, RepoDeployState, Target};
+    let (api, base) = live_project("deploy-clock");
+    let mut window = Driven::open_live(1200.0, 700.0, api);
+    let state = |status: Health| {
+        let mut int = EnvDeploy::new("api", Env::Int, "Deploy", 1);
+        int.latest_status = status;
+        int.latest_run_at = Some(baboon_core::time::now_seconds() - 42.0);
+        RepoDeployState {
+            slug: "acme/api".into(),
+            default_branch: "main".into(),
+            repo_url: "https://github.invalid/acme/api".into(),
+            commits: Vec::new(),
+            targets: vec![Target { app: "api".into(), int: Some(int), prod: None, int_ahead_of_prod: None }],
+            notices: Vec::new(),
+            fetched_at: baboon_core::time::now_seconds(),
+        }
+    };
+    let set = move |window: &mut Driven, status: Health| {
+        let state = state(status);
+        window.update(move |shell, _| {
+            shell.gitops.board.repos = vec![("api".into(), "acme/api".into())];
+            shell.gitops.board.states.insert("acme/api".into(), state);
+        });
+    };
+    // The page's own read of the board lands first; the deploy is put in after it.
+    window.run(baboon_app::Act::ShowMainView(MainView::GitOps));
+    window.settle();
+    set(&mut window, Health::InProgress);
+    assert_eq!(window.read(|shell| shell.motion_fps()), Some(baboon_app::motion::CLOCK_FPS));
+    window.run(baboon_app::Act::ShowMainView(MainView::Pods));
+    assert_eq!(window.read(|shell| shell.motion_fps()), None, "another page in front");
+    window.run(baboon_app::Act::ShowMainView(MainView::GitOps));
+    window.settle();
+    set(&mut window, Health::InProgress);
+    assert_eq!(window.read(|shell| shell.motion_fps()), Some(baboon_app::motion::CLOCK_FPS), "back on the page");
+    set(&mut window, Health::Success);
+    assert_eq!(window.read(|shell| shell.motion_fps()), None, "nothing deploying");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 #[test]
 fn launch_at_login_is_kept_only_once_the_system_has_the_login_item() {
     use baboon_app::settings::SettingsAct;

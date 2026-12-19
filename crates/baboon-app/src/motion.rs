@@ -28,6 +28,8 @@ pub const FPS: f64 = 30.0;
 /// The pace of what loops for as long as it lasts — a breath, a spinner, a trace — which may
 /// be hours: half the frames, since each one redraws the window.
 pub const LOOP_FPS: f64 = 15.0;
+/// Frames a second while only a clock on screen counts seconds.
+pub const CLOCK_FPS: f64 = 1.0;
 /// How long a tab's glyph plays after its tab is chosen.
 pub const FLOURISH: f64 = 1.6;
 /// The attention mark's breath, one way.
@@ -315,8 +317,16 @@ impl Shell {
         if motion.splash.is_some() {
             return Some(FPS);
         }
+        // A deploy's clock on the Git Ops page counts seconds: one frame a second, whatever
+        // Reduce Motion says, since it is a reading and not an animation.
+        let clock = (self.selection.workbench.is_none()
+            && !self.settings.open
+            && !self.menu_bar.alone
+            && self.selection.main_view == MainView::GitOps
+            && self.gitops.ticking())
+        .then_some(CLOCK_FPS);
         if !motion.moving() {
-            return None;
+            return clock;
         }
         if motion.flourish().is_some() || motion.sliding() || motion.dip().is_some() {
             return Some(FPS);
@@ -328,7 +338,7 @@ impl Shell {
             || on_page(MainView::PulseDeck)
             || (self.snapshot.reviews_at_work > 0 && self.selection.available.contains(&MainView::GitOps))
             || self.agent_working_in_view();
-        looping.then_some(LOOP_FPS)
+        looping.then_some(LOOP_FPS).or(clock)
     }
 
     /// An agent at work in the tab showing, whose mark spins in its rows and heads.

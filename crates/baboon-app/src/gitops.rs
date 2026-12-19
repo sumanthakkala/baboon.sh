@@ -78,6 +78,11 @@ impl GitOpsView {
         self.board.states.get(slug)
     }
 
+    /// Whether the repository on show has a deploy on its way, whose chip counts the seconds.
+    pub fn ticking(&self) -> bool {
+        self.shown().and_then(|(_, slug)| self.state(slug)).is_some_and(RepoDeployState::is_deploying)
+    }
+
     /// How long a timeline may stand before it is read again.
     fn pace(&self, slug: &str) -> f64 {
         match self.state(slug) {
