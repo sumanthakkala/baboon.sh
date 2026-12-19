@@ -200,6 +200,11 @@ fn strip(shell: &Shell, layout: &Layout, pane: &Pane, worktrees: &[Worktree], ma
                 .when(!selected, |this| this.bg(well).border_b_1().hover(|style| style.bg(palette.primary(0.1))))
                 .child(glyph)
                 .child(div().truncate().child(title))
+                // A file typed into and not saved wears the editor's dot.
+                .children(
+                    matches!(page, Page::File { path } if shell.files.edits.is_dirty(path))
+                        .then(|| div().flex_none().size(pt(6.5)).rounded_full().bg(ink)),
+                )
                 .child(
                     div()
                         .id(SharedString::from(format!("pane-tab-close-{pane_id}-{index}")))

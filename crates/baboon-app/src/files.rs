@@ -8,15 +8,17 @@
 
 use crate::changes::head_button;
 use crate::controls::empty_state;
+use crate::editor::{Colors, Editor, EditorEvent};
 use crate::icons::icon;
 use crate::markdown::{self, Block};
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
-use baboon_core::documents::{FilePreview, FilePreviewStore, PreviewKind};
+use baboon_core::documents::{DocumentEdits, FilePreview, FilePreviewStore, PreviewKind};
 use baboon_core::files::{self, FileEntry};
+use baboon_core::panes::Page;
 use gpui::{
-    div, img, list, prelude::*, px, uniform_list, AnyElement, Context, FontWeight, Hsla, ImageFormat, ListAlignment, ListState, ObjectFit,
-    SharedString,
+    div, img, list, prelude::*, px, uniform_list, AnyElement, Context, Entity, FontWeight, Hsla, ImageFormat, ListAlignment, ListState,
+    ObjectFit, SharedString,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -31,6 +33,13 @@ pub struct Doc {
     /// Where the Markdown page is scrolled, and the heights it has measured.
     pub list: ListState,
     pub image: Option<Arc<gpui::Image>>,
+}
+
+/// A save that found its file changed on disk: the text it meant to write, kept for the answer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SaveConflict {
+    pub path: String,
+    pub text: String,
 }
 
 /// What reading a file gives, made off the interface's thread.
@@ -89,6 +98,17 @@ pub struct Files {
     pub docs: HashMap<String, Doc>,
     /// Markdown files shown as their source.
     pub as_source: HashSet<String>,
+    /// The editor of each text file a pane holds. An editor can go with its tab: what was
+    /// typed and not saved is in `edits`, and a new editor starts from it.
+    pub editors: HashMap<String, Entity<Editor>>,
+    /// What has been typed and not saved. The user's work, never evicted.
+    pub edits: DocumentEdits,
+    /// Files being written right now: one write at a time each.
+    saving: HashSet<String>,
+    /// A save that found the file written since it was opened, waiting on the user's word.
+    pub conflict: Option<SaveConflict>,
+    /// Why the last save of a file did not happen, in words.
+    pub problems: HashMap<String, String>,
     reading: HashSet<String>,
     generations: HashMap<String, u64>,
     store: Arc<Mutex<FilePreviewStore>>,
@@ -181,6 +201,7 @@ impl Shell {
                     Some(old) if old.blocks.len() == read.blocks.len() => old.list,
                     _ => ListState::new(read.blocks.len(), ListAlignment::Top, px(800.0)),
                 };
+                let path = at.clone();
                 shell.files.docs.insert(
                     at,
                     Doc {
@@ -191,6 +212,7 @@ impl Shell {
                         image: read.image.map(Arc::new),
                     },
                 );
+                shell.sync_editor(&path, cx);
                 cx.notify();
             });
         })
@@ -201,6 +223,139 @@ impl Shell {
     pub fn forget_closed_files(&mut self, open: &HashSet<String>) {
         self.files.docs.retain(|path, _| open.contains(path));
         self.files.generations.retain(|path, _| open.contains(path));
+        self.files.editors.retain(|path, _| open.contains(path));
+    }
+
+    // MARK: Editing and saving
+
+    /// Brings a file's editor in line with what was just read of it: makes one for text, and
+    /// puts the file's text in one that holds nothing unsaved. While a file is unsaved a read
+    /// never replaces what is on screen; it is still made, for the stamp that says the file
+    /// has been written since.
+    fn sync_editor(&mut self, path: &str, cx: &mut Context<Self>) {
+        let Some(doc) = self.files.docs.get(path) else { return };
+        let preview = doc.preview.clone();
+        if !matches!(preview.kind, PreviewKind::Text { .. } | PreviewKind::Markdown) {
+            self.files.editors.remove(path);
+            return;
+        }
+        // A saved buffer goes once the reader has read the same text back.
+        self.files.edits.drop_if_saved(path, &preview.text);
+        let held = self.files.edits.text(path).map(str::to_string);
+        if let Some(editor) = self.files.editors.get(path) {
+            if held.is_none() {
+                editor.update(cx, |editor, cx| editor.set_text(&preview.text, cx));
+            }
+            return;
+        }
+        let text = held.unwrap_or_else(|| preview.text.clone());
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::new(&text, cx);
+            // Text the app could not write back unchanged, or could not lay out, is only read.
+            editor.read_only = !preview.is_valid_utf8 || editor.too_wide();
+            editor
+        });
+        let at = path.to_string();
+        cx.subscribe(&editor, move |shell: &mut Shell, editor, _: &EditorEvent, cx| shell.typed(&at, &editor, cx)).detach();
+        self.files.editors.insert(path.to_string(), editor);
+    }
+
+    /// The editor's text changed. Only a change in *whether* the file is unsaved redraws
+    /// anything of the shell's; the text changes with every keystroke.
+    fn typed(&mut self, path: &str, editor: &Entity<Editor>, cx: &mut Context<Self>) {
+        let Some(doc) = self.files.docs.get(path) else { return };
+        if self.files.edits.edited(editor.read(cx).text(), path, &doc.preview.text, doc.preview.stamp) {
+            self.files.problems.remove(path);
+            cx.notify();
+        }
+    }
+
+    /// The file the focused pane is showing, when it is showing one.
+    pub fn focused_file(&self) -> Option<String> {
+        self.selection.workbench.as_ref()?;
+        match self.selection.layout_for(None).focused_page() {
+            Page::File { path } => Some(path),
+            _ => None,
+        }
+    }
+
+    /// Something wrote the file after the text being edited was read: measured against the
+    /// stamp the edits are based on, which is what a save will check.
+    pub fn changed_on_disk(&self, path: &str) -> bool {
+        let (Some(doc), Some(base)) = (self.files.docs.get(path), self.files.edits.base(path)) else { return false };
+        self.files.edits.is_dirty(path) && doc.preview.stamp.is_some_and(|stamp| stamp != base)
+    }
+
+    /// Writes a file: what its editor holds, down to the last keystroke. Unless `force`, the
+    /// file has to be as it was when its text was read; when it is not, the conflict asks
+    /// rather than writing over what arrived meanwhile. One write at a time per file: a
+    /// second ⌘S would otherwise expect the stamp from before the first, and conflict with
+    /// itself.
+    pub fn save_file(&mut self, path: &str, force: bool, cx: &mut Context<Self>) {
+        if !force && !self.files.edits.is_dirty(path) {
+            return;
+        }
+        let held = match (force, &self.files.conflict) {
+            (true, Some(conflict)) if conflict.path == path => Some(conflict.text.clone()),
+            _ => None,
+        };
+        let text = held
+            .or_else(|| self.files.editors.get(path).map(|editor| editor.read(cx).text().to_string()))
+            .or_else(|| self.files.edits.text(path).map(str::to_string));
+        let Some(text) = text else { return };
+        if !self.files.saving.insert(path.to_string()) {
+            return;
+        }
+        let expecting = if force { None } else { self.files.edits.base(path) };
+        let path = path.to_string();
+        cx.spawn(async move |this, cx| {
+            let (at, body) = (path.clone(), text.clone());
+            let written = cx.background_executor().spawn(async move { files::write(&body, &at, expecting) }).await;
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                shell.files.saving.remove(&path);
+                match written {
+                    Ok(stamp) => {
+                        shell.files.edits.mark_saved(&path, &text, Some(stamp));
+                        shell.files.problems.remove(&path);
+                        if shell.files.conflict.as_ref().is_some_and(|conflict| conflict.path == path) {
+                            shell.files.conflict = None;
+                        }
+                        // The reader reads it back (which lets the buffer go), and git is
+                        // asked again: a saved file is a change.
+                        shell.load_file(&path, cx);
+                        let inside: Vec<String> =
+                            shell.changes.keys().filter(|root| path.starts_with(&format!("{root}/"))).cloned().collect();
+                        for root in inside {
+                            shell.load_changes(&root, cx);
+                        }
+                    }
+                    Err(files::FileWriteError::ChangedOnDisk(_)) => {
+                        shell.files.conflict = Some(SaveConflict { path: path.clone(), text });
+                    }
+                    Err(error) => {
+                        shell.files.problems.insert(path.clone(), error.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Throws the unsaved edits away: the editor shows the file as it was last read, and the
+    /// file is read again.
+    pub fn revert_file(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.files.edits.discard(path);
+        self.files.problems.remove(path);
+        if self.files.conflict.as_ref().is_some_and(|conflict| conflict.path == path) {
+            self.files.conflict = None;
+        }
+        if let (Some(editor), Some(doc)) = (self.files.editors.get(path), self.files.docs.get(path)) {
+            let text = doc.preview.text.clone();
+            editor.update(cx, |editor, cx| editor.set_text(&text, cx));
+        }
+        self.load_file(path, cx);
+        cx.notify();
     }
 }
 
@@ -290,6 +445,7 @@ pub fn page(shell: &Shell, path: &str, worktrees: &[baboon_core::models::Worktre
         within.rsplit_once('/').map_or(String::new(), |(folder, _)| folder.to_string())
     };
     let (glyph, tint) = file_glyph(palette, &name);
+    let dirty = shell.files.edits.is_dirty(path);
     let mut head = div()
         .flex()
         .flex_none()
@@ -302,6 +458,10 @@ pub fn page(shell: &Shell, path: &str, worktrees: &[baboon_core::models::Worktre
         .border_color(palette.primary(0.09))
         .child(icon(glyph).size(pt(13.0)).text_color(tint))
         .child(div().flex_none().text_size(pt(13.0)).font_weight(FontWeight::SEMIBOLD).child(name.clone()))
+        // The editor's dot: this file has been typed into and not saved.
+        .children(dirty.then(|| div().flex_none().size(pt(8.0)).rounded_full().bg(palette.text())))
+        // Something has written the file since: saving will ask before it goes over that.
+        .children(shell.changed_on_disk(path).then(|| icon("warning").flex_none().size(pt(12.0)).text_color(palette.orange())))
         .child(div().flex_1().min_w_0().truncate().text_size(pt(12.0)).text_color(palette.secondary()).child(folder));
 
     let Some(doc) = shell.files.docs.get(path) else {
@@ -320,13 +480,29 @@ pub fn page(shell: &Shell, path: &str, worktrees: &[baboon_core::models::Worktre
     };
     let preview = &doc.preview;
     let is_markdown = preview.kind == PreviewKind::Markdown;
-    let previewing = is_markdown && preview.allows_markdown_preview && !shell.files.as_source.contains(path);
+    // A page is laid out from what was read; with unsaved source behind it, the source shows.
+    let previewing = is_markdown && preview.allows_markdown_preview && !shell.files.as_source.contains(path) && !dirty;
+    let editor = shell.files.editors.get(path).cloned();
     if matches!(preview.kind, PreviewKind::Text { .. } | PreviewKind::Markdown) {
-        let count = if preview.text.is_empty() { 0 } else { doc.lines.len() - usize::from(preview.text.ends_with('\n')) };
+        // What is on screen is counted: the editor's text when there is one.
+        let (count, too_wide) = match &editor {
+            Some(editor) => {
+                let editor = editor.read(cx);
+                let text = editor.text();
+                (if text.is_empty() { 0 } else { editor.buffer.line_count() - usize::from(text.ends_with('\n')) }, editor.too_wide())
+            }
+            None => (if preview.text.is_empty() { 0 } else { doc.lines.len() - usize::from(preview.text.ends_with('\n')) }, false),
+        };
         head = head.child(div().flex_none().text_size(pt(11.5)).text_color(palette.tertiary()).child(format!(
             "{count} {}{}",
             if count == 1 { "line" } else { "lines" },
-            if preview.is_valid_utf8 { "" } else { " · not UTF-8, read-only" }
+            if !preview.is_valid_utf8 {
+                " · not UTF-8, read-only"
+            } else if too_wide {
+                " · a very long line, read-only"
+            } else {
+                ""
+            }
         )));
     }
     if let Some(stamp) = preview.stamp.filter(|_| matches!(preview.kind, PreviewKind::Image | PreviewKind::Binary | PreviewKind::TooLarge))
@@ -348,6 +524,61 @@ pub fn page(shell: &Shell, path: &str, worktrees: &[baboon_core::models::Worktre
                 .child(div().flex_none().text_size(pt(11.5)).text_color(palette.orange()).child("Too long to preview · shown as source"));
         }
     }
+
+    if let Some(problem) = shell.files.problems.get(path) {
+        head = head
+            .child(div().flex_none().max_w(pt(320.0)).truncate().text_size(pt(11.5)).text_color(palette.orange()).child(problem.clone()));
+    }
+    // Only while there is something to save: the dot is the mark, and a button that can never
+    // act is noise on every other file.
+    if dirty {
+        let (save, revert) = (path.to_string(), path.to_string());
+        head = head
+            .child(
+                head_button(palette, "file-save", "Save", true)
+                    .on_click(cx.listener(move |this, _, window, cx| this.run(Act::SaveFile(Some(save.clone())), window, cx))),
+            )
+            .child(
+                head_button(palette, "file-revert", "Revert", false)
+                    .on_click(cx.listener(move |this, _, window, cx| this.run(Act::RevertFile(revert.clone()), window, cx))),
+            );
+    }
+    // A save that found the file written since it was opened asks here, on its page.
+    let conflict = shell.files.conflict.as_ref().filter(|conflict| conflict.path == path).map(|_| {
+        let over = path.to_string();
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(pt(10.0))
+            .w_full()
+            .px(pt(12.0))
+            .py(pt(8.0))
+            .bg(palette.orange().opacity(0.12))
+            .border_b_1()
+            .border_color(palette.orange().opacity(0.35))
+            .child(icon("warning").flex_none().size(pt(13.0)).text_color(palette.orange()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(pt(2.0))
+                    .child(div().text_size(pt(12.5)).font_weight(FontWeight::SEMIBOLD).child(format!("{name} has changed on disk")))
+                    .child(div().text_size(pt(11.5)).text_color(palette.secondary()).child(
+                        "Something wrote this file after it was opened here — an agent, most likely. Saving puts what is on screen over what is there now; the version on disk is gone. Cancel to look at it first.",
+                    )),
+            )
+            .child(
+                head_button(palette, "file-save-anyway", "Save Anyway", true)
+                    .on_click(cx.listener(move |this, _, window, cx| this.run(Act::SaveAnyway(over.clone()), window, cx))),
+            )
+            .child(
+                head_button(palette, "file-conflict-cancel", "Cancel", false)
+                    .on_click(cx.listener(|this, _, window, cx| this.run(Act::DismissConflict, window, cx))),
+            )
+    });
 
     let body: AnyElement = match &preview.kind {
         PreviewKind::Missing(reason) => {
@@ -396,7 +627,24 @@ pub fn page(shell: &Shell, path: &str, worktrees: &[baboon_core::models::Worktre
                 .into_any_element()
         }
         PreviewKind::Text { .. } | PreviewKind::Markdown => {
-            if preview.text.is_empty() {
+            if let Some(editor) = &editor {
+                let colors = Colors {
+                    ground: palette.editor,
+                    numbers: palette.tertiary(),
+                    caret: palette.accent,
+                    selection: palette.accent.opacity(0.28),
+                    current_line: palette.primary(0.045),
+                };
+                editor.update(cx, |editor, _| editor.colors = colors);
+                div()
+                    .size_full()
+                    .bg(palette.editor)
+                    .font_family(crate::terminal::FONT)
+                    .text_size(pt(12.0))
+                    .text_color(palette.text())
+                    .child(editor.clone())
+                    .into_any_element()
+            } else if preview.text.is_empty() {
                 empty_state(palette, "file", "Empty file", "There is nothing in this file yet.", None).size_full().into_any_element()
             } else {
                 let (lines, palette) = (doc.lines.clone(), palette.clone());
@@ -436,6 +684,7 @@ pub fn page(shell: &Shell, path: &str, worktrees: &[baboon_core::models::Worktre
         .flex_col()
         .size_full()
         .child(head)
+        .children(conflict)
         .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(body))
         .into_any_element()
 }

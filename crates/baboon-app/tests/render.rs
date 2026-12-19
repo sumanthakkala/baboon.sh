@@ -1103,6 +1103,117 @@ fn a_conversation_reads_as_turns_with_steps_that_open_and_goes_on_as_the_log_gro
 }
 
 #[test]
+fn a_file_is_typed_into_saved_in_place_and_a_save_over_someone_elses_write_asks_first() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let folder = repository("editing");
+    let (snapshot, target, path) = on_repository("cursor-dark", &folder);
+    let notes = format!("{path}/src/notes.txt");
+    std::fs::write(&notes, "first line\n    second line\n").unwrap();
+    std::fs::set_permissions(&notes, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let link = format!("{path}/link.txt");
+    std::os::unix::fs::symlink(&notes, &link).unwrap();
+    let inode = std::fs::metadata(&notes).unwrap().ino();
+    let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+    let open = |window: &mut Driven, file: &str| {
+        window.run(baboon_app::Act::OpenFile { path: file.to_string(), beside: false, keep: true });
+        let at = file.to_string();
+        window.until("the editor", move |shell| shell.files.editors.contains_key(&at));
+    };
+    let text = |window: &mut Driven, file: &str| {
+        let at = file.to_string();
+        window.update(move |shell, cx| shell.files.editors[&at].read(cx).text().to_string())
+    };
+    let dirty = |window: &mut Driven, file: &str| {
+        let at = file.to_string();
+        window.read(move |shell| shell.files.edits.is_dirty(&at))
+    };
+    let saved = |window: &mut Driven, file: &str| {
+        let at = file.to_string();
+        window.until("the save and the read back", move |shell| !shell.files.edits.is_dirty(&at) && shell.files.edits.text(&at).is_none());
+    };
+    open(&mut window, &notes);
+    assert_eq!(text(&mut window, &notes), "first line\n    second line\n");
+
+    // A click takes the keyboard; typing makes the file unsaved, and its tab and head say so.
+    window.click(900.0, 500.0);
+    window.keys("cmd-up");
+    window.type_text("a note");
+    window.keys("enter");
+    assert_eq!(text(&mut window, &notes), "a note\nfirst line\n    second line\n");
+    assert!(dirty(&mut window, &notes));
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), "first line\n    second line\n", "nothing is written until a save");
+    window.picture("file-editing");
+    // Typing it back makes it saved again; ⌘Z takes a run of typing back whole.
+    window.keys("cmd-z cmd-z");
+    assert_eq!(text(&mut window, &notes), "first line\n    second line\n");
+    assert!(!dirty(&mut window, &notes));
+    window.keys("cmd-shift-z cmd-shift-z");
+    assert!(dirty(&mut window, &notes));
+    // Return keeps the indentation of the line it is pressed on.
+    window.keys("cmd-down up end enter");
+    window.type_text("third");
+    assert_eq!(text(&mut window, &notes), "a note\nfirst line\n    second line\n    third\n");
+
+    // ⌘S writes in place: the same file, the same mode.
+    window.keys("cmd-s");
+    saved(&mut window, &notes);
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), "a note\nfirst line\n    second line\n    third\n");
+    let metadata = std::fs::metadata(&notes).unwrap();
+    assert_eq!((metadata.ino(), metadata.permissions().mode() & 0o777), (inode, 0o640));
+
+    // Through a symlink the save goes to the file it points at, and the link stays a link.
+    open(&mut window, &link);
+    window.click(900.0, 500.0);
+    window.keys("cmd-up");
+    window.type_text("linked");
+    window.keys("space cmd-s");
+    saved(&mut window, &link);
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), "linked a note\nfirst line\n    second line\n    third\n");
+
+    // Something else writes the file while it is being edited here: the save asks first.
+    window.type_text("mine");
+    std::fs::write(&notes, "an agent wrote this\n").unwrap();
+    window.keys("cmd-s");
+    let at = link.clone();
+    window.until("the question", move |shell| shell.files.conflict.as_ref().is_some_and(|conflict| conflict.path == at));
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), "an agent wrote this\n", "nothing was written over it");
+    window.picture("file-conflict");
+    // Cancel keeps both: the typing here, the other version on disk.
+    window.run(baboon_app::Act::DismissConflict);
+    assert!(dirty(&mut window, &link));
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), "an agent wrote this\n");
+    // Save Anyway puts what is on screen over it.
+    window.keys("cmd-s");
+    let at = link.clone();
+    window.until("the question again", move |shell| shell.files.conflict.as_ref().is_some_and(|conflict| conflict.path == at));
+    window.run(baboon_app::Act::SaveAnyway(link.clone()));
+    saved(&mut window, &link);
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), "linked minea note\nfirst line\n    second line\n    third\n");
+    assert!(window.read(|shell| shell.files.conflict.is_none()));
+
+    // Revert throws the typing away and shows the file again.
+    window.type_text("gone");
+    assert!(dirty(&mut window, &link));
+    window.run(baboon_app::Act::RevertFile(link.clone()));
+    assert!(!dirty(&mut window, &link));
+    assert_eq!(text(&mut window, &link), "linked minea note\nfirst line\n    second line\n    third\n");
+
+    // What was typed and not saved outlives its tab: closing and opening again brings it back.
+    window.type_text("kept");
+    let showing = window.read(|shell| shell.selection.layout_for(None).focused);
+    window.run(baboon_app::Act::ClosePaneTab { pane: showing, page: Page::file(&link) });
+    // The editor goes with the tab; the typing does not.
+    window.update(|shell, _| shell.forget_closed_files(&Default::default()));
+    let at = link.clone();
+    assert!(window.read(move |shell| !shell.files.editors.contains_key(&at)));
+    open(&mut window, &link);
+    assert!(text(&mut window, &link).contains("kept"));
+    assert!(dirty(&mut window, &link));
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
 fn the_commit_graph_draws_lanes_and_a_commit_shows_its_files_and_diff() {
     let folder = repository("graph");
     // A side branch merged back, so that there are two lanes and a merge.

@@ -31,6 +31,7 @@ actions!(
         NextTab,
         PreviousTab,
         CloseCurrentTab,
+        SaveFile,
         NextTheme,
         Page1,
         Page2,
@@ -48,6 +49,7 @@ const CONTEXT: &str = "Shell";
 pub fn bind(cx: &mut App) {
     crate::input::bind(cx);
     crate::jump::bind(cx);
+    crate::editor::bind(cx);
     cx.bind_keys([
         KeyBinding::new("cmd-=", ZoomIn, Some(CONTEXT)),
         KeyBinding::new("cmd-+", ZoomIn, Some(CONTEXT)),
@@ -60,6 +62,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-shift-]", NextTab, Some(CONTEXT)),
         KeyBinding::new("cmd-shift-[", PreviousTab, Some(CONTEXT)),
         KeyBinding::new("cmd-shift-w", CloseCurrentTab, Some(CONTEXT)),
+        KeyBinding::new("cmd-s", SaveFile, Some(CONTEXT)),
         KeyBinding::new("cmd-shift-t", NextTheme, Some(CONTEXT)),
         KeyBinding::new("cmd-1", Page1, Some(CONTEXT)),
         KeyBinding::new("cmd-2", Page2, Some(CONTEXT)),
@@ -205,6 +208,13 @@ pub enum Act {
         beside: bool,
         keep: bool,
     },
+    /// ⌘S and a page's Save: the file named, or the one the focused pane shows.
+    SaveFile(Option<String>),
+    /// The answer to a save that found the file changed on disk: write over it.
+    SaveAnyway(String),
+    DismissConflict,
+    /// Throws away what was typed into a file and not saved.
+    RevertFile(String),
     ShowMarkdownSource {
         path: String,
         source: bool,
@@ -815,6 +825,14 @@ impl Shell {
                 let page = Page::file(&path);
                 self.panes(|layout| layout.display(&page, beside, !keep));
             }
+            Act::SaveFile(path) => {
+                if let Some(path) = path.or_else(|| self.focused_file()) {
+                    self.save_file(&path, false, cx);
+                }
+            }
+            Act::SaveAnyway(path) => self.save_file(&path, true, cx),
+            Act::DismissConflict => self.files.conflict = None,
+            Act::RevertFile(path) => self.revert_file(&path, cx),
             Act::ShowMarkdownSource { path, source } => {
                 if source {
                     self.files.as_source.insert(path);
@@ -1225,6 +1243,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.run(Act::StepTab(1), window, cx)))
             .on_action(cx.listener(|this, _: &PreviousTab, window, cx| this.run(Act::StepTab(-1), window, cx)))
             .on_action(cx.listener(|this, _: &CloseCurrentTab, window, cx| this.run(Act::CloseShowingTab, window, cx)))
+            .on_action(cx.listener(|this, _: &SaveFile, window, cx| this.run(Act::SaveFile(None), window, cx)))
             .on_action(cx.listener(|this, _: &NextTheme, window, cx| this.run(Act::CycleTheme, window, cx)))
             .on_action(cx.listener(|this, _: &Page1, window, cx| this.run(Act::ShowPage(0), window, cx)))
             .on_action(cx.listener(|this, _: &Page2, window, cx| this.run(Act::ShowPage(1), window, cx)))
