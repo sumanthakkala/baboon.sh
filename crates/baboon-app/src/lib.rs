@@ -5,6 +5,7 @@
 //! runs on its own thread and the window draws from snapshots, so nothing here waits on git,
 //! a scan or the network.
 
+pub mod app_menu;
 pub mod backdrop;
 pub mod backup_sheets;
 pub mod burn;

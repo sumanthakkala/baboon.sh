@@ -54,6 +54,14 @@ fn main() {
 
     gpui_platform::application().with_assets(baboon_app::icons::Assets).run(move |cx: &mut App| {
         baboon_app::shell::bind(cx);
+        cx.set_menus(baboon_app::app_menu::menus());
+        // There is no menu bar item to come back from yet: the window closed is the app done.
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
         let bounds = Bounds::centered(None, size(px(1320.0), px(860.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -68,6 +76,8 @@ fn main() {
         cx.open_window(options, move |window, cx| {
             cx.new(|cx| {
                 let mut shell = Shell::new(first, selection, Some(store.clone()), window, cx);
+                shell.quits = true;
+                baboon_app::app_menu::watch_close(window, cx);
                 shell.burn.limits_api = Some(baboon_core::claude_limits::API.to_string());
                 shell.routines.places = baboon_core::skills::Places::real();
                 shell.backup_setup = Some(baboon_app::backup_sheets::Setup {

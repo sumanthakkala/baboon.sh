@@ -1167,6 +1167,24 @@ fn a_file_is_typed_into_saved_in_place_and_a_save_over_someone_elses_write_asks_
     assert!(dirty(&mut window, &notes));
     assert_eq!(std::fs::read_to_string(&notes).unwrap(), "first line\n    second line\n", "nothing is written until a save");
     window.picture("file-editing");
+    // ⌘Q with a file unsaved asks first, naming it; Cancel leaves everything as it was, and
+    // only Quit Anyway lets the window close.
+    use baboon_app::app_menu::QuitAct;
+    window.keys("cmd-q");
+    assert_eq!(window.read(|shell| shell.quit_prompt.clone()), Some(vec![notes.clone()]));
+    window.picture("quit-unsaved");
+    assert!(!window.update(|shell, cx| shell.may_quit(cx)), "the close button gets the same answer");
+    window.run(baboon_app::Act::Quit(QuitAct::Cancel));
+    assert!(window.read(|shell| shell.quit_prompt.is_none() && !shell.quit_allowed));
+    assert!(dirty(&mut window, &notes));
+    // The panes answer to their keys: ⌘\ splits to the right, ⌘⌥] moves on, ⌃⌘W closes.
+    let panes = |window: &mut Driven| window.read(|shell| shell.selection.layout.panes().len());
+    assert_eq!(panes(&mut window), 1);
+    window.keys("cmd-\\");
+    assert_eq!(panes(&mut window), 2);
+    window.keys("cmd-alt-] cmd-ctrl-w");
+    assert_eq!(panes(&mut window), 1);
+    window.click(900.0, 500.0);
     // Typing it back makes it saved again; ⌘Z takes a run of typing back whole.
     window.keys("cmd-z cmd-z");
     assert_eq!(text(&mut window, &notes), "first line\n    second line\n");

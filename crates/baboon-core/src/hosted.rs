@@ -682,8 +682,12 @@ mod tests {
         terminal.insert_dropped(&["/tmp/a file.txt"]);
         // Nothing was submitted; the line is ended here so `cat` hands back what it was given.
         terminal.send(b"\n");
+        // Twice over: once as the terminal echoes what was typed, once as `cat` hands it back.
+        // Only the second says `cat` is the program in front, which is what Ctrl-C must reach:
+        // sent on the echo alone, it can land on the shell while `cat` is still starting.
         wait("the paste, bracketed", Duration::from_secs(10), || {
-            text(&terminal).contains("^[[200~pasted text^[[201~") && text(&terminal).contains("^[[200~'/tmp/a file.txt' ^[[201~")
+            text(&terminal).matches("^[[200~pasted text^[[201~").count() >= 2
+                && text(&terminal).matches("^[[200~'/tmp/a file.txt' ^[[201~").count() >= 2
         });
         // Ctrl-C stops what runs inside and leaves the shell.
         let prompts = text(&terminal).matches("ready> ").count();

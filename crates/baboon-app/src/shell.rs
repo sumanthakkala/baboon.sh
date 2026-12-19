@@ -50,6 +50,7 @@ pub fn bind(cx: &mut App) {
     crate::input::bind(cx);
     crate::jump::bind(cx);
     crate::editor::bind(cx);
+    crate::app_menu::bind(cx);
     cx.bind_keys([
         KeyBinding::new("cmd-=", ZoomIn, Some(CONTEXT)),
         KeyBinding::new("cmd-+", ZoomIn, Some(CONTEXT)),
@@ -258,6 +259,10 @@ pub enum Act {
     OpenInCursor(Vec<String>),
     /// A window of the chosen terminal app in each folder.
     OpenInTerminal(Vec<String>),
+    /// Quitting, and the question about unsaved files.
+    Quit(crate::app_menu::QuitAct),
+    /// A key or a menu command for the panes of the tab in front.
+    PaneKey(crate::app_menu::PaneKey),
     /// The terminal chooser and the top bar's terminal menu.
     Terminal(crate::terminal_chooser::TerminalAct),
     StopProcess {
@@ -321,7 +326,7 @@ pub struct Shell {
     pub search: String,
     pub palette: Palette,
     system_dark: bool,
-    store: Option<Store>,
+    pub(crate) store: Option<Store>,
     /// Projects whose pods are shown past two rows.
     pub unfolded: HashSet<Uuid>,
     /// What is folded or unfolded in the Workbench's sidebar, by a key per head.
@@ -350,6 +355,12 @@ pub struct Shell {
     /// The terminal apps installed and the default among them, as last asked: what the top
     /// bar's terminal menu lists.
     pub terminals: Option<baboon_server::api::TerminalChoices>,
+    /// The unsaved files the app is asking about before it quits.
+    pub quit_prompt: Option<Vec<String>>,
+    /// Quit Anyway was chosen: the window may close with files unsaved.
+    pub quit_allowed: bool,
+    /// Whether quitting ends the process: the app's window, not one drawn under test.
+    pub quits: bool,
     pub settings: crate::settings::SettingsView,
     pub docked: crate::docked::DockedView,
     pub review: Option<crate::reviews::ReviewSheet>,
@@ -446,6 +457,9 @@ impl Shell {
             routines: crate::routines::RoutinesView::default(),
             pulse: crate::pulse::PulseView::default(),
             terminals: None,
+            quit_prompt: None,
+            quit_allowed: false,
+            quits: false,
             settings: crate::settings::SettingsView::default(),
             docked: crate::docked::DockedView::default(),
             review: None,
@@ -944,6 +958,11 @@ impl Shell {
                 self.terminal_act(crate::terminal_chooser::TerminalAct::OpenAt(paths), cx);
                 return;
             }
+            Act::Quit(act) => {
+                self.quit_act(act, cx);
+                return;
+            }
+            Act::PaneKey(key) => self.pane_key(key),
             Act::Terminal(act) => {
                 self.terminal_act(act, cx);
                 return;
@@ -1295,10 +1314,7 @@ impl Render for Shell {
             }
             None => self.main_page(self.selection.main_view, window, cx),
         };
-        div()
-            .id("shell")
-            .key_context(CONTEXT)
-            .track_focus(&self.focus)
+        crate::app_menu::answer(div().id("shell").key_context(CONTEXT).track_focus(&self.focus), cx)
             .on_action(cx.listener(|this, _: &ZoomIn, window, cx| this.run(Act::ZoomBy(1), window, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, window, cx| this.run(Act::ZoomBy(-1), window, cx)))
             .on_action(cx.listener(|this, _: &ZoomReset, window, cx| this.run(Act::SetZoom(1.0), window, cx)))
@@ -1322,6 +1338,12 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &Page7, window, cx| this.run(Act::ShowPage(6), window, cx)))
             // With a sheet up and no field holding the keys, Escape closes it and Return agrees.
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if this.quit_prompt.is_some() {
+                    if event.keystroke.key == "escape" {
+                        this.run(Act::Quit(crate::app_menu::QuitAct::Cancel), window, cx);
+                    }
+                    return;
+                }
                 if this.sheet.is_none() {
                     return;
                 }
@@ -1352,6 +1374,7 @@ impl Render for Shell {
             .children(crate::jump::overlay(self, cx))
             .children(crate::indicators::overlay(self, cx))
             .children(crate::pod_menu::overlay(self, cx))
+            .children(crate::app_menu::overlay(self, cx))
             .children(self.menu.as_ref().map(|menu| crate::menu::overlay(menu, &palette, cx)))
     }
 }

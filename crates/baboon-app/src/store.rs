@@ -207,6 +207,16 @@ impl Store {
         }));
     }
 
+    /// Waits, for no longer than `limit`, until everything asked so far has been done: jobs
+    /// run one at a time in the order asked, so a marker at the end is behind them all.
+    pub fn drain(&self, limit: std::time::Duration) {
+        let (done, waiting) = std::sync::mpsc::channel();
+        self.perform(move |_| {
+            let _ = done.send(());
+        });
+        let _ = waiting.recv_timeout(limit);
+    }
+
     /// The same, for a job that ends with something to look at: the page it gives is shown.
     pub fn perform_showing(&self, job: impl FnOnce(&mut Api) -> Option<Page> + Send + 'static) {
         let _ = self.jobs.send(Box::new(job));

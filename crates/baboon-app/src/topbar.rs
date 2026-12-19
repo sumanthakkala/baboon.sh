@@ -295,7 +295,7 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
             )
             .child(
                 icon_button(palette, "palette-button", "command", 16.0)
-                    .tip(palette, "Go to anything\n⌘K")
+                    .tip(palette, "Jump to anything\n⌘P")
                     .on_click(cx.listener(|this, _, window, cx| this.run(Act::Jump(crate::jump::JumpAct::Toggle), window, cx))),
             )
             .child(
