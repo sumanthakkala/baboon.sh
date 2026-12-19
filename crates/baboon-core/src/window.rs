@@ -575,17 +575,12 @@ impl crate::Engine {
         let flag = |pane: &str, key: &str, default: bool| {
             settings.and_then(|s| s.get(pane)).and_then(|pane| pane.get(key)).and_then(Value::as_bool).unwrap_or(default)
         };
-        let docked = settings
-            .and_then(|s| s.get("dockedApps"))
-            .and_then(|docked| docked.get("apps"))
-            .and_then(Value::as_array)
-            .is_some_and(|apps| !apps.is_empty());
         MainView::ALL
             .into_iter()
             .filter(|view| match view {
                 MainView::PulseDeck => flag("pulseDeck", "enabled", false),
                 MainView::Grotto => self.grotto_settings().enabled,
-                MainView::DockedApps => flag("dockedApps", "showTab", true) && docked,
+                MainView::DockedApps => self.docked_apps_settings().available(),
                 _ => true,
             })
             .collect()

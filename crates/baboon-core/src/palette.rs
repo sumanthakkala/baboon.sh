@@ -198,13 +198,10 @@ pub fn score(command: &Command, query: &str) -> Option<usize> {
     let words: Vec<&str> = all.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).collect();
     let mut score = 0;
     for token in tokens {
-        if let Some(index) = words.iter().position(|word| word.starts_with(token)) {
-            score += index;
-        } else if let Some(at) = title.find(token) {
-            score += 20 + title[..at].chars().count();
-        } else {
-            return None;
-        }
+        score += match words.iter().position(|word| word.starts_with(token)) {
+            Some(index) => index,
+            None => 20 + title[..title.find(token)?].chars().count(),
+        };
     }
     Some(score)
 }

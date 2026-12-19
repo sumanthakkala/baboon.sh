@@ -12,6 +12,7 @@ pub mod conversation;
 pub mod crush;
 pub mod crush_transcript;
 pub mod deployments;
+pub mod docked;
 pub mod documents;
 pub mod engine;
 pub mod explorer;
