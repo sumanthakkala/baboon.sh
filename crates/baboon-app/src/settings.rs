@@ -12,6 +12,7 @@ use crate::menu::MenuItem;
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
 use baboon_core::settings_catalog::{self as catalog, Group, Tab};
+use baboon_core::window::MainView;
 use gpui::{div, prelude::*, AnyElement, Context, Div, Entity, FontWeight, SharedString, Subscription, Window};
 use serde_json::{json, Value};
 
@@ -107,6 +108,43 @@ const SIZES: [(&str, &str); 6] = [
 
 /// What a pane holds. The catalog's labels name the same settings, for the search.
 fn rows(tab: Tab, view: &SettingsView) -> Vec<Row> {
+    let mut rows = pane_rows(tab, view);
+    // A page's switch, when on, carries the way to it.
+    let page = match tab {
+        Tab::Grotto => Some((MainView::Grotto, &["grotto", "enabled"][..], true)),
+        Tab::PulseDeck => Some((MainView::PulseDeck, &["pulseDeck", "enabled"][..], false)),
+        Tab::DockedApps => Some((MainView::DockedApps, &["dockedApps", "showTab"][..], true)),
+        _ => None,
+    };
+    if let Some((page, path, default)) = page {
+        if at(&view.values, path).and_then(Value::as_bool).unwrap_or(default) {
+            rows.insert(
+                1,
+                Row::Button {
+                    title: "Go to the Tab",
+                    act: Act::Chain(vec![Act::Settings(SettingsAct::Close), Act::ShowAll, Act::ShowMainView(page)]),
+                },
+            );
+        }
+    }
+    rows
+}
+
+/// The titles of a pane's lines, as drawn: for a test, and anything that must read the pane.
+pub fn titles(shell: &Shell, tab: Tab) -> Vec<String> {
+    rows(tab, &shell.settings)
+        .into_iter()
+        .map(|row| match row {
+            Row::Head(title) => title.to_string(),
+            Row::Toggle { title, .. } | Row::Choice { title, .. } | Row::Button { title, .. } | Row::Member { title, .. } => {
+                title.to_string()
+            }
+            Row::Note(text) => text,
+        })
+        .collect()
+}
+
+fn pane_rows(tab: Tab, view: &SettingsView) -> Vec<Row> {
     match tab {
         Tab::General => vec![
             toggle("Show Baboon.sh in the menu bar", &["showInMenuBar"], true),

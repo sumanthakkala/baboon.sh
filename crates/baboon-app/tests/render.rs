@@ -985,6 +985,9 @@ fn an_agent_that_finished_is_marked_until_its_page_is_looked_at() {
             && shell.pulls.all
             && shell.pulls.board.mode == baboon_core::review_settings::Mode::Review
     }));
+    // A tile says what a click does and what its marks mean.
+    assert_eq!(baboon_app::pods::tile_help(true, true, false).lines().count(), 3, "{}", baboon_app::pods::tile_help(true, true, false));
+    assert!(baboon_app::pods::tile_help(false, false, true).starts_with("Click to choose"));
     // A sound's name is one of the list, never a path.
     assert_eq!(baboon_app::alerts::sound_file("../../etc/passwd", baboon_core::attention::Tone::Finished), None);
     assert_eq!(
@@ -4127,6 +4130,10 @@ fn settings_find_a_setting_by_name_and_write_it_where_the_state_file_keeps_it() 
     });
     assert!(window.read(|shell| !shell.pulse.settings.show_seconds && shell.pulse.settings.enabled));
     window.picture("settings-pulse-deck");
+    // A page switched on carries the way to it; one switched off does not.
+    let pulse = window.read(|shell| baboon_app::settings::titles(shell, Tab::PulseDeck));
+    assert_eq!(pulse[..2], ["Show the Pulse Deck tab", "Go to the Tab"]);
+    assert!(!window.read(|shell| baboon_app::settings::titles(shell, Tab::Grotto)).contains(&"Go to the Tab".to_string()));
 
     // Appearance: a theme is chosen and a favourite kept.
     window.run(baboon_app::Act::Settings(SettingsAct::Show(Tab::Appearance)));
@@ -4680,7 +4687,7 @@ fn docked_apps_keep_their_windows_over_their_panes_only_while_locked_and_showing
     let read_log = reads.clone();
     window.update(move |shell, _| {
         shell.docked.desktop = Some(std::sync::Arc::new(std::sync::Mutex::new(desk)));
-        shell.docked.icon_reader = Some(std::sync::Arc::new(move |path: &str| {
+        shell.app_icons.reader = Some(std::sync::Arc::new(move |path: &str| {
             read_log.lock().unwrap().push(path.to_string());
             path.contains("Notes").then(|| {
                 br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#f5b301"/></svg>"##
@@ -4731,8 +4738,13 @@ fn docked_apps_keep_their_windows_over_their_panes_only_while_locked_and_showing
 
     // Chosen for the top bar, an app stands beside the switcher from any page, and the bar's
     // fit counts it; a click there opens the tab on it.
-    window.until("the icon", |shell| shell.docked.icon("test.notes").is_some());
-    assert!(window.read(|shell| shell.docked.icon("test.mail").is_none()));
+    window.until("the icon", |shell| shell.docked.settings.apps.iter().any(|app| shell.app_icons.image(&app.path).is_some()));
+    assert_eq!(
+        window.read(|shell| {
+            shell.docked.settings.apps.iter().map(|app| (app.name.clone(), shell.app_icons.image(&app.path).is_some())).collect::<Vec<_>>()
+        }),
+        [("Notes".to_string(), true), ("Mail".to_string(), false)]
+    );
     window.run(baboon_app::Act::Docked(DockedAct::TopBar { id: "test.notes".into(), on: true }));
     window.until("the launcher", |shell| shell.docked.settings.top_bar_apps().len() == 1);
     window.run(baboon_app::Act::ShowMainView(MainView::Pods));
@@ -4750,7 +4762,10 @@ fn docked_apps_keep_their_windows_over_their_panes_only_while_locked_and_showing
     window.update(|shell, _| shell.menu = None);
     window.run(baboon_app::Act::Docked(DockedAct::TopBar { id: "test.notes".into(), on: false }));
     window.until("the launcher to go", |shell| shell.docked.settings.top_bar_apps().is_empty());
-    assert_eq!(reads.lock().unwrap().len(), 2, "each app's icon is read once: {:?}", reads.lock().unwrap());
+    // The one store also holds the terminal apps' icons; each docked app's is read once.
+    let read_paths: Vec<String> =
+        reads.lock().unwrap().iter().filter(|path| path.ends_with("Notes.app") || path.ends_with("Mail.app")).cloned().collect();
+    assert_eq!(read_paths.len(), 2, "each app's icon is read once: {read_paths:?}");
 
     // The top bar choice, Quit and Remove; the last app gone takes the tab with it.
     window.run(baboon_app::Act::Docked(DockedAct::TopBar { id: "test.mail".into(), on: true }));
@@ -5150,6 +5165,23 @@ fn the_pulse_deck_reads_while_it_shows_and_pauses_when_it_does_not() {
     window.until("the sensors", |shell| shell.pulse.deck.as_ref().is_some_and(|deck| deck.state().snapshot.thermals.is_some()));
     window.update(|shell, cx| shell.pulse_read(cx));
     window.picture("pulse-deck");
+    // The note names the sensor the overview's figure is, and an empty read says why.
+    assert!(baboon_app::pulse::thermal_note(Some("CPU Package")).contains("The overview uses cpu package. "));
+    assert!(!baboon_app::pulse::thermal_note(None).contains("overview"));
+    assert!(baboon_app::pulse::thermal_waiting(false, true).starts_with("Readings are paused"));
+    assert_eq!(baboon_app::pulse::thermal_waiting(true, false), "Reading the available sensors…");
+    // The window left for another app: the deck stops reading, and starts again on return.
+    window.update(|shell, cx| shell.window_activation(false, cx));
+    assert!(window.read(|shell| !shell.pulse.showing));
+    window.update(|shell, cx| shell.window_activation(true, cx));
+    assert!(window.read(|shell| shell.pulse.showing));
+    // The ⓘ beside the chip explains the four readings.
+    window.run(baboon_app::Act::Popover(Some(baboon_app::indicators::Popover {
+        position: gpui::point(gpui::px(300.0), gpui::px(200.0)),
+        about: baboon_app::indicators::About::Readings,
+    })));
+    window.picture("pulse-readings-guide");
+    window.run(baboon_app::Act::Popover(None));
 
     // The menu bar's panel has the three loads, and keeps the deck reading for them while
     // the window is on another page.
@@ -5709,6 +5741,29 @@ fn clicks_open_a_pod_switch_scope_and_pick_from_a_menu() {
     // And the All tab goes back.
     window.click(40.0, 60.0);
     assert!(window.read(|shell| shell.selection.workbench.is_none() && shell.selection.open.len() == 1));
+}
+
+/// Each kind of art a theme can carry is drawn behind the page: dots, ribbons, scanlines, and
+/// the sun over its grid.
+#[test]
+fn every_kind_of_theme_art_is_drawn_behind_the_page() {
+    use baboon_core::themes::Art;
+    let mut kinds = std::collections::BTreeSet::new();
+    for id in ["paper", "aurora", "phosphor", "synthwave"] {
+        let theme = baboon_core::themes::find(id).unwrap();
+        for art in theme.art {
+            kinds.insert(match art {
+                Art::Blobs(_) => "blobs",
+                Art::Aurora(_) => "aurora",
+                Art::Synthwave => "synthwave",
+                Art::Scanlines(_) => "scanlines",
+                Art::Dots(_) => "dots",
+            });
+        }
+        let mut window = Driven::open(1200.0, 760.0, fixture(id, ProjectScope::Current), |_| {});
+        window.picture(&format!("art-{id}"));
+    }
+    assert!(["aurora", "dots", "scanlines", "synthwave"].iter().all(|kind| kinds.contains(kind)), "{kinds:?}");
 }
 
 #[test]

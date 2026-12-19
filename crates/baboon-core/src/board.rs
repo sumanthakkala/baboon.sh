@@ -224,6 +224,8 @@ pub struct ReviewState {
     pub pull_request_lists: HashMap<String, Vec<PullRequest>>,
     /// Why the last look at them failed.
     pub pull_requests_error: Option<String>,
+    /// When they were last read whole (seconds).
+    pub pull_requests_checked_at: Option<f64>,
     pub queue: Option<ReviewQueue>,
     pub queue_error: Option<String>,
     /// Requests the user made of themselves here, by pull request, and when (seconds).
@@ -325,6 +327,22 @@ impl Engine {
             }
         }
         self.reviews.pull_requests_error = None;
+        self.reviews.pull_requests_checked_at = Some(crate::time::now_seconds());
+    }
+
+    /// What Settings → GitHub says of the pull requests: how many worktrees have one and when
+    /// they were looked at, or why the last look failed.
+    pub fn pull_requests_line(&self, now: f64) -> String {
+        if let Some(error) = &self.reviews.pull_requests_error {
+            return error.clone();
+        }
+        let Some(at) = self.reviews.pull_requests_checked_at else { return "Not checked yet.".to_string() };
+        let count = self.reviews.pull_request_lists.values().filter(|list| !list.is_empty()).count();
+        let ago = match crate::live::relative(at, now) {
+            now if now == "now" => "just now".to_string(),
+            ago => ago,
+        };
+        format!("{count} worktree{} with a pull request, checked {ago}", if count == 1 { "" } else { "s" })
     }
 
     /// Asks GitHub for the pull requests of every branch checked out in `projects`.
@@ -1069,6 +1087,9 @@ pub(crate) mod tests {
         )]);
         engine.take_pull_requests(found, &by_target, &asked);
         let lists = &engine.reviews.pull_request_lists;
+        let now = engine.reviews.pull_requests_checked_at.unwrap();
+        assert_eq!(engine.pull_requests_line(now + 30.0), format!("{} worktrees with a pull request, checked just now", lists.len()));
+        assert_eq!(engine.pull_requests_line(now + 7200.0).rsplit(", ").next(), Some("checked 2h ago"));
         assert_eq!(numbers_of(&lists["/p/api.worktrees/api.work"]), [4, 2, 1], "open first, then the latest, three at most");
         assert!(!lists.contains_key("/p/api"), "asked about and nothing found: its old answer goes");
         assert!(lists.contains_key("/o/web.worktrees/web.x"), "another project's answers are left alone");

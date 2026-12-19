@@ -106,6 +106,7 @@ impl Shell {
                 api.terminal_choices()
             },
             |shell, choices, cx| {
+                shell.want_app_icons(choices.apps.iter().map(|app| app.path.clone()), cx);
                 shell.terminals = Some(choices);
                 cx.notify();
             },
@@ -118,6 +119,7 @@ impl Shell {
                 cx,
                 |api| api.terminal_choices(),
                 |shell, choices, cx| {
+                    shell.want_app_icons(choices.apps.iter().map(|app| app.path.clone()), cx);
                     shell.terminals = Some(choices);
                     cx.notify();
                 },
@@ -127,6 +129,7 @@ impl Shell {
                 cx,
                 |api| api.terminal_choices(),
                 move |shell, choices, cx| {
+                    shell.want_app_icons(choices.apps.iter().map(|app| app.path.clone()), cx);
                     shell.terminals = Some(choices.clone());
                     match choices.default.clone() {
                         Some(default) => shell.open_terminals(paths.clone(), default, false, cx),
@@ -138,6 +141,7 @@ impl Shell {
                 cx,
                 |api| api.terminal_choices(),
                 move |shell, choices, cx| {
+                    shell.want_app_icons(choices.apps.iter().map(|app| app.path.clone()), cx);
                     shell.terminals = Some(choices.clone());
                     shell.show_chooser(paths.clone(), choices, cx);
                 },
@@ -207,7 +211,17 @@ pub fn view(shell: &Shell, chooser: &Chooser, cx: &mut Context<Shell>) -> AnyEle
                 .cursor_pointer()
                 .when(selected, |this| this.bg(palette.accent.opacity(0.16)))
                 .when(!selected, |this| this.hover(|style| style.bg(palette.primary(0.05))))
-                .child(icon("terminal").size(pt(18.0)).text_color(if selected { palette.accent } else { palette.secondary() }))
+                // The app's own icon once it has been read; the terminal glyph until then.
+                .child(match shell.app_icons.image(&app.path) {
+                    Some(image) => gpui::img(image).flex_none().size(pt(22.0)).into_any_element(),
+                    None => div()
+                        .flex()
+                        .flex_none()
+                        .justify_center()
+                        .w(pt(22.0))
+                        .child(icon("terminal").size(pt(18.0)).text_color(if selected { palette.accent } else { palette.secondary() }))
+                        .into_any_element(),
+                })
                 .child(
                     div()
                         .flex_1()

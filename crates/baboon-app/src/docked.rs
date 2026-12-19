@@ -112,12 +112,6 @@ pub struct DockedView {
     pub desktop: Option<Arc<Mutex<Box<dyn Desktop>>>>,
     /// Which docked apps are running, by id, as last looked.
     pub running: std::collections::HashSet<String>,
-    /// Reads an application's icon as a picture's bytes, given its path: the system's in the
-    /// running app. None under test unless the test hands one in, and then a tile is its letter.
-    pub icon_reader: Option<IconReader>,
-    /// The icons read, by app id: each read once, off the main thread, and never by a view.
-    icons: std::collections::HashMap<String, Arc<gpui::Image>>,
-    icons_asked: std::collections::HashSet<String>,
     /// The area under the row in the window's own coordinates, as last drawn.
     area: Arc<Mutex<Option<Bounds<Pixels>>>>,
     /// A placement is under way; a change during it keeps one more pass.
@@ -126,49 +120,11 @@ pub struct DockedView {
     showing: bool,
 }
 
-pub type IconReader = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
-
-impl DockedView {
-    pub fn icon(&self, id: &str) -> Option<Arc<gpui::Image>> {
-        self.icons.get(id).cloned()
-    }
-}
-
 impl Shell {
-    /// Reads the icon of every docked app not asked for yet. An app with no readable icon is
-    /// not asked for again until the list is read anew by Refresh.
+    /// Asks for the icon of every docked app; each is read once.
     pub(crate) fn docked_icons(&mut self, cx: &mut Context<Self>) {
-        let Some(reader) = self.docked.icon_reader.clone() else { return };
-        let ids: std::collections::HashSet<String> = self.docked.settings.apps.iter().map(|app| app.id().to_string()).collect();
-        self.docked.icons.retain(|id, _| ids.contains(id));
-        self.docked.icons_asked.retain(|id| ids.contains(id));
-        let wanted: Vec<(String, String)> = self
-            .docked
-            .settings
-            .apps
-            .iter()
-            .filter(|app| !self.docked.icons_asked.contains(app.id()))
-            .map(|app| (app.id().to_string(), app.path.clone()))
-            .collect();
-        if wanted.is_empty() {
-            return;
-        }
-        self.docked.icons_asked.extend(wanted.iter().map(|(id, _)| id.clone()));
-        cx.spawn(async move |this, cx| {
-            let read = cx
-                .background_executor()
-                .spawn(async move { wanted.into_iter().filter_map(|(id, path)| Some((id, reader(&path)?))).collect::<Vec<_>>() })
-                .await;
-            let _ = this.update(cx, |shell: &mut Shell, cx| {
-                for (id, bytes) in read {
-                    if let Some(format) = crate::pulls::picture_format(&bytes) {
-                        shell.docked.icons.insert(id, Arc::new(gpui::Image::from_bytes(format, bytes)));
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        let paths: Vec<String> = self.docked.settings.apps.iter().map(|app| app.path.clone()).collect();
+        self.want_app_icons(paths, cx);
     }
 
     fn docked_change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Settings) + Send + 'static) {
@@ -421,7 +377,7 @@ fn tile(shell: &Shell, app: &Entry, cx: &mut Context<Shell>) -> AnyElement {
     let showing = view.settings.showing().iter().any(|entry| entry.id() == id);
     let running = view.running.contains(&id);
     let (pick, menu) = (id.clone(), id.clone());
-    let face = match view.icon(&id) {
+    let face = match shell.app_icons.image(&app.path) {
         // The app's own icon, with the accent around it while it shows.
         Some(image) => div()
             .flex()
@@ -490,7 +446,7 @@ pub fn bar_apps(shell: &Shell, cx: &mut Context<Shell>) -> Option<Div> {
         let id = app.id().to_string();
         let showing = on_page && view.settings.showing().iter().any(|entry| entry.id() == id);
         let running = view.running.contains(&id);
-        let face = match view.icon(&id) {
+        let face = match shell.app_icons.image(&app.path) {
             Some(image) => gpui::img(image).flex_none().size(pt(18.0)).into_any_element(),
             None => letter_face(palette, &app.name, 18.0, false).into_any_element(),
         };

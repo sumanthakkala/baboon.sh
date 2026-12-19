@@ -177,6 +177,27 @@ impl LiveItem {
     }
 
     /// The row's title: the agent's session, else the process's command, else "Terminal".
+    /// What the row says under the pointer: who runs and in what state, what was last asked
+    /// (or the command), where it runs, and why the row is marked when it is.
+    pub fn help(&self, attention: Option<crate::attention::Kind>) -> String {
+        let mut lines: Vec<String> = Vec::new();
+        if let Some(session) = &self.session {
+            lines.push(format!("{} · {}", session.provider.title(), session.state.title()));
+            lines.extend(session.last_prompt.clone().filter(|prompt| !prompt.is_empty()));
+        } else if let Some(process) = &self.process {
+            lines.push(process.command_line());
+        }
+        lines.push(
+            if self.origin == Origin::Baboon { "Runs in a terminal inside Baboon.sh" } else { "Runs in another window on this Mac" }
+                .to_string(),
+        );
+        if let Some(kind) = attention {
+            let who = self.session.as_ref().map(|session| session.provider.title()).unwrap_or("The agent");
+            lines.push(format!("{who} {}. Opening this clears the mark.", kind.sentence()));
+        }
+        lines.join("\n")
+    }
+
     pub fn title(&self) -> String {
         if let Some(session) = &self.session {
             return session.title.clone();
@@ -497,6 +518,27 @@ mod tests {
             exit_code: None,
             title: "zsh".into(),
         }
+    }
+
+    #[test]
+    fn a_row_says_who_runs_where_and_why_it_is_marked() {
+        let mut asked = session("s1", State::Waiting, None);
+        asked.last_prompt = Some("Fix the login loop".into());
+        let agent = LiveItem {
+            id: "e:s1".into(),
+            origin: Origin::Elsewhere,
+            terminal: None,
+            session: Some(asked),
+            process: None,
+            servers: Vec::new(),
+            children: Vec::new(),
+        };
+        assert_eq!(agent.help(None), "Claude Code · Waiting\nFix the login loop\nRuns in another window on this Mac");
+        assert!(agent
+            .help(Some(crate::attention::Kind::Finished))
+            .ends_with("\nClaude Code finished and is waiting for you. Opening this clears the mark."));
+        let shell = LiveItem { id: "p:9".into(), origin: Origin::Baboon, session: None, process: Some(process(9, 1, "zsh", &[])), ..agent };
+        assert_eq!(shell.help(None), "zsh\nRuns in a terminal inside Baboon.sh");
     }
 
     #[test]

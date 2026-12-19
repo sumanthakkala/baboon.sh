@@ -76,7 +76,7 @@ pub struct PulseView {
     /// The Bluetooth batteries the card and the top bar show.
     pub bluetooth: baboon_core::bluetooth::Monitor,
     pub battery_reader: Option<BatteryReader>,
-    pub(crate) showing: bool,
+    pub showing: bool,
     /// The top bar has readings to show, and the deck has been told so.
     bar_on: bool,
     /// The menu bar's panel is showing its Pulse Deck page.
@@ -204,6 +204,13 @@ impl Shell {
                 }
             }
         }
+    }
+
+    /// The window came into use or left it. The deck reads only for a window in use with its
+    /// page showing: one left behind another app's stops sampling, as one whose tab is hidden.
+    pub fn window_activation(&mut self, active: bool, cx: &mut Context<Self>) {
+        let on_pulse = self.selection.workbench.is_none() && self.selection.main_view == baboon_core::window::MainView::PulseDeck;
+        self.pulse_visible(active && on_pulse, cx);
     }
 
     pub fn pulse_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
@@ -910,62 +917,185 @@ fn note(palette: &Palette, text: impl Into<SharedString>) -> Div {
     div().text_size(pt(11.5)).text_color(palette.secondary()).child(text.into())
 }
 
+/// What the four readings at the head of the deck mean, in plain words.
+pub const READINGS_GUIDE: [(&str, &str); 4] = [
+    (
+        "Processor · CPU",
+        "The share of your Mac’s processing capacity in use across all cores. Higher is normal during builds and other demanding work; lower leaves more room for new work.",
+    ),
+    (
+        "Memory · RAM",
+        "How much physical memory your apps and macOS are using. A high percentage alone isn’t a problem. Memory comfort below reflects whether macOS is managing comfortably or working harder to make room.",
+    ),
+    (
+        "Graphics · GPU",
+        "The share of graphics capacity in use, for work such as drawing your screen, video and graphics calculations. If there are several graphics devices, this shows the busiest one.",
+    ),
+    (
+        "Processor temperature",
+        "A temperature sensor near the processor, in degrees Celsius. It is not necessarily the hottest sensor. The short cooling message comes from macOS’s overall heat assessment, so a warm reading can still mean cooling is keeping up.",
+    ),
+];
+
+/// The deck's ⓘ: a quick read on the Mac.
+pub fn readings_guide(palette: &Palette) -> Div {
+    let mut body = div()
+        .flex()
+        .flex_col()
+        .gap(pt(16.0))
+        .child(div().text_size(pt(16.0)).font_weight(FontWeight::SEMIBOLD).child("A quick read on your Mac"));
+    for (title, text) in READINGS_GUIDE {
+        body = body.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(pt(5.0))
+                .child(div().text_size(pt(13.0)).font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(note(palette, text)),
+        );
+    }
+    body.child(note(
+        palette,
+        "The small lines show recent processor and memory use. A dash means Baboon is waiting for a reading or this Mac does not provide it.",
+    ))
+}
+
+/// What a sensor group is, as the details head it.
+fn thermal_group_title(group: Group) -> &'static str {
+    match group {
+        Group::Cpu => "Processor · performance cores handle demanding work; efficiency cores handle lighter work",
+        Group::Gpu => "Graphics · integrated into the chip on Apple Silicon",
+        Group::Battery => "Battery",
+        Group::System => "Around your Mac",
+    }
+}
+
+/// What the thermal details say when there are no sensors to list: paused while the page is
+/// not in front, reading until the first answer, else that this Mac does not share them.
+pub fn thermal_waiting(showing: bool, read: bool) -> &'static str {
+    if !showing {
+        "Readings are paused. Bring this window to the front to load temperatures."
+    } else if !read {
+        "Reading the available sensors…"
+    } else {
+        "This Mac does not expose detailed temperature sensors to apps without extra privileges."
+    }
+}
+
+/// The note under the details: what the averages are, and which sensor the overview's figure is.
+pub fn thermal_note(overview: Option<&str>) -> String {
+    format!(
+        "Averages use the available core sensors, not every sensor in the Mac. Core numbers follow the sensor labels; they are not app or process IDs. {}Details refresh every five seconds while expanded.",
+        overview.map(|sensor| format!("The overview uses {}. ", sensor.to_lowercase())).unwrap_or_default()
+    )
+}
+
 fn thermals(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
     let view = &shell.pulse;
     let snapshot = &view.state.snapshot;
-    let mut panel = card(palette, 14.0).flex().flex_col().w_full().child(
+    // The label, the space and the chevron are one target, as every accordion here.
+    let mut panel = card(palette, 16.0).flex().flex_col().w_full().child(
         div()
             .id("pulse-thermals")
             .flex()
             .items_center()
-            .gap(pt(8.0))
+            .gap(pt(10.0))
             .w_full()
-            .px(pt(16.0))
-            .py(pt(11.0))
+            .p(pt(16.0))
             .cursor_pointer()
-            .child(icon(if view.thermals_open { "chevron-down" } else { "chevron-right" }).size(pt(11.0)).text_color(palette.secondary()))
-            .child(div().text_size(pt(13.0)).font_weight(FontWeight::SEMIBOLD).child("Thermal details"))
+            .child(icon("thermometer").size(pt(16.0)).text_color(palette.orange()))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(pt(3.0))
+                    .child(div().text_size(pt(14.0)).font_weight(FontWeight::SEMIBOLD).child("Temperatures"))
+                    .child(note(palette, "CPU cores, graphics & battery")),
+            )
             .child(div().flex_1())
             .child(note(palette, format!("{} thermals · {}", snapshot.thermal_state, snapshot.cooling_description())))
+            .child(icon(if view.thermals_open { "chevron-down" } else { "chevron-right" }).size(pt(11.0)).text_color(palette.secondary()))
             .on_click(cx.listener(|this, _, window, cx| this.run(Act::Pulse(PulseAct::ToggleThermals), window, cx))),
     );
     if !view.thermals_open {
         return panel;
     }
+    panel = panel.child(div().mx(pt(16.0)).h(px(1.0)).bg(palette.primary(0.08)));
+    let mut body = div().flex().flex_col().gap(pt(20.0)).p(pt(16.0));
     let Some(readings) = snapshot.thermals.as_ref().filter(|readings| !readings.sensors.is_empty()) else {
-        return panel
-            .child(div().px(pt(16.0)).pb(pt(12.0)).child(note(palette, "Waiting for the sensors, or this Mac does not share them.")));
+        return panel.child(body.child(note(palette, thermal_waiting(view.showing, snapshot.thermals.is_some())).py(pt(8.0))));
     };
-    let mut groups = div().flex().flex_wrap().gap(pt(24.0)).px(pt(16.0)).pb(pt(14.0));
-    for (group, title) in [(Group::Cpu, "Processor"), (Group::Gpu, "Graphics"), (Group::Battery, "Battery"), (Group::System, "System")] {
+    // The three figures first: the averages, and the hottest sensor behind each.
+    let tile = |label: &'static str, value: Option<f64>, peak: Option<&baboon_core::pulse::thermal::Sensor>| {
+        let under = match peak {
+            Some(peak) => format!("Hottest: {:.1}°C · {}", peak.celsius, peak.name),
+            None if value.is_none() => "Not available".to_string(),
+            None => "Across battery sensors".to_string(),
+        };
+        card(palette, 14.0)
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(pt(180.0))
+            .gap(pt(7.0))
+            .px(pt(14.0))
+            .py(pt(12.0))
+            .child(div().text_size(pt(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(palette.secondary()).child(label.to_uppercase()))
+            .child(
+                div().text_size(pt(22.0)).font_weight(FontWeight::SEMIBOLD).child(value.map(|v| format!("{v:.1}°C")).unwrap_or("—".into())),
+            )
+            .child(note(palette, under))
+    };
+    body = body.child(
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(pt(14.0))
+            .child(tile("Average CPU", readings.average(Group::Cpu), readings.hottest(Group::Cpu)))
+            .child(tile("Average GPU", readings.average(Group::Gpu), readings.hottest(Group::Gpu)))
+            .child(tile("Battery", readings.average(Group::Battery), None)),
+    );
+    for group in [Group::Cpu, Group::Gpu, Group::Battery, Group::System] {
         let sensors: Vec<_> = readings.sensors.iter().filter(|sensor| sensor.group == group).collect();
         if sensors.is_empty() {
             continue;
         }
-        let mut column = div().flex().flex_col().gap(pt(3.0)).min_w(pt(200.0)).child(
-            div().flex().gap(pt(8.0)).text_size(pt(12.0)).font_weight(FontWeight::SEMIBOLD).child(title).children(
-                readings.average(group).map(|average| div().text_color(palette.secondary()).child(format!("average {average:.0}°"))),
-            ),
-        );
-        for sensor in sensors.iter().take(12) {
+        let mut grid = div().flex().flex_wrap().gap(pt(10.0));
+        for sensor in sensors {
             let hot = sensor.celsius >= 90.0;
-            column = column.child(
+            grid = grid.child(
                 div()
                     .flex()
-                    .gap(pt(8.0))
-                    .text_size(pt(11.5))
-                    .child(div().flex_1().min_w_0().truncate().text_color(palette.secondary()).child(sensor.name.clone()))
-                    .child(div().text_color(if hot { palette.red() } else { palette.text() }).child(format!("{:.0}°", sensor.celsius))),
+                    .items_center()
+                    .gap(pt(12.0))
+                    .flex_1()
+                    .min_w(pt(230.0))
+                    .p(pt(12.0))
+                    .rounded(pt(10.0))
+                    .bg(palette.primary(0.035))
+                    .child(
+                        div().flex_1().min_w_0().truncate().text_size(pt(11.5)).text_color(palette.secondary()).child(sensor.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(pt(12.5))
+                            .text_color(if hot { palette.red() } else { palette.text() })
+                            .child(format!("{:.1}°C", sensor.celsius)),
+                    ),
             );
         }
-        if sensors.len() > 12 {
-            column = column.child(note(palette, format!("+{} more", sensors.len() - 12)));
-        }
-        groups = groups.child(column);
+        body = body.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(pt(10.0))
+                .child(div().text_size(pt(12.5)).font_weight(FontWeight::SEMIBOLD).child(thermal_group_title(group)))
+                .child(grid),
+        );
     }
-    panel = panel.child(groups);
-    panel
+    body = body.child(note(palette, thermal_note(snapshot.temperature_sensor.as_deref())));
+    panel.child(body)
 }
 
 fn toggle_pill(shell: &Shell, id: &'static str, title: String, on: bool, act: PulseAct, cx: &mut Context<Shell>) -> AnyElement {
@@ -1282,6 +1412,16 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             .items_center()
             .gap(pt(10.0))
             .child(div().text_size(pt(17.0)).font_weight(FontWeight::SEMIBOLD).child(snapshot.chip.clone()))
+            .child(crate::controls::icon_button(palette, "pulse-guide", "info", 13.0).tip(palette, "What these readings mean").on_click(
+                cx.listener(|this, _, window, cx| {
+                    let position = window.mouse_position();
+                    this.run(
+                        Act::Popover(Some(crate::indicators::Popover { position, about: crate::indicators::About::Readings })),
+                        window,
+                        cx,
+                    )
+                }),
+            ))
             .child(div().flex_1())
             .child(note(
                 palette,

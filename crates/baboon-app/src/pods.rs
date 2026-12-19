@@ -817,6 +817,23 @@ fn member_row(shell: &Shell, pod: &Pod, member: &PodMember, cx: &mut Context<She
 }
 
 /// A pod at a glance.
+/// What a pod's tile says under the pointer: what a click does, and what its marks mean.
+pub fn tile_help(pinned: bool, wants_attention: bool, choosing: bool) -> String {
+    let mut lines = vec![if choosing {
+        "Click to choose this pod, or to leave it out.".to_string()
+    } else {
+        "Click for this pod’s Workbench: its agent sessions, terminals, servers and changes. The buttons open it in Cursor or a terminal."
+            .to_string()
+    }];
+    if pinned {
+        lines.push("Pinned: it stays first, whatever the order.".to_string());
+    }
+    if wants_attention {
+        lines.push("An agent here finished or stopped and has not been looked at. Opening its session clears the mark.".to_string());
+    }
+    lines.join("\n")
+}
+
 fn tile(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
     let palette = &shell.palette;
     let snapshot = &shell.snapshot;
@@ -923,6 +940,7 @@ fn tile(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
     card(palette, 14.0)
         .id(SharedString::from(format!("tile-{project}-{slug}")))
         .group(group)
+        .tip(palette, tile_help(pod.is_pinned(), shell.wants_attention(&member_paths), choosing))
         .flex()
         .flex_col()
         .gap(pt(8.0))

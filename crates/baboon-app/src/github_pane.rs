@@ -27,6 +27,9 @@ pub struct GitHubPane {
     pub problem: Option<String>,
     pub checking: bool,
     pub message: Option<String>,
+    /// How many worktrees have a pull request and when they were read, or why not.
+    pub pulls: String,
+    pub pulls_failed: bool,
     subscriptions: Vec<Subscription>,
 }
 
@@ -65,11 +68,15 @@ impl Shell {
             cx,
             move |api| {
                 let kept = token.map(|token| api.set_github_token(&token));
-                (kept, api.github_status(fresh))
+                (
+                    kept,
+                    api.github_status(fresh),
+                    (api.engine.pull_requests_line(baboon_core::time::now_seconds()), api.engine.reviews.pull_requests_error.is_some()),
+                )
             },
-            move |shell, (kept, (source, problem)), cx| {
+            move |shell, (kept, (source, problem), (pulls, failed)), cx| {
                 let pane = &mut shell.settings.github;
-                (pane.source, pane.problem, pane.checking) = (source, problem, false);
+                (pane.source, pane.problem, pane.checking, pane.pulls, pane.pulls_failed) = (source, problem, false, pulls, failed);
                 match kept {
                     Some(Err(error)) => pane.message = Some(error),
                     Some(Ok(())) => {
@@ -126,6 +133,20 @@ pub fn view(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                 .text_color(palette.red())
                 .child(format!("{problem} Run `gh auth login` in Terminal, then Check Again — or paste a token below."))
         }))
+        .child(
+            line()
+                .child(div().flex_none().w(pt(70.0)).text_color(palette.secondary()).child("Pull requests"))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .line_clamp(3)
+                        .text_color(
+                            if pane.pulls_failed { palette.red() } else { palette.secondary() },
+                        )
+                        .child(if pane.pulls.is_empty() { "…".to_string() } else { pane.pulls.clone() }),
+                ),
+        )
         .child(head(palette, "Token"))
         .child(
             line()

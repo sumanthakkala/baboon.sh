@@ -575,6 +575,8 @@ pub struct Shell {
     /// Where system notifications go. Silent unless `main` installed the real one, or a test
     /// a recording one.
     pub notifier: std::rc::Rc<dyn crate::notify::Notifier>,
+    /// Applications' icons, read once each and off the main thread.
+    pub app_icons: crate::app_icons::AppIcons,
     /// The commit graphs read so far, by worktree.
     pub graphs: std::collections::HashMap<String, crate::graph::Graph>,
     /// What processes started elsewhere print, by pid, while their page has a tab.
@@ -691,6 +693,7 @@ impl Shell {
             files: Default::default(),
             talks: Default::default(),
             notifier: std::rc::Rc::new(crate::notify::Silent),
+            app_icons: Default::default(),
             graphs: Default::default(),
             outputs: Default::default(),
             menu: None,
@@ -1706,6 +1709,9 @@ impl Shell {
             Act::SetTheme(id) => self.set_theme(id),
             Act::Refresh => {
                 self.refresh_engine();
+                // An app with no icon when it was first asked for may have one now.
+                self.app_icons.forget_missing();
+                self.docked_icons(cx);
                 // What runs, and what the agents in the open tabs made, looked at now rather
                 // than at the clock's next turn.
                 self.ask(|api| api.refresh_activity(true));

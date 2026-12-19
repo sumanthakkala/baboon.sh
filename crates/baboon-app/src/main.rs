@@ -97,6 +97,11 @@ fn main() {
         let opened = cx.open_window(options, move |window, cx| {
             cx.new(|cx| {
                 let mut shell = Shell::new(first, selection, Some(store.clone()), window, cx);
+                // Page visibility is the window in use, not only the tab chosen.
+                cx.observe_window_activation(window, |shell: &mut Shell, window, cx| {
+                    shell.window_activation(window.is_window_active(), cx)
+                })
+                .detach();
                 shell.quits = true;
                 baboon_app::app_menu::watch_close(window, cx);
                 shell.burn.limits_api = Some(baboon_core::claude_limits::API.to_string());
@@ -138,7 +143,7 @@ fn main() {
                     shell.commit_agents =
                         Some(std::sync::Arc::new(baboon_core::commit_message::Agents::installed_for(std::path::Path::new(&home))));
                 }
-                shell.docked.icon_reader = Some(std::sync::Arc::new(baboon_app::app_icon_native::png));
+                shell.app_icons.reader = Some(std::sync::Arc::new(baboon_app::app_icon_native::png));
                 shell.docked.desktop = Some(std::sync::Arc::new(std::sync::Mutex::new(Box::new(baboon_app::docked::Mac))));
                 shell.pulse.reader = Some(Box::new(|| Box::new(baboon_core::system::Reader::default())));
                 shell.pulse.battery_reader = Some(std::sync::Arc::new(baboon_core::bluetooth::system_profile));

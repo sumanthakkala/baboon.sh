@@ -40,6 +40,8 @@ pub enum About {
     },
     /// Everything slow the app is doing or has just done, a row each.
     Activity,
+    /// What the Pulse Deck's four readings mean.
+    Readings,
 }
 
 // MARK: The sentences
@@ -936,6 +938,7 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
     let now = shell.snapshot.minute as f64 * 60.0;
     let body = match &popover.about {
         About::Activity => activity_list(shell, cx),
+        About::Readings => crate::pulse::readings_guide(palette),
         About::Context { session } => {
             let turns = shell.talks.get(session).map(|talk| talk.read.turns.as_slice());
             context_account(palette, session_named(shell, session)?, turns, now)

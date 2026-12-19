@@ -55,6 +55,14 @@ impl State {
     pub fn is_live(self) -> bool {
         self != State::Ended
     }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            State::Working => "Working",
+            State::Waiting => "Waiting",
+            State::Ended => "Ended",
+        }
+    }
 }
 
 /// Where a live session's process runs.
@@ -1783,6 +1791,21 @@ mod tests {
         let listed = world.scan(&mut scanner, Vec::new());
         let one = scanner.session_log(listed.iter().find(|s| s.session_id == id).unwrap()).unwrap();
         assert_eq!((one.paths.len(), one.bytes), (claude.paths.len(), claude.bytes));
+        // A session of Codex or Droid is its file alone: neither keeps anything beside it.
+        for (provider, name) in [(Provider::Codex, "0d0d0d0d-0000-4000-8000-00000000000d"), (Provider::Droid, "d1")] {
+            // Named as the scan names it: by its provider, its id and where its log is.
+            let mut session = Session::bare(provider, name, &world.root);
+            session.transcript = set.items.iter().find(|item| item.session_id == name).map(|item| item.paths[0].clone());
+            let alone = scanner.session_log(&session).unwrap();
+            assert_eq!((alone.provider, alone.paths.len()), (provider, 1), "{:?}", alone.paths);
+            assert_eq!(alone.bytes, std::fs::metadata(&alone.paths[0]).unwrap().len());
+        }
+        // A session whose log has left the disk, or that never had one, has nothing to delete.
+        let mut gone = listed.iter().find(|s| s.session_id == id).unwrap().clone();
+        gone.transcript = Some(folder.join("not-there.jsonl"));
+        assert!(scanner.session_log(&gone).is_none());
+        gone.transcript = None;
+        assert!(scanner.session_log(&gone).is_none());
 
         let done = scanner.delete_session_logs(&set);
         assert_eq!((done.removed, done.bytes, done.failures.len()), (5, set.bytes(), 0));

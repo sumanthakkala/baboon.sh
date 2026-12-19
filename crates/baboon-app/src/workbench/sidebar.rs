@@ -1683,6 +1683,18 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
             };
             let terminal = item.terminal.as_ref().map(|terminal| terminal.id.clone());
             let menu_item = item.clone();
+            let marked = item
+                .session
+                .as_ref()
+                .and_then(|session| shell.snapshot.attention.iter().find(|event| event.session_id == session.id()))
+                .map(|event| event.kind);
+            // The ring's own account comes after the row's: one tip for the whole row.
+            let mut help = item.help(marked);
+            if let Some(context) = item.session.as_ref().map(|session| crate::indicators::context_summary(session, now)) {
+                if !context.is_empty() {
+                    help = format!("{help}\n{context}");
+                }
+            }
             let built = row(
                 palette,
                 id.clone(),
@@ -1698,6 +1710,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 Some(page) => this.pane_draggable(palette, Dragged::page(page, title)),
                 None => this,
             })
+            .tip(palette, help)
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, _, window, cx| {
