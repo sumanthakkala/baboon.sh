@@ -3,6 +3,7 @@
 //! app are built on this.
 
 pub mod attention;
+pub mod avatars;
 pub mod ax;
 pub mod backup;
 pub mod bluetooth;
@@ -16,13 +17,16 @@ pub mod crush;
 pub mod crush_transcript;
 pub mod deployments;
 pub mod diff_fold;
+pub mod display_paths;
 pub mod docked;
 pub mod documents;
 pub mod engine;
 pub mod explorer;
+pub mod file_icons;
 pub mod files;
 pub mod git;
 pub mod github;
+pub mod hang_watchdog;
 pub mod headroom;
 pub mod history;
 pub mod hosted;
@@ -62,6 +66,7 @@ pub mod system;
 pub mod terminal_drop;
 pub mod terminal_links;
 pub mod terminals;
+pub mod themes;
 pub mod tickets;
 pub mod time;
 pub mod transcript;
