@@ -776,7 +776,7 @@ impl Shell {
     /// link starts from.
     pub fn link_opener(base: Option<String>, cx: &mut Context<Self>) -> crate::markdown::OpenLink {
         let weak = cx.entity().downgrade();
-        std::sync::Arc::new(move |link, window, cx| {
+        std::rc::Rc::new(move |link, window, cx| {
             let act = Act::OpenLink { link: link.to_string(), base: base.clone() };
             let _ = weak.update(cx, |shell, cx| shell.run(act, window, cx));
         })

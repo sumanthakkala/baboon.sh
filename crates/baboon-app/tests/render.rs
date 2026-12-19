@@ -1460,6 +1460,67 @@ fn the_file_tree_opens_folders_and_a_file_shows_as_source_or_as_a_page() {
     window.keys("cmd-f");
     assert_eq!(finding(&mut window).0.unwrap().0, "step_1");
     window.keys("escape");
+    // ⌥⌘F adds the second field. Return in it replaces the place selected and goes on to the
+    // next; ⌥⌘Return replaces every place as one change, and one ⌘Z takes each back.
+    let text_of = |window: &mut Driven| {
+        let at = source.clone();
+        window.update(move |shell, cx| shell.files.editors[&at].read(cx).text().to_string())
+    };
+    let untouched = text_of(&mut window);
+    let count = |text: &str, word: &str| baboon_core::find::matches(text, word, 10_000).len();
+    assert_eq!((count(&untouched, "step_11"), count(&untouched, "stage_11")), (11, 0));
+    window.keys("cmd-up alt-cmd-f");
+    window.type_text("step_11");
+    let at = source.clone();
+    let field = window.update(move |shell, cx| {
+        let editor = shell.files.editors[&at].read(cx);
+        assert!(editor.replacing());
+        editor.replace_focus(cx).unwrap()
+    });
+    window.focus(&field);
+    window.type_text("stage_11");
+    window.picture("file-replace");
+    window.keys("enter");
+    let once = text_of(&mut window);
+    assert_eq!((count(&once, "step_11"), count(&once, "stage_11")), (10, 1), "the place selected, and only it");
+    assert_eq!(finding(&mut window), (Some(("step_11".to_string(), "1 of 10".to_string())), "step_11".to_string()), "on to the next");
+    window.keys("alt-cmd-enter");
+    let all = text_of(&mut window);
+    assert_eq!((count(&all, "step_11"), count(&all, "stage_11")), (0, 11));
+    assert_eq!(finding(&mut window).0.unwrap().1, "No results");
+    window.keys("escape cmd-z");
+    assert_eq!(text_of(&mut window), once, "every place came back with one undo");
+    window.keys("cmd-z");
+    assert_eq!(text_of(&mut window), untouched);
+
+    // ⌃G asks for a line, or a line and a column; Return puts the caret there.
+    window.keys("ctrl-g");
+    let at = source.clone();
+    assert!(window.update(move |shell, cx| shell.files.editors[&at].read(cx).going()));
+    window.type_text("40:9");
+    window.keys("enter");
+    let at = source.clone();
+    let (going, line, column) = window.update(move |shell, cx| {
+        let editor = shell.files.editors[&at].read(cx);
+        let caret = editor.caret();
+        (editor.going(), editor.cursor_line(), caret - editor.buffer.line_start(editor.buffer.line_of(caret)) + 1)
+    });
+    assert_eq!((going, line, column), (false, 40, 9));
+    // Escape gives up and moves nothing; a line past the end is the last one.
+    window.keys("ctrl-g");
+    window.type_text("7");
+    window.keys("escape");
+    let at = source.clone();
+    assert_eq!(window.update(move |shell, cx| shell.files.editors[&at].read(cx).cursor_line()), 40);
+    window.keys("ctrl-g");
+    window.type_text("99999");
+    window.keys("enter");
+    let at = source.clone();
+    let (line, lines) = window.update(move |shell, cx| {
+        let editor = shell.files.editors[&at].read(cx);
+        (editor.cursor_line(), editor.buffer.line_count())
+    });
+    assert_eq!(line, lines);
     let guide = format!("{path}/GUIDE.md");
     window.run(baboon_app::Act::OpenFile { path: guide.clone(), beside: false, keep: false });
     let at = guide.clone();

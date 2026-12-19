@@ -69,6 +69,71 @@ pub fn summary(current: Option<usize>, count: usize, query: &str) -> String {
     }
 }
 
+/// Every place replaced at once, as one change: the stretch of the text that changes — from
+/// the first place to the end of the last — and what stands there after. `None` with no
+/// place to replace.
+pub fn replaced(text: &str, places: &[Range<usize>], replacement: &str) -> Option<(Range<usize>, String)> {
+    let (first, last) = (places.first()?, places.last()?);
+    let mut out = String::with_capacity(last.end - first.start);
+    let mut at = first.start;
+    for place in places {
+        out.push_str(&text[at..place.start]);
+        out.push_str(replacement);
+        at = place.end;
+    }
+    Some((first.start..last.end, out))
+}
+
+/// What was typed into Go to Line: `12`, or `12:5` for a column too, both counted from one.
+pub fn line_and_column(typed: &str) -> Option<(usize, Option<usize>)> {
+    let mut parts = typed.trim().splitn(2, [':', ',']);
+    let line: usize = parts.next()?.trim().parse().ok().filter(|line| *line > 0)?;
+    let column = parts.next().and_then(|column| column.trim().parse().ok()).filter(|column| *column > 0);
+    Some((line, column))
+}
+
+/// How far from the caret a bracket's partner is looked for, in bytes.
+pub const BRACKET_REACH: usize = 100_000;
+
+/// The bracket at the caret and its partner, as the places of the opening and the closing one:
+/// the bracket right after the caret, else the one right before it. Brackets of the other
+/// kinds between them are not looked at; a partner further than `reach` bytes away is not
+/// found.
+pub fn bracket_pair(text: &str, caret: usize, reach: usize) -> Option<(usize, usize)> {
+    const PAIRS: [(u8, u8); 3] = [(b'(', b')'), (b'[', b']'), (b'{', b'}')];
+    let bytes = text.as_bytes();
+    let at = [Some(caret), caret.checked_sub(1)]
+        .into_iter()
+        .flatten()
+        .find(|index| bytes.get(*index).is_some_and(|byte| PAIRS.iter().any(|(open, close)| byte == open || byte == close)))?;
+    let (open, close) = *PAIRS.iter().find(|(open, close)| bytes[at] == *open || bytes[at] == *close)?;
+    let mut depth = 0usize;
+    if bytes[at] == open {
+        for (index, byte) in bytes.iter().enumerate().skip(at).take(reach) {
+            if *byte == open {
+                depth += 1;
+            } else if *byte == close {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((at, index));
+                }
+            }
+        }
+    } else {
+        for index in (at.saturating_sub(reach)..=at).rev() {
+            if bytes[index] == close {
+                depth += 1;
+            } else if bytes[index] == open {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((index, at));
+                }
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 // A list of places with one place in it is what these tests mean to write.
 #[allow(clippy::single_range_in_vec_init)]
@@ -122,5 +187,47 @@ mod tests {
         assert_eq!(summary(None, 0, "x"), "No results");
         assert_eq!(summary(None, 0, ""), "");
         assert_eq!(summary(Some(0), LIMIT, "x"), "1 of 10000+");
+    }
+
+    #[test]
+    fn every_place_is_replaced_as_one_change() {
+        let text = "let retry = retry_count(retry);";
+        let places = matches(text, "retry", LIMIT);
+        let (range, after) = replaced(text, &places, "attempt").unwrap();
+        assert_eq!((range.clone(), after.as_str()), (4..29, "attempt = attempt_count(attempt"));
+        let mut whole = text.to_string();
+        whole.replace_range(range, &after);
+        assert_eq!(whole, "let attempt = attempt_count(attempt);");
+        // Replacing with nothing takes the words out; nothing found is nothing to do.
+        assert_eq!(replaced("a-b-c", &matches("a-b-c", "-", LIMIT), "").unwrap().1, "b");
+        assert_eq!(replaced(text, &[], "x"), None);
+    }
+
+    #[test]
+    fn go_to_line_reads_a_line_and_maybe_a_column() {
+        assert_eq!(line_and_column("12"), Some((12, None)));
+        assert_eq!(line_and_column(" 12:5 "), Some((12, Some(5))));
+        assert_eq!(line_and_column("12,5"), Some((12, Some(5))));
+        assert_eq!(line_and_column("12:"), Some((12, None)));
+        assert_eq!(line_and_column("0"), None);
+        assert_eq!(line_and_column("twelve"), None);
+        assert_eq!(line_and_column(""), None);
+    }
+
+    #[test]
+    fn a_bracket_at_the_caret_finds_its_partner() {
+        let text = "call(a[1], { b(c) })";
+        // Right after the caret, or right before it; the one after wins.
+        assert_eq!(bracket_pair(text, 4, BRACKET_REACH), Some((4, 19)));
+        assert_eq!(bracket_pair(text, 20, BRACKET_REACH), Some((4, 19)));
+        assert_eq!(bracket_pair(text, 6, BRACKET_REACH), Some((6, 8)));
+        assert_eq!(bracket_pair(text, 11, BRACKET_REACH), Some((11, 18)));
+        assert_eq!(bracket_pair(text, 17, BRACKET_REACH), Some((14, 16)), "the one before the caret");
+        // No bracket there, one with no partner, one whose partner is out of reach.
+        assert_eq!(bracket_pair(text, 2, BRACKET_REACH), None);
+        assert_eq!(bracket_pair("((", 0, BRACKET_REACH), None);
+        assert_eq!(bracket_pair(")", 0, BRACKET_REACH), None);
+        assert_eq!(bracket_pair(text, 4, 5), None);
+        assert_eq!(bracket_pair("", 0, BRACKET_REACH), None);
     }
 }

@@ -8,10 +8,10 @@ use gpui::{
     StyledImage, StyledText, UnderlineStyle, Window,
 };
 use std::ops::Range;
-use std::sync::Arc;
+use std::rc::Rc;
 
 /// Opens what a link in a page leads to.
-pub type OpenLink = Arc<dyn Fn(&str, &mut Window, &mut App)>;
+pub type OpenLink = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
 /// What a block needs of the page it is drawn in. The default is a page whose links are only
 /// drawn and whose pictures have no folder to be looked for in.

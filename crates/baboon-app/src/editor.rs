@@ -45,7 +45,10 @@ actions!(
         Redo,
         Find,
         FindNext,
-        FindPrevious
+        FindPrevious,
+        Replace,
+        ReplaceAll,
+        GoToLine
     ]
 );
 
@@ -108,6 +111,10 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-g", FindNext, Some(FIND_CONTEXT)),
         KeyBinding::new("cmd-shift-g", FindPrevious, Some(FIND_CONTEXT)),
         KeyBinding::new("shift-enter", FindPrevious, Some(FIND_CONTEXT)),
+        KeyBinding::new("alt-cmd-f", Replace, on),
+        KeyBinding::new("alt-cmd-f", Replace, Some(FIND_CONTEXT)),
+        KeyBinding::new("alt-cmd-enter", ReplaceAll, Some(FIND_CONTEXT)),
+        KeyBinding::new("ctrl-g", GoToLine, on),
         KeyBinding::new("cmd-shift-z", Redo, on),
         KeyBinding::new("cmd-v", Paste, on),
         KeyBinding::new("cmd-c", Copy, on),
@@ -146,6 +153,9 @@ struct Finding {
     /// Every place, in order; of the text as it was after `edits` changes.
     places: Vec<Range<usize>>,
     edits: u64,
+    /// The second field, once ⌥⌘F has asked for it, and what is typed in it.
+    replace: Option<Entity<TextInput>>,
+    replacement: String,
 }
 
 impl Finding {
@@ -251,6 +261,8 @@ pub struct Editor {
     states: Vec<State>,
     /// The find bar, while it is open.
     finding: Option<Finding>,
+    /// The Go to Line field, while it is open.
+    going: Option<Entity<TextInput>>,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
@@ -341,6 +353,7 @@ impl Editor {
             language: None,
             states: Vec::new(),
             finding: None,
+            going: None,
         }
     }
 
@@ -375,7 +388,14 @@ impl Editor {
                 InputEvent::Cancelled => editor.close_find(window, cx),
             })
             .detach();
-            self.finding = Some(Finding { input, query: String::new(), places: Vec::new(), edits: self.buffer.edits });
+            self.finding = Some(Finding {
+                input,
+                query: String::new(),
+                places: Vec::new(),
+                edits: self.buffer.edits,
+                replace: None,
+                replacement: String::new(),
+            });
         }
         let Some(finding) = self.finding.as_ref() else { return };
         let input = finding.input.clone();
@@ -426,6 +446,165 @@ impl Editor {
         }
     }
 
+    /// ⌥⌘F: the find bar with a second field under it. A text that cannot be edited only finds.
+    fn replace(&mut self, _: &Replace, window: &mut Window, cx: &mut Context<Self>) {
+        self.find(&Find, window, cx);
+        if self.read_only {
+            return;
+        }
+        let Some(finding) = self.finding.as_mut() else { return };
+        if finding.replace.is_none() {
+            let input = cx.new(|cx| TextInput::new("Replace", cx));
+            cx.subscribe_in(&input, window, |editor: &mut Editor, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Changed(text) => {
+                    if let Some(finding) = editor.finding.as_mut() {
+                        finding.replacement = text.clone();
+                    }
+                }
+                InputEvent::Submitted(_) => editor.replace_one(window, cx),
+                InputEvent::Cancelled => editor.close_find(window, cx),
+            })
+            .detach();
+            finding.replace = Some(input);
+        }
+        cx.notify();
+    }
+
+    /// Replaces the place that is selected and goes on to the next; with none selected, goes
+    /// to the next, so the first Return shows what the second will change.
+    pub fn replace_one(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_places();
+        let Some(finding) = self.finding.as_ref() else { return };
+        let selection = self.buffer.selection();
+        if finding.current(&selection).is_some() {
+            let with = finding.replacement.clone();
+            self.edit(window, cx, |buffer| buffer.replace(selection, &with, false));
+        }
+        self.step(true, cx);
+    }
+
+    /// Replaces every place, as one change that one ⌘Z takes back.
+    pub fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_places();
+        let Some(finding) = self.finding.as_ref() else { return };
+        let Some((range, after)) = baboon_core::find::replaced(self.buffer.text(), &finding.places, &finding.replacement) else { return };
+        self.edit(window, cx, |buffer| buffer.replace(range, &after, false));
+        self.refresh_places();
+    }
+
+    /// What the replace field holds, for the outside to set (a test, a command).
+    pub fn set_replacement(&mut self, text: &str, cx: &mut Context<Self>) {
+        let Some(finding) = self.finding.as_mut() else { return };
+        finding.replacement = text.to_string();
+        if let Some(input) = finding.replace.clone() {
+            input.update(cx, |input, cx| input.set_text(text, cx));
+        }
+    }
+
+    fn replace_all_asked(&mut self, _: &ReplaceAll, window: &mut Window, cx: &mut Context<Self>) {
+        self.replace_all(window, cx);
+    }
+
+    /// The replace field's focus, while the field is showing.
+    pub fn replace_focus(&self, cx: &App) -> Option<gpui::FocusHandle> {
+        Some(self.finding.as_ref()?.replace.as_ref()?.focus_handle(cx))
+    }
+
+    /// Whether the replace field is showing.
+    pub fn replacing(&self) -> bool {
+        self.finding.as_ref().is_some_and(|finding| finding.replace.is_some())
+    }
+
+    // MARK: Go to line
+
+    /// ⌃G: a field for a line, or `line:column`; Return goes there, Escape gives up.
+    fn go_to_line_asked(&mut self, _: &GoToLine, window: &mut Window, cx: &mut Context<Self>) {
+        let input = match self.going.clone() {
+            Some(input) => input,
+            None => {
+                let lines = self.buffer.line_count();
+                let input = cx.new(|cx| TextInput::new(format!("Line, or line:column — 1 to {lines}"), cx));
+                cx.subscribe_in(&input, window, |editor: &mut Editor, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Changed(_) => {}
+                    InputEvent::Submitted(typed) => {
+                        if let Some((line, column)) = baboon_core::find::line_and_column(typed) {
+                            editor.go_to(line, column, cx);
+                        }
+                        editor.close_going(window, cx);
+                    }
+                    InputEvent::Cancelled => editor.close_going(window, cx),
+                })
+                .detach();
+                self.going = Some(input.clone());
+                input
+            }
+        };
+        input.update(cx, |input, cx| {
+            window.focus(&input.focus_handle(cx), cx);
+            input.select_everything(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn close_going(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.going = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Whether the Go to Line field is showing.
+    pub fn going(&self) -> bool {
+        self.going.is_some()
+    }
+
+    /// Puts the caret at a line and a column of it, both counted from one; past the end of
+    /// either is the end.
+    pub fn go_to(&mut self, line: usize, column: Option<usize>, cx: &mut Context<Self>) {
+        let line = line.saturating_sub(1).min(self.buffer.line_count() - 1);
+        let text = self.buffer.line(line);
+        let within = column.map_or(0, |column| text.char_indices().nth(column - 1).map_or(text.len(), |(index, _)| index));
+        self.buffer.move_to(self.buffer.line_start(line) + within, false);
+        self.reveal = true;
+        cx.notify();
+    }
+
+    /// The caret's place, as a byte of the text.
+    pub fn caret(&self) -> usize {
+        self.buffer.selection().end
+    }
+
+    fn going_bar(&self) -> Option<gpui::Div> {
+        let input = self.going.clone()?;
+        let colors = self.colors;
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(pt(8.0))
+                .w_full()
+                .h(pt(32.0))
+                .px(pt(10.0))
+                .bg(colors.bar)
+                .border_b_1()
+                .border_color(colors.line)
+                .text_color(colors.text)
+                .child(div().flex_none().text_color(colors.quiet).child("Go to"))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .w(pt(280.0))
+                        .h(pt(22.0))
+                        .px(pt(7.0))
+                        .rounded(pt(5.0))
+                        .border_1()
+                        .border_color(colors.line)
+                        .child(input),
+                ),
+        )
+    }
+
     fn find_next(&mut self, _: &FindNext, _: &mut Window, cx: &mut Context<Self>) {
         self.step(true, cx);
     }
@@ -460,47 +639,98 @@ impl Editor {
                 .hover(move |style| style.bg(colors.line))
                 .child(crate::icons::icon(glyph).size(pt(11.0)).text_color(colors.quiet))
         };
+        let field = |input: Entity<TextInput>| {
+            div()
+                .flex()
+                .items_center()
+                .w(pt(280.0))
+                .h(pt(22.0))
+                .px(pt(7.0))
+                .rounded(pt(5.0))
+                .border_1()
+                .border_color(colors.line)
+                .child(input)
+        };
+        let word = |id: &'static str, title: &'static str| {
+            div()
+                .id(id)
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(pt(22.0))
+                .px(pt(8.0))
+                .rounded(pt(5.0))
+                .border_1()
+                .border_color(colors.line)
+                .cursor_pointer()
+                .hover(move |style| style.bg(colors.line))
+                .child(title)
+        };
+        // The second row: what to put in the place's stead, and the two ways to do it.
+        let second = finding.replace.clone().map(|input| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(pt(6.0))
+                .w_full()
+                .h(pt(30.0))
+                .pb(pt(2.0))
+                .child(crate::icons::icon("brush").size(pt(11.0)).text_color(colors.quiet))
+                .child(field(input))
+                .child(word("replace-one", "Replace").on_click(cx.listener(|editor, _, window, cx| editor.replace_one(window, cx))))
+                .child(word("replace-all", "All (⌥⌘↩)").on_click(cx.listener(|editor, _, window, cx| editor.replace_all(window, cx))))
+        });
+        let first = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(pt(6.0))
+            .w_full()
+            .h(pt(32.0))
+            .child(crate::icons::icon("search").size(pt(11.0)).text_color(colors.quiet))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .w(pt(280.0))
+                    .h(pt(22.0))
+                    .px(pt(7.0))
+                    .rounded(pt(5.0))
+                    .border_1()
+                    .border_color(colors.line)
+                    .child(finding.input.clone()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .min_w(pt(64.0))
+                    .text_color(if nothing { colors.syntax[Kind::Tag as usize] } else { colors.quiet })
+                    .child(said),
+            )
+            .child(button("find-previous", "chevron-up").on_click(cx.listener(|editor, _, _, cx| editor.step(false, cx))))
+            .child(button("find-next", "chevron-down").on_click(cx.listener(|editor, _, _, cx| editor.step(true, cx))))
+            .child(div().flex_1())
+            .child(button("find-close", "x").on_click(cx.listener(|editor, _, window, cx| editor.close_find(window, cx))));
         Some(
             div()
                 .key_context(FIND_CONTEXT)
                 .on_action(cx.listener(Self::find))
                 .on_action(cx.listener(Self::find_next))
                 .on_action(cx.listener(Self::find_previous))
+                .on_action(cx.listener(Self::replace))
+                .on_action(cx.listener(Self::replace_all_asked))
                 .flex()
+                .flex_col()
                 .flex_none()
-                .items_center()
-                .gap(pt(6.0))
                 .w_full()
-                .h(pt(32.0))
                 .px(pt(10.0))
                 .bg(colors.bar)
                 .border_b_1()
                 .border_color(colors.line)
                 .text_color(colors.text)
-                .child(crate::icons::icon("search").size(pt(11.0)).text_color(colors.quiet))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .w(pt(280.0))
-                        .h(pt(22.0))
-                        .px(pt(7.0))
-                        .rounded(pt(5.0))
-                        .border_1()
-                        .border_color(colors.line)
-                        .child(finding.input.clone()),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .min_w(pt(64.0))
-                        .text_color(if nothing { colors.syntax[Kind::Tag as usize] } else { colors.quiet })
-                        .child(said),
-                )
-                .child(button("find-previous", "chevron-up").on_click(cx.listener(|editor, _, _, cx| editor.step(false, cx))))
-                .child(button("find-next", "chevron-down").on_click(cx.listener(|editor, _, _, cx| editor.step(true, cx))))
-                .child(div().flex_1())
-                .child(button("find-close", "x").on_click(cx.listener(|editor, _, window, cx| editor.close_find(window, cx)))),
+                .child(first)
+                .children(second),
         )
     }
 
@@ -1023,6 +1253,10 @@ impl Element for EditorElement {
         let (head, marked, focused) = (editor.buffer.head, editor.marked.clone(), editor.focus.is_focused(window));
         let rows: Vec<(usize, usize, String)> =
             (first..last).map(|row| (row, editor.buffer.line_start(row), editor.buffer.line(row).to_string())).collect();
+        // The bracket at the caret and its partner, when nothing is selected.
+        let pair = (selection.is_empty() && focused)
+            .then(|| baboon_core::find::bracket_pair(editor.buffer.text(), head, baboon_core::find::BRACKET_REACH))
+            .flatten();
 
         let mut frame = Frame {
             lines: Vec::with_capacity(rows.len()),
@@ -1073,6 +1307,14 @@ impl Element for EditorElement {
                 frame
                     .backgrounds
                     .push(fill(Bounds::new(point(bounds.left(), top), size(bounds.size.width, line_height)), colors.current_line));
+            }
+            // The bracket at the caret, and the one it belongs with.
+            for bracket in pair.iter().flat_map(|(open, close)| [*open, *close]).filter(|bracket| (*start..end).contains(bracket)) {
+                let from = shaped.x_for_index(shown(line, bracket - start));
+                let to = shaped.x_for_index(shown(line, bracket + 1 - start));
+                frame
+                    .backgrounds
+                    .push(fill(Bounds::new(point(text_left + from - scroll_x, top), size(to - from, line_height)), colors.line));
             }
             // Every place the words occur on this line; the one selected wears the selection.
             let low = found.partition_point(|place| place.end <= *start);
@@ -1157,6 +1399,7 @@ impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The bar is beside the text, not inside it: its field has keys of its own.
         let bar = self.find_bar(cx);
+        let going = self.going_bar();
         let text = div()
             .w_full()
             .flex_1()
@@ -1166,6 +1409,8 @@ impl Render for Editor {
             .on_action(cx.listener(Self::find))
             .on_action(cx.listener(Self::find_next))
             .on_action(cx.listener(Self::find_previous))
+            .on_action(cx.listener(Self::replace))
+            .on_action(cx.listener(Self::go_to_line_asked))
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::left))
@@ -1209,7 +1454,7 @@ impl Render for Editor {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_scroll(cx.listener(Self::on_scroll))
             .child(EditorElement { editor: cx.entity() });
-        div().flex().flex_col().size_full().children(bar).child(text)
+        div().flex().flex_col().size_full().children(bar).children(going).child(text)
     }
 }
 

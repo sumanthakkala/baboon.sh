@@ -896,7 +896,8 @@ fn turn_head(palette: &Palette, session: &str, turn: &Turn, live: bool, folded: 
 /// A reply, as Markdown. A link in it goes to the browser, or, for a file the agent named
 /// that is in one of the tab's worktrees, to the viewer here.
 fn reply(palette: &Palette, key: &str, blocks: &[Block], run: Run) -> AnyElement {
-    let open: markdown::OpenLink = Arc::new(move |link, window, cx| run(Act::OpenLink { link: link.to_string(), base: None }, window, cx));
+    let open: markdown::OpenLink =
+        std::rc::Rc::new(move |link, window, cx| run(Act::OpenLink { link: link.to_string(), base: None }, window, cx));
     let within = markdown::Page { key: SharedString::from(format!("reply-{key}")), base: None, open: Some(open) };
     let mut body = div().flex().flex_col().w_full().text_size(pt(13.5)).line_height(pt(21.0));
     for (index, block) in blocks.iter().enumerate() {
