@@ -15,6 +15,7 @@ use crate::input::{
     SelectLeft, SelectRight, SelectWordLeft, SelectWordRight, WordLeft, WordRight,
 };
 use crate::theme::pt;
+use baboon_core::syntax::{Kind, Language, Span, State};
 use gpui::{
     actions, div, fill, point, prelude::*, px, relative, size, App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, GlobalElementId, Hsla, KeyBinding,
@@ -113,6 +114,70 @@ pub struct Colors {
     pub caret: Hsla,
     pub selection: Hsla,
     pub current_line: Hsla,
+    /// What a comment, a string, a keyword and the rest are drawn in; see `syntax_colors`.
+    pub syntax: [Hsla; KINDS],
+}
+
+/// How many kinds of coloured text there are.
+pub const KINDS: usize = 11;
+
+/// The colour each kind of text takes in a theme: the palette's own hues, so a file reads as
+/// part of the app in every theme.
+pub fn syntax_colors(palette: &crate::theme::Palette) -> [Hsla; KINDS] {
+    let mut colors = [palette.text(); KINDS];
+    for (kind, color) in [
+        (Kind::Comment, palette.tertiary()),
+        (Kind::String, palette.green()),
+        (Kind::Number, palette.orange()),
+        (Kind::Keyword, palette.purple()),
+        (Kind::Constant, palette.orange()),
+        (Kind::Type, palette.yellow()),
+        (Kind::Function, palette.blue()),
+        (Kind::Key, palette.blue()),
+        (Kind::Tag, palette.red()),
+        (Kind::Attribute, palette.orange()),
+        (Kind::Heading, palette.blue()),
+    ] {
+        // Opaque, over the editor's ground: a highlight is blended over the text's own colour,
+        // and a translucent grey over white text is white again.
+        colors[kind as usize] = palette.editor.blend(color);
+    }
+    colors
+}
+
+/// A line as the tokenizer reads it: what is drawn of it, and no more.
+fn cut(line: &str) -> &str {
+    if line.len() <= LINE_LIMIT {
+        return line;
+    }
+    let mut end = LINE_LIMIT;
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    &line[..end]
+}
+
+/// A line's coloured stretches as runs over the line as drawn (tabs widened), plain text between.
+fn colored_runs(line: &str, spans: &[Span], font: &Font, base: Hsla, colors: &[Hsla; KINDS]) -> Vec<TextRun> {
+    let run =
+        |len: usize, color: Hsla| TextRun { len, font: font.clone(), color, background_color: None, underline: None, strikethrough: None };
+    let total = shown(line, line.len());
+    let mut runs = Vec::with_capacity(spans.len() * 2 + 1);
+    let mut at = 0;
+    for span in spans {
+        let (start, end) = (shown(line, span.start), shown(line, span.end));
+        if start > at {
+            runs.push(run(start - at, base));
+        }
+        if end > start {
+            runs.push(run(end - start, colors[span.kind as usize]));
+        }
+        at = end.max(at);
+    }
+    if total > at {
+        runs.push(run(total - at, base));
+    }
+    runs
 }
 
 /// What the last frame measured, for the mouse to be answered with.
@@ -141,6 +206,12 @@ pub struct Editor {
     /// The widest line seen so far: how far the text scrolls sideways.
     widest: Pixels,
     metrics: Option<Metrics>,
+    /// What the text is written in; `None` is drawn plain.
+    pub language: Option<&'static Language>,
+    /// The state each line begins in, for as many lines as have been asked for: kept from
+    /// frame to frame, cut back to the line an edit touched, and read on only as far as the
+    /// last line on screen. Owned by the editor and gone with it; one byte or two per line.
+    states: Vec<State>,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
@@ -215,6 +286,7 @@ impl Editor {
                 caret: gpui::blue(),
                 selection: gpui::hsla(0.6, 0.8, 0.5, 0.3),
                 current_line: gpui::hsla(0.0, 0.0, 0.5, 0.06),
+                syntax: [gpui::black(); KINDS],
             },
             scroll: Point::default(),
             reveal: false,
@@ -222,7 +294,28 @@ impl Editor {
             marked: None,
             widest: px(0.0),
             metrics: None,
+            language: None,
+            states: Vec::new(),
         }
+    }
+
+    /// The state each of the lines `first..last` begins in. Lines above an edit keep what was
+    /// read; from the edit down they are read again, and only as far as is asked.
+    fn states_through(&mut self, last: usize) -> Option<(&'static Language, &[State])> {
+        let language = self.language?;
+        if let Some(from) = self.buffer.take_changed_from() {
+            self.states.truncate(from + 1);
+        }
+        if self.states.is_empty() {
+            self.states.push(State::Normal);
+        }
+        let last = last.min(self.buffer.line_count());
+        while self.states.len() <= last {
+            let row = self.states.len() - 1;
+            let state = language.line(cut(self.buffer.line(row)), self.states[row]).1;
+            self.states.push(state);
+        }
+        Some((language, &self.states))
     }
 
     pub fn text(&self) -> &str {
@@ -697,6 +790,12 @@ impl Element for EditorElement {
 
         let first = (scroll.y / line_height).floor() as usize;
         let last = (first + (height / line_height).ceil() as usize + 1).min(count);
+        // What each line on screen is coloured as: read here, once a frame, for those lines only.
+        let spans: Vec<Vec<Span>> = self.editor.update(cx, |editor, _| {
+            let Some((language, states)) = editor.states_through(last) else { return Vec::new() };
+            let states = states[first.min(states.len())..].to_vec();
+            (first..last).zip(states).map(|(row, state)| language.line(cut(editor.buffer.line(row)), state).0).collect()
+        });
         let editor = self.editor.read(cx);
         let selection = editor.buffer.selection();
         let (head, marked, focused) = (editor.buffer.head, editor.marked.clone(), editor.focus.is_focused(window));
@@ -716,10 +815,19 @@ impl Element for EditorElement {
         let mut scroll_x = scroll.x;
         let shaped: Vec<ShapedLine> = rows
             .iter()
-            .map(|(_, start, line)| {
+            .enumerate()
+            .map(|(index, (_, start, line))| {
                 let composing = marked.as_ref().filter(|marked| marked.start >= *start && marked.end <= start + line.len());
                 let underlined = composing.map(|marked| shown(line, marked.start - start)..shown(line, marked.end - start));
-                shape(window, &font, font_size, display(line), color, underlined)
+                // A line being composed into is drawn plain, under its underline.
+                match spans.get(index).filter(|spans| !spans.is_empty() && underlined.is_none()) {
+                    Some(spans) => {
+                        let line = cut(line);
+                        let runs = colored_runs(line, spans, &font, color, &colors.syntax);
+                        window.text_system().shape_line(SharedString::from(display(line)), font_size, &runs, None)
+                    }
+                    None => shape(window, &font, font_size, display(line), color, underlined),
+                }
             })
             .collect();
         for line in &shaped {
@@ -864,6 +972,27 @@ impl Render for Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_kind_of_text_has_a_colour_and_runs_cover_the_line_as_drawn() {
+        assert_eq!(Kind::Heading as usize, KINDS - 1, "a new kind needs a colour");
+        let font = gpui::font("Menlo");
+        let (base, mut colors) = (gpui::white(), [gpui::white(); KINDS]);
+        colors[Kind::Keyword as usize] = gpui::red();
+        colors[Kind::Comment as usize] = gpui::green();
+        // A tab before the keyword: the runs are over the line with its tab widened.
+        let line = "\tlet x = 1; // one";
+        let language = Language::of("a.rs").unwrap();
+        let spans = language.line(line, State::Normal).0;
+        let runs = colored_runs(line, &spans, &font, base, &colors);
+        assert_eq!(runs.iter().map(|run| run.len).sum::<usize>(), display(line).len());
+        let drawn: Vec<(usize, Hsla)> = runs.iter().map(|run| (run.len, run.color)).collect();
+        assert_eq!(drawn[..2], [(TAB.len(), base), (3, gpui::red())]);
+        assert_eq!(drawn.last(), Some(&("// one".len(), gpui::green())));
+        // Nothing to colour: one plain run, and none at all for an empty line.
+        assert_eq!(colored_runs("plain", &[], &font, base, &colors).len(), 1);
+        assert!(colored_runs("", &[], &font, base, &colors).is_empty());
+    }
 
     #[test]
     fn a_tab_is_four_columns_wide_and_a_point_in_it_snaps_to_an_edge() {

@@ -68,6 +68,7 @@ pub mod spend;
 pub mod spinoffs;
 pub mod stash;
 pub mod stopping;
+pub mod syntax;
 pub mod system;
 pub mod terminal_drop;
 pub mod terminal_links;

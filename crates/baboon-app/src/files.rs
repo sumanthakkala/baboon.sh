@@ -351,6 +351,7 @@ impl Shell {
             let mut editor = Editor::new(&text, cx);
             // Text the app could not write back unchanged, or could not lay out, is only read.
             editor.read_only = !preview.is_valid_utf8 || editor.too_wide();
+            editor.language = baboon_core::syntax::Language::of(path);
             editor
         });
         let at = path.to_string();
@@ -732,6 +733,7 @@ pub fn page(shell: &Shell, path: &str, worktrees: &[baboon_core::models::Worktre
                     caret: palette.accent,
                     selection: palette.accent.opacity(0.28),
                     current_line: palette.primary(0.045),
+                    syntax: crate::editor::syntax_colors(palette),
                 };
                 editor.update(cx, |editor, _| editor.colors = colors);
                 div()

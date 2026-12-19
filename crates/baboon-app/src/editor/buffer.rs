@@ -35,6 +35,9 @@ pub struct Buffer {
     redo: Vec<Change>,
     /// What one press of Tab puts in: a tab if the file indents with tabs, else four spaces.
     pub indent: &'static str,
+    /// The first line whose text has changed since this was last asked; `usize::MAX` for none.
+    /// What is kept per line (a line's syntax state) is good above it and stale from it down.
+    changed_from: usize,
 }
 
 fn starts_of(text: &str) -> Vec<usize> {
@@ -63,7 +66,14 @@ impl Buffer {
             undo: Vec::new(),
             redo: Vec::new(),
             indent: if tabs { "\t" } else { "    " },
+            changed_from: usize::MAX,
         }
+    }
+
+    /// The first line changed since the last call, and none after it.
+    pub fn take_changed_from(&mut self) -> Option<usize> {
+        let from = std::mem::replace(&mut self.changed_from, usize::MAX);
+        (from != usize::MAX).then_some(from)
     }
 
     pub fn text(&self) -> &str {
@@ -75,6 +85,7 @@ impl Buffer {
     pub fn reset(&mut self, text: &str) {
         self.text = text.to_string();
         self.starts = starts_of(text);
+        self.changed_from = 0;
         self.undo.clear();
         self.redo.clear();
         self.goal = None;
@@ -330,6 +341,7 @@ impl Buffer {
         self.text.replace_range(at..end, inserted);
         let low = self.starts.partition_point(|start| *start <= at);
         let high = self.starts.partition_point(|start| *start <= end);
+        self.changed_from = self.changed_from.min(low.saturating_sub(1));
         let delta = inserted.len() as isize - removed as isize;
         for start in &mut self.starts[high..] {
             *start = (*start as isize + delta) as usize;
@@ -506,6 +518,22 @@ mod tests {
 
     fn lines(buffer: &Buffer) -> Vec<&str> {
         (0..buffer.line_count()).map(|line| buffer.line(line)).collect()
+    }
+
+    #[test]
+    fn the_first_changed_line_is_remembered_until_it_is_asked_for() {
+        let mut buffer = Buffer::new("one\ntwo\nthree\nfour");
+        assert_eq!(buffer.take_changed_from(), None);
+        // Two edits, the lower one first: the higher line is the one that counts.
+        buffer.replace(14..14, "!", true);
+        buffer.replace(5..6, "W", false);
+        assert_eq!(buffer.take_changed_from(), Some(1));
+        assert_eq!(buffer.take_changed_from(), None);
+        // Taking a change back changes its line again; a file read again changes every line.
+        buffer.undo();
+        assert_eq!(buffer.take_changed_from(), Some(1));
+        buffer.reset("other");
+        assert_eq!(buffer.take_changed_from(), Some(0));
     }
 
     #[test]

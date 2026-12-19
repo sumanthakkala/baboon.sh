@@ -340,19 +340,31 @@ mod tests {
         for (name, value) in [("user.name", "t"), ("user.email", "t@example.invalid"), ("commit.gpgsign", "false")] {
             git(&["config", name, value]);
         }
+        // Each commit a minute after the one before, by a date of its own: commits made within
+        // the same second are listed in no order a test can rely on.
+        let made = std::cell::Cell::new(0);
         let commit = |message: &str| {
             std::fs::write(folder.join(format!("{message}.txt")), message).unwrap();
             git(&["add", "."]);
-            git(&["commit", "-q", "-m", message]);
+            made.set(made.get() + 1);
+            let date = format!("2026-01-01T00:{:02}:00Z", made.get());
+            let done = Command::new("git")
+                .args(["commit", "-q", "-m", message])
+                .env("GIT_AUTHOR_DATE", &date)
+                .env("GIT_COMMITTER_DATE", &date)
+                .current_dir(&folder)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "commit {message}");
         };
         commit("one");
         git(&["tag", "v1"]);
         git(&["checkout", "-q", "-b", "work"]);
-        commit("two");
-        commit("three");
         git(&["checkout", "-q", "main"]);
         commit("elsewhere");
         git(&["checkout", "-q", "work"]);
+        commit("two");
+        commit("three");
         let path = folder.to_string_lossy().into_owned();
 
         // HEAD and the base it branched from.

@@ -12,8 +12,9 @@ use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
 use baboon_core::changes::{self, ChangeScope, ChangedFile, DiffSide, FileDiff, Line, LineKind, SideBySideRow, Status, WorktreeChanges};
 use baboon_core::diff_fold::{self, Item};
+use baboon_core::syntax::{Language, Span, State};
 use gpui::{div, prelude::*, uniform_list, AnyElement, Context, Div, Entity, FontWeight, Hsla, SharedString, WeakEntity};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// A diff ready to draw: its lines in order, and the same as side-by-side rows.
@@ -24,6 +25,54 @@ pub struct Shown {
     pub rows: Vec<SideBySideRow>,
     pub added: usize,
     pub removed: usize,
+    /// What each line is coloured as, by its numbers on the two sides: read once, off the
+    /// main thread, with the diff. A line with nothing to colour has no entry.
+    pub colors: HashMap<LineKey, Vec<Span>>,
+}
+
+/// A diff line's old and new numbers: what tells it from every other line of the diff.
+pub type LineKey = (Option<usize>, Option<usize>);
+
+/// The longest line of a diff that is read for colours; a longer one is drawn plain.
+const COLORED_LINE_LIMIT: usize = 4_000;
+
+/// Colours for a diff's lines. Each side is read as its own text — what was removed with the
+/// state of the old file, what was added with the new one's — and both begin again at each
+/// hunk, since what lies between two hunks was never read.
+fn colors_of(diff: &FileDiff) -> HashMap<LineKey, Vec<Span>> {
+    let mut out = HashMap::new();
+    let Some(language) = Language::of(&diff.path) else { return out };
+    for hunk in &diff.hunks {
+        let (mut old, mut new) = (State::Normal, State::Normal);
+        for line in &hunk.lines {
+            if line.text.len() > COLORED_LINE_LIMIT {
+                continue;
+            }
+            let spans = match line.kind {
+                LineKind::Context => {
+                    old = language.line(&line.text, old).1;
+                    let (spans, state) = language.line(&line.text, new);
+                    new = state;
+                    spans
+                }
+                LineKind::Removed => {
+                    let (spans, state) = language.line(&line.text, old);
+                    old = state;
+                    spans
+                }
+                LineKind::Added => {
+                    let (spans, state) = language.line(&line.text, new);
+                    new = state;
+                    spans
+                }
+                _ => continue,
+            };
+            if !spans.is_empty() {
+                out.insert((line.old_number, line.new_number), spans);
+            }
+        }
+    }
+    out
 }
 
 impl Shown {
@@ -36,7 +85,7 @@ impl Shown {
             .cloned()
             .collect();
         let rows = diff.side_by_side().into_iter().filter(|row| row.left.is_some() || row.right.is_some()).collect();
-        Shown { added: diff.added(), removed: diff.removed(), lines, rows, diff }
+        Shown { added: diff.added(), removed: diff.removed(), colors: colors_of(&diff), lines, rows, diff }
     }
 
     fn changed(line: Option<&Line>) -> bool {
@@ -287,6 +336,22 @@ fn shown_text(text: &str) -> String {
     }
 }
 
+/// A diff line's text in its colours, tabs widened as `shown_text` widens them.
+fn colored_text(palette: &Palette, shown: &Shown, line: &Line) -> AnyElement {
+    let text = shown_text(&line.text);
+    let Some(spans) = shown.colors.get(&(line.old_number, line.new_number)) else { return text.into_any_element() };
+    let colors = crate::editor::syntax_colors(palette);
+    // Where a place in the line is once every tab before it has become four spaces.
+    let place = |index: usize| index + line.text.as_bytes()[..index].iter().filter(|byte| **byte == b'\t').count() * 3;
+    let highlights: Vec<_> = spans
+        .iter()
+        .map(|span| {
+            (place(span.start)..place(span.end), gpui::HighlightStyle { color: Some(colors[span.kind as usize]), ..Default::default() })
+        })
+        .collect();
+    gpui::StyledText::new(text).with_highlights(highlights).into_any_element()
+}
+
 fn number(palette: &Palette, value: Option<usize>) -> Div {
     div()
         .flex_none()
@@ -297,18 +362,18 @@ fn number(palette: &Palette, value: Option<usize>) -> Div {
         .child(value.map(|value| value.to_string()).unwrap_or_default())
 }
 
-fn half(palette: &Palette, line: Option<&Line>, number_of: impl Fn(&Line) -> Option<usize>) -> Div {
+fn half(palette: &Palette, shown: &Shown, line: Option<&Line>, number_of: impl Fn(&Line) -> Option<usize>) -> Div {
     let base = div().flex().flex_1().min_w_0().h_full().overflow_hidden();
     match line {
         None => base.bg(palette.primary(0.035)),
         Some(line) => base
             .when_some(tint(palette, line.kind), |this, ground| this.bg(ground))
             .child(number(palette, number_of(line)))
-            .child(div().flex_1().min_w_0().whitespace_nowrap().child(shown_text(&line.text))),
+            .child(div().flex_1().min_w_0().whitespace_nowrap().child(colored_text(palette, shown, line))),
     }
 }
 
-fn unified_row(palette: &Palette, line: &Line) -> Div {
+fn unified_row(palette: &Palette, shown: &Shown, line: &Line) -> Div {
     let mark = match line.kind {
         LineKind::Added => "+",
         LineKind::Removed => "-",
@@ -323,18 +388,18 @@ fn unified_row(palette: &Palette, line: &Line) -> Div {
         .child(number(palette, line.old_number))
         .child(number(palette, line.new_number))
         .child(div().flex_none().w(pt(14.0)).text_color(palette.secondary()).child(mark))
-        .child(div().flex_1().min_w_0().whitespace_nowrap().child(shown_text(&line.text)))
+        .child(div().flex_1().min_w_0().whitespace_nowrap().child(colored_text(palette, shown, line)))
 }
 
-fn side_row(palette: &Palette, row: &SideBySideRow) -> Div {
+fn side_row(palette: &Palette, shown: &Shown, row: &SideBySideRow) -> Div {
     div()
         .flex()
         .w_full()
         .h(pt(ROW))
         .items_center()
-        .child(half(palette, row.left.as_ref(), |line| line.old_number))
+        .child(half(palette, shown, row.left.as_ref(), |line| line.old_number))
         .child(div().flex_none().w(gpui::px(1.0)).h_full().bg(palette.primary(0.1)))
-        .child(half(palette, row.right.as_ref(), |line| line.new_number))
+        .child(half(palette, shown, row.right.as_ref(), |line| line.new_number))
 }
 
 /// The diff's rows, drawn only where they are on screen.
@@ -371,8 +436,8 @@ pub(crate) fn diff_rows(
     uniform_list(id, count, move |range, _, _| {
         range
             .map(|index| match items[index] {
-                Item::Row(row) if side_by_side => side_row(&palette, &shown.rows[row]).into_any_element(),
-                Item::Row(row) => unified_row(&palette, &shown.lines[row]).into_any_element(),
+                Item::Row(row) if side_by_side => side_row(&palette, &shown, &shown.rows[row]).into_any_element(),
+                Item::Row(row) => unified_row(&palette, &shown, &shown.lines[row]).into_any_element(),
                 Item::Gap { start, end } => {
                     let open = open.clone();
                     div()

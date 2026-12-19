@@ -931,6 +931,21 @@ fn changes_list_diff_fold_stage_and_commit_against_a_real_repository() {
     window.until("the edited file's diff", move |shell| {
         shell.changes[&at].shown.as_ref().is_some_and(|shown| shown.diff.path.ends_with("refresh.rs"))
     });
+    // The diff's lines are read for their colours with the diff: the added line's comment.
+    let at = path.clone();
+    let comment = window.update(move |shell, _| {
+        let shown = shell.changes[&at].shown.as_ref().unwrap();
+        let line = shown.lines.iter().find(|line| line.text.contains("// was unbounded")).unwrap();
+        let spans = &shown.colors[&(line.old_number, line.new_number)];
+        spans.iter().map(|span| (line.text[span.start..span.end].to_string(), span.kind)).collect::<Vec<_>>()
+    });
+    {
+        use baboon_core::syntax::Kind;
+        assert_eq!(
+            comment,
+            [("let".to_string(), Kind::Keyword), ("3".to_string(), Kind::Number), ("// was unbounded".to_string(), Kind::Comment)]
+        );
+    }
     let folded = |window: &mut Driven, side_by_side: bool| {
         let at = path.clone();
         window.update(move |shell, _| {
