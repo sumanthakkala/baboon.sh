@@ -135,7 +135,8 @@ fn main() {
                     let Ok(active) = this.update_in(cx, |_, window, _| window.is_window_active()) else { return };
                     // What the agents are doing is looked at whether or not the window is in
                     // use: one that finishes while the user is elsewhere is the news.
-                    store.perform(|api| api.refresh_activity(false));
+                    // A scan by the clock: its commands queue behind whatever a click asked for.
+                    store.perform(|api| baboon_core::shell::as_background(|| api.refresh_activity(false)));
                     // Keep Awake reaches its end, or its limit, with the window in use or not.
                     if this.update(cx, |shell, cx| shell.awake_tick(cx)).is_err() {
                         return;

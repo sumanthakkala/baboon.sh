@@ -363,6 +363,71 @@ mod tests {
         assert_eq!(list[1].folder_name(), "web.demo-1");
     }
 
+    /// A repository of its own in the temporary folder, removed when the test is over.
+    struct Fixture(std::path::PathBuf);
+
+    impl Fixture {
+        fn new(name: &str) -> Fixture {
+            let folder = std::env::temp_dir().join(format!("baboon-git-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            let fixture = Fixture(folder);
+            fixture.git(&["init", "-q", "-b", "main"]);
+            fixture.git(&["config", "user.email", "test@example.com"]);
+            fixture.git(&["config", "user.name", "Test"]);
+            fixture.git(&["config", "commit.gpgsign", "false"]);
+            fixture
+        }
+
+        fn path(&self) -> &str {
+            self.0.to_str().unwrap()
+        }
+
+        fn git(&self, arguments: &[&str]) {
+            let done = std::process::Command::new("git").args(arguments).current_dir(&self.0).output().unwrap();
+            assert!(done.status.success(), "git {arguments:?}: {}", String::from_utf8_lossy(&done.stderr));
+        }
+
+        fn commit(&self, message: &str) {
+            self.git(&["commit", "-q", "--allow-empty", "-m", message]);
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_branch_counts_the_commits_its_base_has_never_seen() {
+        let repo = Fixture::new("counts");
+        repo.commit("first");
+        repo.commit("second");
+        // On the base itself there is nothing beyond it.
+        assert_eq!(commits_beyond_base(repo.path()), Some(("main".to_string(), 0)));
+        repo.git(&["checkout", "-q", "-b", "feature"]);
+        assert_eq!(commits_beyond_base(repo.path()), Some(("main".to_string(), 0)), "a fresh branch has done no work");
+        repo.commit("work");
+        repo.commit("more work");
+        assert_eq!(commits_beyond_base(repo.path()), Some(("main".to_string(), 2)));
+        // The base moving on does not add to the branch's own work.
+        repo.git(&["checkout", "-q", "main"]);
+        repo.commit("third");
+        repo.git(&["checkout", "-q", "feature"]);
+        assert_eq!(commits_beyond_base(repo.path()), Some(("main".to_string(), 2)));
+        assert_eq!(status(repo.path()).map(|status| (status.base, status.commits_on_branch)), Some((Some("main".to_string()), 2)));
+    }
+
+    #[test]
+    fn a_repository_with_no_base_to_measure_from_counts_nothing() {
+        let repo = Fixture::new("nobase");
+        repo.git(&["checkout", "-q", "-b", "trunk"]);
+        repo.commit("first");
+        assert_eq!(commits_beyond_base(repo.path()), None);
+        assert_eq!(status(repo.path()).map(|status| (status.base, status.commits_on_branch)), Some((None, 0)));
+    }
+
     #[test]
     fn a_bare_repository_is_not_a_worktree() {
         let text = "worktree /p/bare.git\nbare\n\nworktree /p/wt\nHEAD 1\nbranch refs/heads/x\n";

@@ -59,31 +59,112 @@ impl std::fmt::Display for ShellError {
 
 impl std::error::Error for ShellError {}
 
-struct Gate {
-    running: Mutex<usize>,
+/// How soon a command is wanted. Someone is waiting on an interactive one; a background scan
+/// can wait its turn behind every interactive command queued.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Priority {
+    Background,
+    Interactive,
+}
+
+thread_local! {
+    static PRIORITY: std::cell::Cell<Priority> = const { std::cell::Cell::new(Priority::Interactive) };
+}
+
+/// Runs `work` as a background scan: every command this thread starts meanwhile queues behind
+/// the interactive ones. The priority in force before is put back when `work` returns.
+pub fn as_background<T>(work: impl FnOnce() -> T) -> T {
+    struct Restore(Priority);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PRIORITY.with(|slot| slot.set(self.0));
+        }
+    }
+    let _restore = Restore(PRIORITY.with(|slot| slot.replace(Priority::Background)));
+    work()
+}
+
+#[derive(Default)]
+struct Queue {
+    running: usize,
+    /// Who is waiting, in the order they came: a ticket and how soon it is wanted.
+    waiting: Vec<(u64, Priority)>,
+    tickets: u64,
+}
+
+impl Queue {
+    /// The one to go next: the most urgent, the earliest of those.
+    fn next(&self) -> Option<u64> {
+        let urgent = self.waiting.iter().map(|(_, priority)| *priority).max()?;
+        self.waiting.iter().find(|(_, priority)| *priority == urgent).map(|(ticket, _)| *ticket)
+    }
+}
+
+/// Admits at most `limit` commands at a time, the queued interactive ones before the queued
+/// background ones and each kind in the order it came. A waiter whose operation is aborted
+/// leaves the queue without ever starting.
+pub struct Gate {
+    limit: usize,
+    queue: Mutex<Queue>,
     freed: Condvar,
 }
 
-static GATE: Gate = Gate { running: Mutex::new(0), freed: Condvar::new() };
+static GATE: Gate = Gate::new(MAX_CHILDREN);
 
-struct Permit;
+pub struct Permit<'a>(&'a Gate);
 
-impl Permit {
-    fn take() -> Permit {
-        let mut running = GATE.running.lock().unwrap_or_else(|e| e.into_inner());
-        while *running >= MAX_CHILDREN {
-            running = GATE.freed.wait(running).unwrap_or_else(|e| e.into_inner());
+impl Gate {
+    pub const fn new(limit: usize) -> Gate {
+        Gate { limit, queue: Mutex::new(Queue { running: 0, waiting: Vec::new(), tickets: 0 }), freed: Condvar::new() }
+    }
+
+    /// Waits for a place. None when `cancel` was set while waiting: nothing was started.
+    pub fn take(&self, priority: Priority, cancel: Option<&std::sync::atomic::AtomicBool>) -> Option<Permit<'_>> {
+        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        queue.tickets += 1;
+        let ticket = queue.tickets;
+        queue.waiting.push((ticket, priority));
+        loop {
+            if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst)) {
+                queue.waiting.retain(|(each, _)| *each != ticket);
+                drop(queue);
+                // Whoever was behind this one may be next now.
+                self.freed.notify_all();
+                return None;
+            }
+            if queue.running < self.limit && queue.next() == Some(ticket) {
+                queue.waiting.retain(|(each, _)| *each != ticket);
+                queue.running += 1;
+                drop(queue);
+                self.freed.notify_all();
+                return Some(Permit(self));
+            }
+            // A waiter with a flag looks at it now and then; the others sleep until a place frees.
+            queue = match cancel {
+                Some(_) => self.freed.wait_timeout(queue, Duration::from_millis(25)).unwrap_or_else(|e| e.into_inner()).0,
+                None => self.freed.wait(queue).unwrap_or_else(|e| e.into_inner()),
+            };
         }
-        *running += 1;
-        Permit
+    }
+
+    pub fn running(&self) -> usize {
+        self.queue.lock().unwrap_or_else(|e| e.into_inner()).running
+    }
+
+    pub fn waiting(&self) -> usize {
+        self.queue.lock().unwrap_or_else(|e| e.into_inner()).waiting.len()
     }
 }
 
-impl Drop for Permit {
+impl Drop for Permit<'_> {
     fn drop(&mut self) {
-        *GATE.running.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
-        GATE.freed.notify_one();
+        self.0.queue.lock().unwrap_or_else(|e| e.into_inner()).running -= 1;
+        self.0.freed.notify_all();
     }
+}
+
+fn admitted(cancel: Option<&std::sync::atomic::AtomicBool>) -> std::io::Result<Permit<'static>> {
+    GATE.take(PRIORITY.with(|slot| slot.get()), cancel).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::Interrupted, "Aborted"))
 }
 
 /// Whether an environment variable is another agent session's marker. A process started from
@@ -171,7 +252,7 @@ pub fn run_with_input(
     if cancel.as_ref().is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst)) {
         return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "Aborted"));
     }
-    let _permit = Permit::take();
+    let _permit = admitted(cancel.as_deref())?;
     let mut command = Command::new(program);
     command.args(args).stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     command.env_clear().envs(child_environment());
@@ -248,7 +329,7 @@ pub struct RawOutput {
 /// Runs a command and keeps at most `limit + 1` bytes of what it wrote: one byte over the limit
 /// is the sentinel that says there was more. The rest is drained so the command can exit.
 pub fn run_raw(program: &str, args: &[&str], cwd: Option<&str>, timeout: Duration, limit: usize) -> std::io::Result<RawOutput> {
-    let _permit = Permit::take();
+    let _permit = admitted(None)?;
     let mut command = Command::new(program);
     command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     command.env_clear().envs(child_environment());
@@ -335,6 +416,102 @@ pub fn login(command: &str, cwd: &str, timeout_seconds: u64) -> std::io::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Waits until `gate` has `count` waiters, so a test's order is the order it meant.
+    fn queued(gate: &Gate, count: usize) {
+        let limit = Instant::now() + Duration::from_secs(5);
+        while gate.waiting() != count {
+            assert!(Instant::now() < limit, "{} waiting, wanted {count}", gate.waiting());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn the_gate_admits_its_limit_and_the_next_waits_for_a_place() {
+        let gate = Gate::new(6);
+        let held: Vec<_> = (0..6).map(|_| gate.take(Priority::Interactive, None).unwrap()).collect();
+        assert_eq!((gate.running(), gate.waiting()), (6, 0));
+        std::thread::scope(|scope| {
+            let seventh = scope.spawn(|| gate.take(Priority::Interactive, None).map(|_permit| gate.running()));
+            queued(&gate, 1);
+            assert_eq!(gate.running(), 6, "the seventh has not started");
+            drop(held);
+            // It ran alone: the six before it had all finished.
+            assert_eq!(seventh.join().unwrap(), Some(1));
+        });
+        assert_eq!((gate.running(), gate.waiting()), (0, 0));
+    }
+
+    #[test]
+    fn queued_interactive_commands_go_before_background_ones_each_in_the_order_they_came() {
+        let gate = Gate::new(1);
+        let order = Mutex::new(Vec::new());
+        let held = gate.take(Priority::Interactive, None).unwrap();
+        std::thread::scope(|scope| {
+            let wait = |name: &'static str, priority| {
+                let (gate, order) = (&gate, &order);
+                scope.spawn(move || {
+                    let _permit = gate.take(priority, None).unwrap();
+                    order.lock().unwrap().push(name);
+                })
+            };
+            let mut count = 0;
+            for (name, priority) in [
+                ("scan one", Priority::Background),
+                ("scan two", Priority::Background),
+                ("click one", Priority::Interactive),
+                ("click two", Priority::Interactive),
+            ] {
+                wait(name, priority);
+                count += 1;
+                queued(&gate, count);
+            }
+            drop(held);
+        });
+        assert_eq!(*order.lock().unwrap(), ["click one", "click two", "scan one", "scan two"]);
+    }
+
+    #[test]
+    fn a_queued_waiter_whose_operation_is_aborted_leaves_without_starting() {
+        let gate = Gate::new(1);
+        let held = gate.take(Priority::Interactive, None).unwrap();
+        let flag = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let aborted = scope.spawn(|| gate.take(Priority::Interactive, Some(&flag)).is_none());
+            let behind = scope.spawn(|| gate.take(Priority::Background, None).is_some());
+            queued(&gate, 2);
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            assert!(aborted.join().unwrap(), "it never started");
+            queued(&gate, 1);
+            assert_eq!(gate.running(), 1);
+            drop(held);
+            assert!(behind.join().unwrap(), "and the one behind it still gets its turn");
+        });
+        assert_eq!((gate.running(), gate.waiting()), (0, 0));
+    }
+
+    #[test]
+    fn a_scan_marks_its_commands_as_background_and_the_mark_ends_with_it() {
+        let inside = as_background(|| PRIORITY.with(|slot| slot.get()));
+        assert_eq!((inside, PRIORITY.with(|slot| slot.get())), (Priority::Background, Priority::Interactive));
+    }
+
+    #[test]
+    fn a_command_that_cannot_start_and_ones_that_finish_leave_nothing_open() {
+        fn open_descriptors() -> usize {
+            std::fs::read_dir("/dev/fd").map(|entries| entries.count()).unwrap_or(0)
+        }
+        // Warm whatever the first command opens for good, then measure.
+        let _ = run("/bin/sh", &["-c", "true"], None, Duration::from_secs(10));
+        let before = open_descriptors();
+        for _ in 0..40 {
+            assert!(run("/nonexistent/program", &[], None, Duration::from_secs(10)).is_err());
+            assert!(run("/bin/sh", &["-c", "echo out; echo err >&2"], None, Duration::from_secs(10)).unwrap().ok());
+        }
+        // Other tests run commands meanwhile; a leak of even one pipe per command would be 80 or more.
+        let after = open_descriptors();
+        assert!(after < before + 40, "{before} descriptors before, {after} after");
+    }
 
     #[test]
     fn captures_output_and_exit_code() {

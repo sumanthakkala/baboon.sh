@@ -22,6 +22,26 @@ impl Held {
 /// The bytes for a key. `key` is the key's name ("a", "enter", "up"), `typed` what the
 /// press would type, `application_cursor` whether the program asked for application cursor
 /// keys. `None` is a key a terminal has no bytes for.
+/// The bytes a ⌘-key stands for at a line editor — zsh's, Claude Code's input box, Codex's —
+/// or none for one that is not line editing. ⌘ alone: with another modifier the key is
+/// someone else's.
+pub fn command(key: &str, held: Held) -> Option<&'static [u8]> {
+    if held.control || held.alt || held.shift {
+        return None;
+    }
+    match key {
+        // ⌘⌫: kill the line (^U).
+        "backspace" => Some(b"\x15"),
+        // ⌘⌦: kill to the end of the line (^K).
+        "delete" => Some(b"\x0b"),
+        // ⌘←: start of the line (^A).
+        "left" => Some(b"\x01"),
+        // ⌘→: end of the line (^E).
+        "right" => Some(b"\x05"),
+        _ => None,
+    }
+}
+
 pub fn encode(key: &str, typed: Option<&str>, held: Held, application_cursor: bool) -> Option<Vec<u8>> {
     let escape = |rest: &str| Some(format!("\x1b{rest}").into_bytes());
     // Arrows, Home and End: `ESC [ A`, `ESC O A` in application mode, `ESC [ 1 ; m A` with modifiers.
@@ -130,6 +150,20 @@ mod tests {
     use super::*;
 
     const NONE: Held = Held { control: false, alt: false, shift: false };
+
+    #[test]
+    fn command_keys_edit_the_line_and_nothing_else() {
+        assert_eq!(command("backspace", NONE), Some(&[0x15][..]));
+        assert_eq!(command("delete", NONE), Some(&[0x0b][..]));
+        assert_eq!(command("left", NONE), Some(&[0x01][..]));
+        assert_eq!(command("right", NONE), Some(&[0x05][..]));
+        // Not line editing: the menu's, or nobody's.
+        assert_eq!(command("up", NONE), None);
+        assert_eq!(command("w", NONE), None);
+        // With another modifier the key is not this one.
+        assert_eq!(command("left", Held { shift: true, ..NONE }), None);
+        assert_eq!(command("backspace", Held { alt: true, ..NONE }), None);
+    }
     const CONTROL: Held = Held { control: true, alt: false, shift: false };
     const ALT: Held = Held { control: false, alt: true, shift: false };
     const SHIFT: Held = Held { control: false, alt: false, shift: true };

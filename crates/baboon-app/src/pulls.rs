@@ -11,6 +11,7 @@ use crate::menu::MenuItem;
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
 use baboon_core::board::{Group, Scope};
+use baboon_core::github::table::Columns;
 use baboon_core::github::{PullRequest, PullRequestState};
 use baboon_core::review_settings::Mode;
 use baboon_core::reviews::People;
@@ -51,6 +52,8 @@ pub struct PullsView {
     pub read_at: Option<f64>,
     /// The clock the ages are measured against; a test fixes it.
     pub now: Option<f64>,
+    /// How wide the page was drawn last, in points: what the columns are fitted to.
+    pub width: std::rc::Rc<std::cell::Cell<f32>>,
 }
 
 impl PullsView {
@@ -226,15 +229,17 @@ pub fn headline(palette: &Palette, pr: &PullRequest) -> (&'static str, Hsla) {
     }
 }
 
-const STATUS: f32 = 176.0;
-const PEOPLE: f32 = 170.0;
-const NUMBER: f32 = 52.0;
-const TICKET: f32 = 76.0;
-const PLACE: f32 = 176.0;
-const CHECKS: f32 = 118.0;
-const CHANGES: f32 = 96.0;
-const UPDATED: f32 = 52.0;
-const REVIEW: f32 = 66.0;
+const REVIEW: f32 = baboon_core::github::table::ACTIONS;
+
+thread_local! {
+    /// The columns of the table being drawn: fitted to the page's width once per frame, read by
+    /// every cell and the column names, so a row and its header can never disagree.
+    static COLUMNS: std::cell::Cell<Columns> = std::cell::Cell::new(Columns::fit(2200.0));
+}
+
+fn columns_now() -> Columns {
+    COLUMNS.with(|slot| slot.get())
+}
 
 /// Who is asked and who has answered, three at most: a mark per standing.
 fn reviewers(palette: &Palette, people: &People) -> Div {
@@ -271,41 +276,52 @@ fn reviewers(palette: &Palette, people: &People) -> Div {
 }
 
 /// Lines added and deleted, five blocks split between them, and how many files.
-fn changes(palette: &Palette, pr: &PullRequest) -> Div {
+fn changes(palette: &Palette, pr: &PullRequest) -> AnyElement {
+    use crate::tip::Tipped;
+    use baboon_core::github::changes;
     let (Some(added), Some(deleted)) = (pr.additions, pr.deletions) else {
-        return div().flex_none().w(pt(CHANGES)).text_size(pt(11.0)).text_color(palette.tertiary()).child("—");
+        return div()
+            .flex_none()
+            .w(pt(columns_now().changes))
+            .text_size(pt(11.0))
+            .text_color(palette.tertiary())
+            .child("—")
+            .into_any_element();
     };
-    let total = added + deleted;
-    let green = if total == 0 { 0 } else { ((added as f64 / total as f64) * 5.0).round() as usize };
+    let (green, red) = changes::blocks(added, deleted);
     let mut blocks = div().flex().gap(pt(1.5));
     for index in 0..5 {
-        let tint = if total == 0 {
-            palette.primary(0.14)
-        } else if index < green {
+        let tint = if index < green {
             palette.green()
-        } else {
+        } else if index < green + red {
             palette.red()
+        } else {
+            palette.primary(0.18)
         };
         blocks = blocks.child(div().size(pt(7.0)).rounded(pt(1.5)).bg(tint));
     }
     div()
+        .id(SharedString::from(format!("pr-changes-{}", pr.url)))
         .flex()
         .flex_col()
         .flex_none()
         .gap(pt(3.0))
-        .w(pt(CHANGES))
+        .w(pt(columns_now().changes))
         .text_size(pt(11.5))
         .child(
             div()
                 .flex()
                 .gap(pt(6.0))
                 .font_weight(FontWeight::MEDIUM)
-                .child(div().text_color(palette.green()).child(format!("+{added}")))
-                .child(div().text_color(palette.red()).child(format!("−{deleted}"))),
+                .whitespace_nowrap()
+                .child(div().text_color(palette.green()).child(format!("+{}", changes::short(added))))
+                .child(div().text_color(palette.red()).child(format!("−{}", changes::short(deleted)))),
         )
         .child(div().flex().items_center().gap(pt(6.0)).child(blocks).children(pr.changed_files.map(|files| {
             div().text_size(pt(10.5)).text_color(palette.tertiary()).child(format!("{files} file{}", if files == 1 { "" } else { "s" }))
         })))
+        .tip(palette, changes::help(added, deleted, pr.changed_files))
+        .into_any_element()
 }
 
 /// CI in one shape: the tick or the cross, passed of total, conflicts and comments.
@@ -315,7 +331,7 @@ fn checks(palette: &Palette, pr: &PullRequest) -> Div {
         .flex_none()
         .items_center()
         .gap(pt(6.0))
-        .w(pt(CHECKS))
+        .w(pt(columns_now().checks))
         .overflow_hidden()
         .text_size(pt(11.5))
         .text_color(palette.secondary());
@@ -368,7 +384,7 @@ fn row(shell: &Shell, row: &PullRow, all_projects: bool, cx: &mut Context<Shell>
         .flex_col()
         .flex_none()
         .gap(pt(2.0))
-        .w(pt(STATUS))
+        .w(pt(columns_now().status))
         .overflow_hidden()
         .child(
             div()
@@ -407,7 +423,7 @@ fn row(shell: &Shell, row: &PullRow, all_projects: bool, cx: &mut Context<Shell>
         None => div().text_color(palette.tertiary()).child("—"),
     }
     .flex_none()
-    .w(pt(PEOPLE))
+    .w(pt(columns_now().people))
     .overflow_hidden();
     let branch = entry.branch();
     let title = div()
@@ -448,7 +464,7 @@ fn row(shell: &Shell, row: &PullRow, all_projects: bool, cx: &mut Context<Shell>
         None => div().text_color(palette.tertiary()).child("—"),
     }
     .flex_none()
-    .w(pt(TICKET))
+    .w(pt(columns_now().ticket))
     .overflow_hidden();
     let project = entry.project.as_ref().filter(|_| all_projects).map(|project| format!("{} / ", project.name));
     let place: AnyElement = if let Some(pod) = &entry.pod {
@@ -491,7 +507,7 @@ fn row(shell: &Shell, row: &PullRow, all_projects: bool, cx: &mut Context<Shell>
         .flex_col()
         .flex_none()
         .gap(pt(2.0))
-        .w(pt(PLACE))
+        .w(pt(columns_now().place))
         .overflow_hidden()
         .child(
             div()
@@ -529,7 +545,7 @@ fn row(shell: &Shell, row: &PullRow, all_projects: bool, cx: &mut Context<Shell>
         .child(
             div()
                 .flex_none()
-                .w(pt(NUMBER))
+                .w(pt(columns_now().number))
                 .text_right()
                 .text_size(pt(12.5))
                 .font_weight(FontWeight::SEMIBOLD)
@@ -540,7 +556,9 @@ fn row(shell: &Shell, row: &PullRow, all_projects: bool, cx: &mut Context<Shell>
         .child(place)
         .child(checks(palette, pr))
         .child(changes(palette, pr))
-        .child(div().flex_none().w(pt(UPDATED)).text_right().text_size(pt(11.0)).text_color(palette.tertiary()).child(updated))
+        .child(
+            div().flex_none().w(pt(columns_now().updated)).text_right().text_size(pt(11.0)).text_color(palette.tertiary()).child(updated),
+        )
         .child(div().flex().flex_none().justify_end().w(pt(REVIEW)).children(reviewable.then(|| {
             crate::controls::pill_button(palette, format!("review-{review}"), None, "Review", false).on_click(cx.listener(
                 move |this, _, window, cx| {
@@ -558,7 +576,7 @@ fn row(shell: &Shell, row: &PullRow, all_projects: bool, cx: &mut Context<Shell>
 }
 
 fn columns(palette: &Palette) -> Div {
-    let head = |title: &'static str, width: f32| div().flex_none().w(pt(width)).child(title);
+    let head = |title: &'static str, width: f32| div().flex_none().w(pt(width)).overflow_hidden().whitespace_nowrap().child(title);
     div()
         .flex()
         .flex_none()
@@ -570,15 +588,15 @@ fn columns(palette: &Palette) -> Div {
         .text_size(pt(10.5))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(palette.tertiary())
-        .child(head("STATUS", STATUS))
-        .child(head("AUTHOR · REVIEWERS", PEOPLE))
-        .child(head("", NUMBER))
+        .child(head("STATUS", columns_now().status))
+        .child(head("AUTHOR · REVIEWERS", columns_now().people))
+        .child(head("", columns_now().number))
         .child(div().flex_1().child("PULL REQUEST"))
-        .child(head("TICKET", TICKET))
-        .child(head("REPOSITORY · POD", PLACE))
-        .child(head("CHECKS", CHECKS))
-        .child(head("CHANGES", CHANGES))
-        .child(head("", UPDATED))
+        .child(head("TICKET", columns_now().ticket))
+        .child(head("REPOSITORY · POD", columns_now().place))
+        .child(head("CHECKS", columns_now().checks))
+        .child(head("CHANGES", columns_now().changes))
+        .child(head("", columns_now().updated))
         .child(head("", REVIEW))
 }
 
@@ -680,6 +698,9 @@ fn filter_bar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
 pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
     let view = &shell.pulls;
+    // Before the page has been drawn once there is no width: the columns have theirs.
+    let width = Some(view.width.get()).filter(|width| *width > 0.0).unwrap_or(2200.0);
+    COLUMNS.with(|slot| slot.set(Columns::fit(width)));
     let board = &view.board;
     let freshness = if view.loading {
         "Reading…".to_string()
@@ -765,5 +786,24 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             list = list.child(row(shell, each, view.all, cx));
         }
     }
-    body.child(columns(palette)).child(div().id("pulls-scroll").flex_1().min_h_0().w_full().overflow_y_scroll().child(list))
+    // How wide the page is, read as it is painted: the next frame's columns are fitted to it,
+    // and a frame is asked for only when the width has changed.
+    let measured = view.width.clone();
+    let entity = cx.entity().downgrade();
+    let ruler = gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, cx| {
+            let width = bounds.size.width / (window.rem_size() / gpui::px(16.0)) / gpui::px(1.0);
+            if (measured.get() - width).abs() >= 1.0 {
+                measured.set(width);
+                let entity = entity.clone();
+                window.defer(cx, move |_, cx| {
+                    let _ = entity.update(cx, |_, cx| cx.notify());
+                });
+            }
+        },
+    )
+    .w_full()
+    .h_0();
+    body.child(ruler).child(columns(palette)).child(div().id("pulls-scroll").flex_1().min_h_0().w_full().overflow_y_scroll().child(list))
 }

@@ -372,7 +372,13 @@ impl TerminalView {
                     self.send(b"\x0c", cx);
                     cx.stop_propagation();
                 }
-                _ => {}
+                key => {
+                    let held = Held { control: stroke.modifiers.control, alt: stroke.modifiers.alt, shift: stroke.modifiers.shift };
+                    if let Some(bytes) = keys::command(key, held) {
+                        self.send(bytes, cx);
+                        cx.stop_propagation();
+                    }
+                }
             }
             return;
         }

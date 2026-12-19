@@ -740,9 +740,148 @@ pub fn has_files(path: &Path) -> bool {
     std::fs::read_dir(path).map(|mut items| items.next().is_some()).unwrap_or(false)
 }
 
+/// How much a pull request changes, as its row says it.
+pub mod changes {
+    /// "1.2k" past a thousand, so a large change keeps to the column.
+    pub fn short(n: u64) -> String {
+        match n {
+            0..=999 => n.to_string(),
+            1000..=9999 => format!("{:.1}k", n as f64 / 1000.0),
+            _ => format!("{}k", n / 1000),
+        }
+    }
+
+    /// GitHub's five blocks: all five coloured for any change, split green to red by the share
+    /// of lines added; none coloured for an empty pull request. Any addition shows one green
+    /// block and any deletion one red, however lopsided the change.
+    pub fn blocks(added: u64, deleted: u64) -> (usize, usize) {
+        let total = added + deleted;
+        if total == 0 {
+            return (0, 0);
+        }
+        let mut green = (added as f64 / total as f64 * 5.0).round() as usize;
+        if added > 0 {
+            green = green.max(1);
+        }
+        if deleted > 0 {
+            green = green.min(4);
+        }
+        (green, 5 - green)
+    }
+
+    pub fn help(added: u64, deleted: u64, files: Option<u64>) -> String {
+        let mut line = format!("{added} line{} added, {deleted} deleted", if added == 1 { "" } else { "s" });
+        if let Some(files) = files {
+            line.push_str(&format!(" in {files} file{}", if files == 1 { "" } else { "s" }));
+        }
+        line
+    }
+}
+
+/// The pull request table's columns at a width. Every column is kept at every width: they
+/// narrow together toward their floors, and the title keeps its minimum until they are there.
+pub mod table {
+    /// The title keeps this much while the other columns give way, before it gives way too.
+    pub const TITLE_MIN: f32 = 240.0;
+    /// The review button's column, reserved whether or not the row has one, so nothing moves;
+    /// never narrowed, or the button would be cut.
+    pub const ACTIONS: f32 = 66.0;
+    pub const GAP: f32 = 12.0;
+    /// The page's and the row's padding, both sides.
+    pub const PADDING: f32 = 64.0;
+    /// Each narrowing column's width with room to spare, and the least it is narrowed to:
+    /// status, people, number, ticket, place, checks, changes, updated.
+    pub const NATURAL: [f32; 8] = [176.0, 170.0, 52.0, 76.0, 176.0, 118.0, 96.0, 52.0];
+    pub const FLOORS: [f32; 8] = [104.0, 96.0, 40.0, 52.0, 96.0, 66.0, 72.0, 40.0];
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct Columns {
+        pub width: f32,
+        pub status: f32,
+        pub people: f32,
+        pub number: f32,
+        pub ticket: f32,
+        pub place: f32,
+        pub checks: f32,
+        pub changes: f32,
+        pub updated: f32,
+    }
+
+    impl Columns {
+        pub fn fit(width: f32) -> Columns {
+            // What is left for the title and the narrowing columns: the padding, the actions
+            // and the gaps between the row's ten cells are spoken for.
+            let available = width - PADDING - ACTIONS - 9.0 * GAP;
+            let (natural, floors): (f32, f32) = (NATURAL.iter().sum(), FLOORS.iter().sum());
+            let spare = natural - floors;
+            // 1 with room for every column at its width and the title's minimum; 0 at the floors.
+            let share = if spare > 0.0 { ((available - TITLE_MIN - floors) / spare).clamp(0.0, 1.0) } else { 1.0 };
+            let at = |index: usize| (FLOORS[index] + (NATURAL[index] - FLOORS[index]) * share).floor();
+            Columns {
+                width,
+                status: at(0),
+                people: at(1),
+                number: at(2),
+                ticket: at(3),
+                place: at(4),
+                checks: at(5),
+                changes: at(6),
+                updated: at(7),
+            }
+        }
+
+        pub fn all(&self) -> [f32; 8] {
+            [self.status, self.people, self.number, self.ticket, self.place, self.checks, self.changes, self.updated]
+        }
+
+        /// What the title is left with.
+        pub fn title(&self) -> f32 {
+            self.width - PADDING - ACTIONS - 9.0 * GAP - self.all().iter().sum::<f32>()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wide_the_table_has_its_widths_and_narrowing_squeezes_every_column_rather_than_dropping_one() {
+        let wide = table::Columns::fit(2200.0);
+        assert_eq!(wide.all(), table::NATURAL);
+        assert!(wide.title() > table::TITLE_MIN);
+        let mut previous = wide.all();
+        for width in (600..=2000).rev().step_by(50) {
+            let layout = table::Columns::fit(width as f32);
+            let now = layout.all();
+            for (index, column) in now.iter().enumerate() {
+                assert!(*column >= table::FLOORS[index], "column {index} at {width}");
+                assert!(*column <= previous[index], "column {index} never widens as the pane narrows");
+            }
+            // While any column has room to give, the title keeps its minimum.
+            if now.iter().zip(table::FLOORS).any(|(now, floor)| *now > floor + 1.0) {
+                assert!(layout.title() >= table::TITLE_MIN - 8.0, "title at {width}");
+            }
+            previous = now;
+        }
+        assert_eq!(table::Columns::fit(600.0).all(), table::FLOORS, "at the floors when very narrow");
+    }
+
+    #[test]
+    fn a_change_is_said_short_split_into_five_blocks_and_spelt_out_on_hover() {
+        assert_eq!((changes::short(0), changes::short(999), changes::short(1000)), ("0".into(), "999".into(), "1.0k".into()));
+        assert_eq!((changes::short(1234), changes::short(9999), changes::short(12_345)), ("1.2k".into(), "10.0k".into(), "12k".into()));
+        assert_eq!(changes::blocks(0, 0), (0, 0));
+        assert_eq!(changes::blocks(10, 0), (5, 0));
+        assert_eq!(changes::blocks(0, 10), (0, 5));
+        assert_eq!(changes::blocks(50, 50), (3, 2));
+        // Any addition shows one green block; any deletion one red.
+        assert_eq!(changes::blocks(1, 1000), (1, 4));
+        assert_eq!(changes::blocks(1000, 1), (4, 1));
+        assert_eq!(changes::help(1, 0, None), "1 line added, 0 deleted");
+        assert_eq!(changes::help(12, 3, Some(1)), "12 lines added, 3 deleted in 1 file");
+        assert_eq!(changes::help(12, 3, Some(4)), "12 lines added, 3 deleted in 4 files");
+    }
 
     #[test]
     fn a_pull_request_says_its_review_outcome_first_and_the_rest_after() {

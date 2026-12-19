@@ -89,8 +89,9 @@ impl Shell {
             }
             // The sidebar's count and the cards read the engine's status of this one worktree.
             let at = path.to_string();
+            // Nobody clicked for this: its commands wait behind the ones somebody did.
             self.ask(move |api| {
-                api.engine.refresh_status(&at);
+                baboon_core::shell::as_background(|| api.engine.refresh_status(&at));
             });
         }
         if files || ignore {

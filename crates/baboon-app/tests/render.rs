@@ -3027,6 +3027,10 @@ fn git_ops_lists_pull_requests_in_bands_and_what_asks_for_a_review() {
         (vec!["kim".to_string(), "me".into(), "robin".into()], vec!["kim".to_string(), "me".into(), "robin".into()])
     );
     window.picture("pulls-everyone");
+    // The table is fitted to the page as it was drawn: the columns it has room for.
+    let (measured, opened) = window.read(|shell| (shell.pulls.width.get(), 0.0));
+    let _ = opened;
+    assert!(measured > 600.0, "the page's width is read as it is painted: {measured}");
     // The filters narrow it, and a row's menu offers its author.
     window.run(baboon_app::Act::Pulls(PullsAct::Pick { reviewers: false }));
     assert_eq!(window.read(|shell| shell.menu.as_ref().map(|menu| menu.items.len())), Some(5));
