@@ -8,8 +8,10 @@
 pub mod backdrop;
 pub mod changes;
 pub mod controls;
+pub mod files;
 pub mod icons;
 pub mod input;
+pub mod markdown;
 pub mod menu;
 pub mod pods;
 pub mod shell;

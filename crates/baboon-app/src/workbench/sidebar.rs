@@ -72,7 +72,18 @@ pub enum Item {
         level: usize,
     },
     ChangeNote(String),
-    FilesHead(Worktree),
+    FilesHead {
+        worktree: Worktree,
+        open: bool,
+    },
+    /// A folder or a file of the tree, with what git says of it.
+    FileRow {
+        worktree: Worktree,
+        row: crate::files::TreeRow,
+        status: Option<baboon_core::changes::Status>,
+        holds_changes: bool,
+    },
+    FileNote(String),
     PastHead {
         worktree: Worktree,
         count: usize,
@@ -116,7 +127,11 @@ pub fn items(shell: &Shell, worktrees: &[Worktree]) -> Vec<Item> {
                 changes_rows(shell, worktree, &mut out);
             }
         }
-        out.push(Item::FilesHead(worktree.clone()));
+        let open = shell.folds.contains(&fold_key("files", path));
+        out.push(Item::FilesHead { worktree: worktree.clone(), open });
+        if open {
+            file_rows(shell, worktree, &mut out);
+        }
         // Past sessions, folded by default; no sessions, no row.
         if let Some(past) = snapshot.past.get(path) {
             let open = shell.folds.contains(&fold_key("history", path));
@@ -150,6 +165,25 @@ pub fn items(shell: &Shell, worktrees: &[Worktree]) -> Vec<Item> {
         }
     }
     out
+}
+
+/// The rows under an open Files head: the tree as far as it is open, coloured by what changed.
+fn file_rows(shell: &Shell, worktree: &Worktree, out: &mut Vec<Item>) {
+    let Some(rows) = crate::files::tree_rows(&shell.files, &worktree.path) else {
+        out.push(Item::FileNote("Reading…".into()));
+        return;
+    };
+    if rows.is_empty() {
+        out.push(Item::FileNote("Empty folder".into()));
+        return;
+    }
+    // The working tree's changes, when they have been read.
+    let working = shell.changes.get(&worktree.path).and_then(|state| state.list.as_ref()).filter(|list| list.scope == ChangeScope::Working);
+    let (statuses, folders) = working.map(|list| baboon_core::explorer::Explorer::file_statuses(&list.files)).unwrap_or_default();
+    out.extend(rows.into_iter().map(|row| {
+        let (status, holds_changes) = (statuses.get(&row.relative).copied(), folders.contains(&row.relative));
+        Item::FileRow { worktree: worktree.clone(), row, status, holds_changes }
+    }));
 }
 
 /// The rows under an open Changes head: what is staged, then what is not, each as a tree.
@@ -620,9 +654,8 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
             )
             .into_any_element()
         }
-        Item::FilesHead(worktree) => {
-            let key = fold_key("files", &worktree.path);
-            let open = shell.folds.contains(&key);
+        Item::FilesHead { worktree, open } => {
+            let path = worktree.path.clone();
             row(
                 palette,
                 id,
@@ -634,8 +667,86 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 None,
                 false,
             )
-            .on_click(toggle(key, cx))
+            .on_click(cx.listener(move |this, _, window, cx| this.run(Act::ToggleFiles { path: path.clone() }, window, cx)))
             .into_any_element()
+        }
+        Item::FileNote(text) => row(
+            palette,
+            id,
+            m::ONE_LINE_ROW,
+            2,
+            None,
+            div().into_any_element(),
+            div().truncate().text_size(pt(12.0)).text_color(palette.tertiary()).child(text).into_any_element(),
+            None,
+            false,
+        )
+        .cursor_default()
+        .into_any_element(),
+        Item::FileRow { worktree, row: file, status, holds_changes } => {
+            let (at, path, relative) = (worktree.path.clone(), file.entry.path.clone(), file.relative.clone());
+            let is_folder = file.entry.is_directory;
+            let selected = !is_folder && *showing == Page::file(&path);
+            // An ignored row is dimmed; a changed one takes its status's colour, as an editor shows it.
+            let ink = match status {
+                _ if file.ignored => palette.tertiary(),
+                Some(status) => crate::changes::status_tint(palette, status),
+                None => palette.text(),
+            };
+            let glyph = if is_folder {
+                icon("folder").size(pt(12.0)).text_color(palette.blue().opacity(if file.ignored { 0.5 } else { 1.0 })).into_any_element()
+            } else {
+                let (glyph, tint) = crate::files::file_glyph(palette, &file.entry.name);
+                icon(glyph).size(pt(12.0)).text_color(tint.opacity(if file.ignored { 0.5 } else { 1.0 })).into_any_element()
+            };
+            let name = div()
+                .truncate()
+                .text_color(ink)
+                .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                .when(file.entry.is_symlink, |this| this.italic())
+                .child(file.entry.name.clone())
+                .into_any_element();
+            // The trailing column: a file's status letter, a folder's changed dot.
+            let trailing = match status {
+                Some(status) => Some(
+                    div()
+                        .text_size(pt(11.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(crate::changes::status_tint(palette, status))
+                        .child(status.letter())
+                        .into_any_element(),
+                ),
+                None if holds_changes => Some(div().size(pt(6.0)).rounded_full().bg(palette.orange().opacity(0.85)).into_any_element()),
+                None => None,
+            };
+            let (click_at, click_path) = (at.clone(), path.clone());
+            row(palette, id, m::ONE_LINE_ROW, 2 + file.level, file.open, glyph, name, trailing, selected)
+                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    let act = if is_folder {
+                        Act::ToggleFolder { worktree: click_at.clone(), folder: click_path.clone() }
+                    } else {
+                        // One click shows the file in the preview tab; a second keeps it.
+                        Act::OpenFile { path: click_path.clone(), beside: event.modifiers().alt, keep: event.click_count() > 1 }
+                    };
+                    this.run(act, window, cx)
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _, window, cx| {
+                        let mut items = Vec::new();
+                        if !is_folder {
+                            items.push(MenuItem::action("Open", Act::OpenFile { path: path.clone(), beside: false, keep: true }));
+                            items
+                                .push(MenuItem::action("Open to the Side", Act::OpenFile { path: path.clone(), beside: true, keep: true }));
+                            items.push(MenuItem::Separator);
+                        }
+                        items.push(MenuItem::action("Reveal in Finder", Act::RevealInFinder(path.clone())));
+                        items.push(MenuItem::action("Copy Path", Act::CopyText(path.clone())));
+                        items.push(MenuItem::action("Copy Relative Path", Act::CopyText(relative.clone())));
+                        this.open_menu(window.mouse_position(), items, cx);
+                    }),
+                )
+                .into_any_element()
         }
         Item::PastHead { worktree, count: sessions, open } => row(
             palette,

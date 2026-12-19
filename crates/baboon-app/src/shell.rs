@@ -186,6 +186,26 @@ pub enum Act {
     Commit {
         path: String,
     },
+    /// The Files head of a worktree: opens or folds its tree.
+    ToggleFiles {
+        path: String,
+    },
+    ToggleFolder {
+        worktree: String,
+        folder: String,
+    },
+    /// Shows a file: in the preview tab on one click, kept on two.
+    OpenFile {
+        path: String,
+        beside: bool,
+        keep: bool,
+    },
+    ShowMarkdownSource {
+        path: String,
+        source: bool,
+    },
+    RevealInFinder(String),
+    CopyText(String),
     /// The few-second look at what changes on its own.
     Tick,
 }
@@ -209,6 +229,8 @@ pub struct Shell {
     pub focus_terminal: Option<String>,
     /// What the window holds about each worktree's changes, by the worktree's path.
     pub changes: std::collections::HashMap<String, crate::changes::Changes>,
+    /// The file trees read so far and the files open in panes.
+    pub files: crate::files::Files,
     pub menu: Option<Menu>,
     /// The filter's field in the top bar.
     pub filter: Entity<TextInput>,
@@ -256,6 +278,7 @@ impl Shell {
             screens: Default::default(),
             focus_terminal: None,
             changes: Default::default(),
+            files: Default::default(),
             menu: None,
             filter,
             theme_changed: false,
@@ -316,6 +339,29 @@ impl Shell {
             .iter()
             .filter_map(|pane| if let Page::Changes { path } = &pane.page { Some(path.clone()) } else { None })
             .collect()
+    }
+
+    /// The worktrees of the tab showing whose file tree is open.
+    fn open_trees(&self) -> Vec<String> {
+        let Some(target) = self.selection.workbench.as_ref() else { return Vec::new() };
+        crate::workbench::worktrees(&self.snapshot, target)
+            .into_iter()
+            .map(|worktree| worktree.path)
+            .filter(|path| self.folds.contains(&crate::workbench::sidebar::fold_key("files", path)))
+            .collect()
+    }
+
+    /// The files the panes show, and every file that has a tab.
+    fn files_in_panes(&self) -> (Vec<String>, std::collections::HashSet<String>) {
+        if self.selection.workbench.is_none() {
+            return Default::default();
+        }
+        let layout = self.selection.layout_for(None);
+        let file = |page: &Page| if let Page::File { path } = page { Some(path.clone()) } else { None };
+        (
+            layout.panes().iter().filter_map(|pane| file(&pane.page)).collect(),
+            layout.panes().iter().flat_map(|pane| pane.tabs.iter().filter_map(file)).collect(),
+        )
     }
 
     fn keep_selection(&self) {
@@ -418,8 +464,10 @@ impl Shell {
                 }
             }
             Act::Open { page, beside } => {
-                if let Page::Changes { path } = &page {
-                    self.load_changes(path, cx);
+                match &page {
+                    Page::Changes { path } => self.load_changes(path, cx),
+                    Page::File { path } => self.load_file(path, cx),
+                    _ => {}
                 }
                 self.panes(|layout| layout.display(&page, beside, false))
             }
@@ -510,7 +558,51 @@ impl Shell {
                     );
                 }
             }
+            Act::ToggleFiles { path } => {
+                let key = crate::workbench::sidebar::fold_key("files", &path);
+                if !self.folds.remove(&key) {
+                    self.folds.insert(key);
+                    self.read_tree(&path, cx);
+                    // The tree colours what has changed, so the list of changes is read with it.
+                    if !self.changes.contains_key(&path) {
+                        self.load_changes(&path, cx);
+                    }
+                }
+            }
+            Act::ToggleFolder { worktree, folder } => self.toggle_folder(&worktree, &folder, cx),
+            Act::OpenFile { path, beside, keep } => {
+                self.load_file(&path, cx);
+                let page = Page::file(&path);
+                self.panes(|layout| layout.display(&page, beside, !keep));
+            }
+            Act::ShowMarkdownSource { path, source } => {
+                if source {
+                    self.files.as_source.insert(path);
+                } else {
+                    self.files.as_source.remove(&path);
+                }
+            }
+            Act::RevealInFinder(path) => {
+                // Finder is asked off this thread; nothing waits on it.
+                cx.background_executor()
+                    .spawn(async move { drop(std::process::Command::new("/usr/bin/open").args(["-R", &path]).status()) })
+                    .detach();
+                return;
+            }
+            Act::CopyText(text) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                return;
+            }
             Act::Tick => {
+                // The trees open in the tab showing, and the files its panes show.
+                for path in self.open_trees() {
+                    self.read_tree(&path, cx);
+                }
+                let (showing, open) = self.files_in_panes();
+                for path in showing {
+                    self.load_file(&path, cx);
+                }
+                self.forget_closed_files(&open);
                 // What the pages on screen show is read again; nothing hidden is.
                 for path in self.showing_changes() {
                     if !self.changes.get(&path).is_some_and(|state| state.loading || state.busy) {
@@ -650,6 +742,12 @@ impl Shell {
                 self.refresh_engine();
                 for path in self.changes.keys().cloned().collect::<Vec<_>>() {
                     self.load_changes(&path, cx);
+                }
+                for path in self.open_trees() {
+                    self.read_tree(&path, cx);
+                }
+                for path in self.files_in_panes().0 {
+                    self.load_file(&path, cx);
                 }
             }
             Act::ToggleFold(project) => {

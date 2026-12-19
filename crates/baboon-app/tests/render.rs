@@ -705,6 +705,98 @@ fn changes_list_diff_fold_stage_and_commit_against_a_real_repository() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+#[test]
+fn the_file_tree_opens_folders_and_a_file_shows_as_source_or_as_a_page() {
+    let folder = repository("files");
+    std::fs::write(folder.join(".gitignore"), "build/\n").unwrap();
+    std::fs::create_dir_all(folder.join("build")).unwrap();
+    std::fs::write(folder.join("build/out.bin"), [0u8, 159, 146, 150]).unwrap();
+    std::fs::write(
+        folder.join("GUIDE.md"),
+        "# The retry limit\n\nA session that **cannot** refresh gives up after `3` tries, as the [design note](https://example.com/note) says.\n\n## Steps\n\n1. Ask for a new token\n2. Wait, then ask again\n   - at most three times\n- [x] Limit added\n- [ ] Limit documented\n\n> Unbounded retries kept a dead session alive.\n\n```rust\nlet retries = 3;\nwhile retries > 0 {\n    refresh()?;\n}\n```\n\n| Setting | Value |\n| --- | --- |\n| retries | 3 |\n| backoff | 2 s |\n\n---\n\nThat is *all*.\n",
+    )
+    .unwrap();
+    let (snapshot, target, path) = on_repository("cursor-dark", &folder);
+    let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+    window.run(baboon_app::Act::ToggleFiles { path: path.clone() });
+    let at = path.clone();
+    window.until("the tree and what changed", move |shell| {
+        shell.files.listings.contains_key(&at)
+            && shell.files.ignored.contains_key(&at)
+            && shell.changes.get(&at).is_some_and(|state| state.list.is_some())
+    });
+    let rows = |window: &mut Driven| {
+        let at = path.clone();
+        window.update(move |shell, _| {
+            let rows = baboon_app::files::tree_rows(&shell.files, &at).unwrap();
+            rows.iter()
+                .map(|row| format!("{}{}{}", "  ".repeat(row.level), row.entry.name, if row.ignored { " (ignored)" } else { "" }))
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(rows(&mut window), ["build (ignored)", "src", ".gitignore", "GUIDE.md", "README.md"]);
+    // Opening a folder reads it; its rows come directly under it.
+    window.run(baboon_app::Act::ToggleFolder { worktree: path.clone(), folder: format!("{path}/src") });
+    let at = format!("{path}/src");
+    window.until("the folder", move |shell| shell.files.listings.contains_key(&at));
+    assert_eq!(rows(&mut window), ["build (ignored)", "src", "  session", "  notes.txt", ".gitignore", "GUIDE.md", "README.md"]);
+    window.run(baboon_app::Act::ToggleFolder { worktree: path.clone(), folder: format!("{path}/src/session") });
+    let at = format!("{path}/src/session");
+    window.until("the folder inside it", move |shell| shell.files.listings.contains_key(&at));
+
+    // One click shows a file in the preview tab; the next file takes its place.
+    let showing = |shell: &Shell| shell.selection.layout_for(None).focused_page();
+    let tabs = |shell: &Shell| shell.selection.layout_for(None).panes()[0].tabs.len();
+    let source = format!("{path}/src/session/refresh.rs");
+    window.run(baboon_app::Act::OpenFile { path: source.clone(), beside: false, keep: false });
+    let at = source.clone();
+    window.until("the source", move |shell| shell.files.docs.contains_key(&at));
+    assert_eq!(window.read(showing), Page::file(&source));
+    assert_eq!(window.read(tabs), 2);
+    let at = source.clone();
+    assert_eq!(
+        window.update(move |shell, _| (shell.files.docs[&at].lines.len(), shell.files.docs[&at].lines[11].to_string())),
+        (121, "    let retries = 3; // was unbounded".to_string())
+    );
+    window.picture("file-source");
+    let guide = format!("{path}/GUIDE.md");
+    window.run(baboon_app::Act::OpenFile { path: guide.clone(), beside: false, keep: false });
+    let at = guide.clone();
+    window.until("the guide", move |shell| shell.files.docs.contains_key(&at));
+    assert_eq!(window.read(tabs), 2, "the preview tab was replaced, not added to");
+    let at = guide.clone();
+    assert_eq!(window.update(move |shell, _| shell.files.docs[&at].blocks.len()), 13);
+    window.picture("file-markdown");
+    // Markdown shows as source when asked, and goes back.
+    window.run(baboon_app::Act::ShowMarkdownSource { path: guide.clone(), source: true });
+    window.picture("file-markdown-source");
+    window.run(baboon_app::Act::ShowMarkdownSource { path: guide.clone(), source: false });
+    // Kept, a file's tab stays when the next is previewed.
+    window.run(baboon_app::Act::OpenFile { path: guide.clone(), beside: false, keep: true });
+    window.run(baboon_app::Act::OpenFile { path: source.clone(), beside: false, keep: false });
+    assert_eq!(window.read(tabs), 3);
+
+    // A file written by something else is read again at the next look, and only then.
+    std::fs::write(folder.join("GUIDE.md"), "# Rewritten\n\nShort now.\n").unwrap();
+    window.run(baboon_app::Act::OpenFile { path: guide.clone(), beside: false, keep: true });
+    let at = guide.clone();
+    window.until("the rewritten guide", move |shell| shell.files.docs[&at].blocks.len() == 2);
+    // What is not text says so instead of showing bytes.
+    let binary = format!("{path}/build/out.bin");
+    window.run(baboon_app::Act::OpenFile { path: binary.clone(), beside: false, keep: false });
+    let at = binary.clone();
+    window.until("the binary file", move |shell| shell.files.docs.contains_key(&at));
+    let at = binary.clone();
+    assert_eq!(window.update(move |shell, _| shell.files.docs[&at].preview.kind.clone()), baboon_core::documents::PreviewKind::Binary);
+    // A tick drops what was read of files that no longer have a tab.
+    let pane = window.read(|shell| shell.selection.layout_for(None).panes()[0].id);
+    window.run(baboon_app::Act::ClosePaneTab { pane, page: Page::file(&binary) });
+    window.run(baboon_app::Act::Tick);
+    let at = binary.clone();
+    assert!(!window.read(move |shell| shell.files.docs.contains_key(&at)));
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 fn render(name: &str, width: f32, height: f32, snapshot: Snapshot, prepare: impl FnOnce(&mut Shell) + 'static) {
     Driven::open(width, height, snapshot, prepare).picture(name);
 }

@@ -384,7 +384,7 @@ fn body(shell: &Shell, path: &str, state: &Changes, shown: Arc<Shown>, side_by_s
     .into_any_element()
 }
 
-fn head_button(palette: &Palette, id: &str, title: &str, selected: bool) -> gpui::Stateful<Div> {
+pub(crate) fn head_button(palette: &Palette, id: &str, title: &str, selected: bool) -> gpui::Stateful<Div> {
     div()
         .id(SharedString::from(id.to_string()))
         .flex()
