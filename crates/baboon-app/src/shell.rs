@@ -98,6 +98,8 @@ pub enum Act {
     Session(crate::session_acts::SessionAct),
     SelectTab(Target),
     CloseTab(Target),
+    CloseOtherTabs(Target),
+    CloseAllTabs,
     SelectProject(Uuid),
     SetScope(ProjectScope),
     SetKind(PodKind),
@@ -293,6 +295,8 @@ pub enum Act {
     Popover(Option<crate::indicators::Popover>),
     /// Opens folders in Cursor, or brings their windows forward.
     OpenInCursor(Vec<String>),
+    /// One file, in Cursor; what went wrong is said.
+    OpenFileInCursor(String),
     /// A click on a pod or a worktree in the menu bar: what is open of it comes to the front;
     /// with nothing open, it opens in what the click setting names.
     Activate(Vec<String>),
@@ -1115,6 +1119,17 @@ impl Shell {
                 }
                 return;
             }
+            Act::OpenFileInCursor(file) => {
+                self.ask_then(
+                    cx,
+                    move |api| api.open_file_in_cursor(&file),
+                    |shell, opened, cx| {
+                        if let Err(problem) = opened {
+                            shell.say(problem, cx);
+                        }
+                    },
+                );
+            }
             Act::OpenInCursor(paths) => {
                 if !paths.is_empty() {
                     self.ask(move |api| {
@@ -1359,6 +1374,14 @@ impl Shell {
             }
             Act::CloseTab(target) => {
                 self.selection.close_tab(&target);
+                self.keep_selection();
+            }
+            Act::CloseOtherTabs(target) => {
+                self.selection.close_other_tabs(&target);
+                self.keep_selection();
+            }
+            Act::CloseAllTabs => {
+                self.selection.close_all_tabs();
                 self.keep_selection();
             }
             Act::SelectProject(id) => {

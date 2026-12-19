@@ -29,6 +29,11 @@ pub enum PodAct {
         slug: String,
         repo: String,
     },
+    /// Folders named with the bare slug are moved to `<repo>.<slug>`.
+    RenameFolders {
+        project: Uuid,
+        slug: String,
+    },
     /// Opens the field to name the pod again.
     Rename {
         project: Uuid,
@@ -87,6 +92,9 @@ fn member(shell: &Shell, member: &PodMember) -> Vec<MenuItem> {
     items.push(MenuItem::action("Reveal in Finder", Act::RevealInFinder(path.clone())));
     items.push(MenuItem::action("Open in Terminal", Act::OpenInTerminal(vec![path.clone()])));
     items.push(MenuItem::action("Copy Path", Act::CopyText(path.clone())));
+    if let Some(pr) = shell.snapshot.pulls.get(&path).and_then(|list| list.first()) {
+        items.push(MenuItem::action(format!("Open Pull Request #{} on GitHub", pr.number), Act::OpenUrl(pr.url.clone())));
+    }
     if shell.snapshot.stale_locks.contains(&path) {
         items.push(MenuItem::action("Clear Stale Agent Lock", Act::Pod(PodAct::ClearLock(path.clone()))));
     }
@@ -112,6 +120,10 @@ pub fn pod(shell: &Shell, pod: &Pod) -> Vec<MenuItem> {
     );
     items.push(MenuItem::Separator);
     items.push(MenuItem::action(if pod.is_pinned() { "Unpin" } else { "Pin to Top" }, Act::TogglePin { project, slug: slug.clone() }));
+    // Folders named the old way, with the slug alone: their windows cannot be told apart.
+    if !pod.legacy_members().is_empty() {
+        items.push(MenuItem::action("Rename Folders to repo.slug", Act::Pod(PodAct::RenameFolders { project, slug: slug.clone() })));
+    }
     items.push(MenuItem::Separator);
     for each in &pod.members {
         items.push(MenuItem::submenu(each.repo_name.clone(), member(shell, each)));
@@ -161,6 +173,9 @@ pub fn worktree(shell: &Shell, worktree: &Worktree) -> Vec<MenuItem> {
     items.push(MenuItem::action("Reveal in Finder", Act::RevealInFinder(path.clone())));
     items.push(MenuItem::action("Open in Terminal", Act::OpenInTerminal(vec![path.clone()])));
     items.push(MenuItem::action("Copy Path", Act::CopyText(path.clone())));
+    if let Some(pr) = shell.snapshot.pulls.get(&path).and_then(|list| list.first()) {
+        items.push(MenuItem::action(format!("Open Pull Request #{} on GitHub", pr.number), Act::OpenUrl(pr.url.clone())));
+    }
     if let Some(branch) = &worktree.branch {
         items.push(MenuItem::action("Copy Branch Name", Act::CopyText(branch.clone())));
     }
@@ -213,6 +228,29 @@ impl Shell {
                     if steps.iter().any(|step| step.status == StepStatus::Done) {
                         log.set_pod(project, &request.slug);
                     }
+                    log.finish();
+                    api.refresh_activity(true);
+                });
+                self.watch_operations(cx);
+            }
+            PodAct::RenameFolders { project, slug } => {
+                let Some(pod) = self.pod(project, &slug) else { return };
+                let moves: Vec<(String, String)> =
+                    pod.legacy_members().iter().map(|member| (member.repo_name.clone(), member.worktree.path.clone())).collect();
+                if moves.is_empty() {
+                    return;
+                }
+                let mut titles: Vec<&str> = moves.iter().map(|(repo, _)| repo.as_str()).collect();
+                titles.push("Projects");
+                let log = self.operations.begin(Progress::titled("Renaming folders", "Folders renamed", &pod.name(), &titles), true, true);
+                self.sheet = Some(crate::sheets::Sheet::Operation);
+                self.ask(move |api| {
+                    // Their windows show paths that are about to change: closed first.
+                    let paths: Vec<String> = moves.iter().map(|(_, path)| path.clone()).collect();
+                    if api.drive_windows(&paths, WindowsMove::Close).is_ok() {
+                        std::thread::sleep(std::time::Duration::from_millis(500));
+                    }
+                    api.engine.rename_legacy_folders(project, &slug, &moves, &log);
                     log.finish();
                     api.refresh_activity(true);
                 });

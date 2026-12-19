@@ -85,6 +85,7 @@ fn drawing(name: &str) -> Option<&'static str> {
         "lock" => r#"<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>"#,
         "arrow-up" => r#"<path d="M12 19V5M5 12l7-7 7 7"/>"#,
         "arrow-down" => r#"<path d="M12 5v14M19 12l-7 7-7-7"/>"#,
+        "undo" => r#"<path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>"#,
         "sparkle-search" => {
             r#"<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M11 8l.9 2.1L14 11l-2.1.9L11 14l-.9-2.1L8 11l2.1-.9z"/>"#
         }
@@ -146,7 +147,7 @@ fn drawing(name: &str) -> Option<&'static str> {
 }
 
 /// The glyphs there are, for a test and a render of all of them.
-pub const NAMES: [&str; 88] = [
+pub const NAMES: [&str; 89] = [
     "sparkles",
     "hash",
     "bold",
@@ -204,6 +205,7 @@ pub const NAMES: [&str; 88] = [
     "lock",
     "arrow-up",
     "arrow-down",
+    "undo",
     "sparkle-search",
     "mouse",
     "keyboard",

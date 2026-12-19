@@ -595,6 +595,25 @@ pub(crate) fn head_button(palette: &Palette, id: &str, title: &str, selected: bo
 }
 
 /// The Changes page for a worktree, in a pane `width` points wide.
+/// The diff head's menus: the file as a page (the right-click has those; the More button
+/// stands beside the Open File button already), in Cursor, in the Finder.
+pub fn file_menu(whole: &str, file: &ChangedFile, with_open: bool) -> Vec<crate::menu::MenuItem> {
+    use crate::menu::MenuItem;
+    use baboon_core::panes::Page;
+    let there = file.status != Status::Deleted;
+    let mut items = Vec::new();
+    if with_open {
+        items.push(MenuItem::action("Open File", Act::Open { page: Page::file(whole), beside: false }).enabled(there));
+        items.push(MenuItem::action("Open File to the Side", Act::Open { page: Page::file(whole), beside: true }).enabled(there));
+    }
+    items.push(MenuItem::action("Open in Cursor", Act::OpenFileInCursor(whole.to_string())).enabled(there));
+    items.push(MenuItem::Separator);
+    items.push(MenuItem::action("Reveal in Finder", Act::RevealInFinder(whole.to_string())).enabled(there));
+    items.push(MenuItem::action("Copy Path", Act::CopyText(whole.to_string())));
+    items.push(MenuItem::action("Copy Relative Path", Act::CopyText(file.path.clone())));
+    items
+}
+
 pub fn page(shell: &Shell, path: &str, width: f32, cx: &mut Context<Shell>) -> AnyElement {
     let palette = &shell.palette;
     let Some(state) = shell.changes.get(path) else {
@@ -621,6 +640,16 @@ pub fn page(shell: &Shell, path: &str, width: f32, cx: &mut Context<Shell>) -> A
             )
             .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(file.file_name().to_string()))
             .child(div().min_w_0().truncate().text_size(pt(12.0)).text_color(palette.secondary()).child(file.directory().to_string()))
+            // A rename says where the file was.
+            .children(file.previous_path.as_ref().map(|from| {
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(crate::terminal::FONT)
+                    .text_size(pt(11.5))
+                    .text_color(palette.secondary())
+                    .child(format!("← {from}"))
+            }))
             .child(
                 div()
                     .flex_none()
@@ -640,6 +669,74 @@ pub fn page(shell: &Shell, path: &str, width: f32, cx: &mut Context<Shell>) -> A
         head = head.child(div().font_weight(FontWeight::SEMIBOLD).child("Changes"));
     }
     head = head.child(div().flex_1());
+    // What can be done with the file shown: into or out of the index, thrown away, opened.
+    if let Some((file, side)) = &state.selected {
+        let whole = format!("{at}/{}", file.path);
+        let gone = file.status == Status::Deleted;
+        match side {
+            DiffSide::Unstaged => {
+                let (to, name) = (at.clone(), file.path.clone());
+                head = head.child(
+                    crate::controls::icon_button(palette, "changes-stage", "plus", 12.0).tip(palette, "Stage this file").on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            this.run(Act::Stage { path: to.clone(), files: vec![name.clone()] }, window, cx)
+                        }),
+                    ),
+                );
+                let (to, asked) = (at.clone(), file.clone());
+                let untracked = file.status == Status::Untracked;
+                head = head.child(
+                    crate::controls::icon_button(palette, "changes-discard", "undo", 12.0)
+                        .tip(palette, if untracked { "Delete this untracked file…" } else { "Throw away the changes to this file…" })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.run(Act::AskDiscard { path: to.clone(), file: asked.clone() }, window, cx)
+                        })),
+                );
+            }
+            DiffSide::Staged => {
+                let (to, name) = (at.clone(), file.path.clone());
+                head = head.child(
+                    crate::controls::icon_button(palette, "changes-unstage", "minus", 12.0)
+                        .tip(palette, "Take this file out of the index")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.run(Act::Unstage { path: to.clone(), files: vec![name.clone()] }, window, cx)
+                        })),
+                );
+            }
+            _ => {}
+        }
+        let open = whole.clone();
+        head = head.child(
+            crate::controls::icon_button(palette, "changes-open-file", "file", 12.0)
+                .when(gone, |this| this.opacity(0.4))
+                .tip(palette, "Open the whole file as it is now\n⌥-click opens it beside this pane, so the diff stays")
+                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    if !gone {
+                        let beside = event.modifiers().alt;
+                        this.run(Act::Open { page: baboon_core::panes::Page::file(&open), beside }, window, cx)
+                    }
+                })),
+        );
+        let (menu_whole, menu_file) = (whole.clone(), file.clone());
+        head = head.child(
+            crate::controls::icon_button(palette, "changes-more", "more", 13.0)
+                .tip(palette, "More: open in Cursor, reveal this file in Finder, copy its path")
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let items = file_menu(&menu_whole, &menu_file, false);
+                    this.open_menu(window.mouse_position(), items, cx);
+                })),
+        );
+        head = head.child(div().flex_none().w(gpui::px(1.0)).h(pt(16.0)).bg(palette.primary(0.14)));
+        // The whole strip answers the right-click, not only the words on it.
+        let (menu_whole, menu_file) = (whole, file.clone());
+        head = head.on_mouse_down(
+            gpui::MouseButton::Right,
+            cx.listener(move |this, _, window, cx| {
+                let items = file_menu(&menu_whole, &menu_file, true);
+                this.open_menu(window.mouse_position(), items, cx);
+            }),
+        );
+    }
     for (scope, id) in [(ChangeScope::Working, "changes-scope-working"), (ChangeScope::Branch, "changes-scope-branch")] {
         let to = at.clone();
         head = head.child(

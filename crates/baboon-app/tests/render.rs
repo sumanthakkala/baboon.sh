@@ -4901,3 +4901,85 @@ fn a_newer_release_is_found_shown_with_its_notes_and_offered_everywhere() {
     window.engine_until("the engine to hear", |api| api.updates().banner_dismissed);
     let _ = std::fs::remove_dir_all(base);
 }
+
+/// The right-clicks that copy and close: a strip tab (this one, the others, all; where it is
+/// listed; its folders), a commit row (its hashes and subject), and the diff head (the file as
+/// a page, in Cursor, in the Finder).
+#[test]
+fn tabs_commits_and_the_diff_head_have_their_menus() {
+    let snapshot = busy("cursor-dark");
+    let target = pod_target(&snapshot);
+    let other = Target::Worktree { path: "/w/main".into() };
+    let mut window = Driven::open(1400.0, 880.0, snapshot, {
+        let (target, other) = (target.clone(), other.clone());
+        move |shell| {
+            shell.selection.activate_workbench(&other);
+            shell.selection.activate_workbench(&target);
+        }
+    });
+    let titles = |items: &[baboon_app::menu::MenuItem]| items.iter().map(|item| item.title().to_string()).collect::<Vec<_>>();
+    let pod_menu = window.read({
+        let target = target.clone();
+        move |shell| baboon_app::tabstrip::menu(shell, &target)
+    });
+    assert_eq!(
+        titles(&pod_menu),
+        ["Open to the Side", "", "Close Tab", "Close Other Tabs", "Close All Tabs", "", "Show in Pods", "", "Reveal 2 Worktrees in Finder"]
+    );
+    // What the tab is, said when pointed at: its ticket, its project, its repositories.
+    let help = window.read({
+        let target = target.clone();
+        move |shell| baboon_app::tabstrip::help(shell, &target, false)
+    });
+    assert!(help.starts_with("ENG-412 — ") && help.contains(" · Demo") && help.contains("Repositories: api, web"), "{help}");
+    // A tab whose folder is gone has nothing to reveal.
+    let lost = window.read({
+        let other = other.clone();
+        move |shell| baboon_app::tabstrip::menu(shell, &other)
+    });
+    assert_eq!(titles(&lost).last().map(String::as_str), Some("Show in Repositories"));
+    // Close Other Tabs leaves this one, showing; Close All Tabs leaves the main pages.
+    window.run(baboon_app::Act::CloseOtherTabs(target.clone()));
+    assert_eq!(
+        window.read(|shell| (shell.selection.open.clone(), shell.selection.workbench.clone())),
+        (vec![target.clone()], Some(target))
+    );
+    window.run(baboon_app::Act::CloseAllTabs);
+    assert!(window.read(|shell| shell.selection.open.is_empty() && shell.selection.workbench.is_none()));
+
+    let commit = baboon_core::history::Commit {
+        hash: "0123456789abcdef0123456789abcdef01234567".into(),
+        parents: vec!["a".into(), "b".into()],
+        author: "Robin".into(),
+        date: 1_780_000_000,
+        refs: vec![],
+        subject: "Merge the retry fix".into(),
+    };
+    let menu = baboon_app::graph::commit_menu(&commit);
+    assert_eq!(titles(&menu), ["Copy Hash", "Copy Short Hash", "Copy Subject"]);
+    assert_eq!(menu[1], baboon_app::menu::MenuItem::action("Copy Short Hash", baboon_app::Act::CopyText("01234567".into())));
+    let help = baboon_app::graph::commit_help(&commit);
+    assert!(help.starts_with("Merge the retry fix\nRobin · ") && help.ends_with("Merge of 2 parents"), "{help}");
+
+    let file = baboon_core::changes::ChangedFile {
+        path: "src/new.rs".into(),
+        status: baboon_core::changes::Status::Renamed,
+        previous_path: Some("src/old.rs".into()),
+        staged: true,
+        unstaged: false,
+    };
+    let menu = baboon_app::changes::file_menu("/w/api/src/new.rs", &file, true);
+    assert_eq!(
+        titles(&menu),
+        ["Open File", "Open File to the Side", "Open in Cursor", "", "Reveal in Finder", "Copy Path", "Copy Relative Path"]
+    );
+    assert_eq!(menu[6], baboon_app::menu::MenuItem::action("Copy Relative Path", baboon_app::Act::CopyText("src/new.rs".into())));
+    // A deleted file can be neither opened nor revealed; its path can still be copied.
+    let deleted = baboon_core::changes::ChangedFile { status: baboon_core::changes::Status::Deleted, previous_path: None, ..file };
+    let menu = baboon_app::changes::file_menu("/w/api/src/new.rs", &deleted, false);
+    assert_eq!(titles(&menu), ["Open in Cursor", "", "Reveal in Finder", "Copy Path", "Copy Relative Path"]);
+    assert_eq!(
+        menu.iter().filter(|item| !item.title().is_empty()).map(|item| item.is_enabled()).collect::<Vec<_>>(),
+        [false, false, true, true]
+    );
+}

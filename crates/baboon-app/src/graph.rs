@@ -9,6 +9,7 @@ use crate::controls::empty_state;
 use crate::icons::icon;
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
+use crate::tip::Tipped;
 use baboon_core::changes::{self, ChangedFile, DiffSide};
 use baboon_core::history::{self, CommitHistory, GraphRow, Ref, RefKind, Scope};
 use gpui::{
@@ -148,6 +149,26 @@ impl Shell {
         })
         .detach();
     }
+}
+
+/// A commit row's right-click: what can be copied of it.
+pub fn commit_menu(commit: &baboon_core::history::Commit) -> Vec<crate::menu::MenuItem> {
+    use crate::menu::MenuItem;
+    vec![
+        MenuItem::action("Copy Hash", Act::CopyText(commit.hash.clone())),
+        MenuItem::action("Copy Short Hash", Act::CopyText(commit.short())),
+        MenuItem::action("Copy Subject", Act::CopyText(commit.subject.clone())),
+    ]
+}
+
+/// What a commit row says when pointed at: the whole subject, who, when, and that it is a merge.
+pub fn commit_help(commit: &baboon_core::history::Commit) -> String {
+    let when = baboon_core::time::from_unix(commit.date);
+    let mut help = format!("{}\n{} · {} · {}", commit.subject, commit.author, when, commit.short());
+    if commit.is_merge() {
+        help.push_str(&format!("\nMerge of {} parents", commit.parents.len()));
+    }
+    help
 }
 
 /// How long ago, in a few characters.
@@ -401,10 +422,22 @@ pub fn page(shell: &Shell, path: &str, height: f32, cx: &mut Context<Shell>) -> 
                                 .text_color(palette.tertiary())
                                 .child(commit.short()),
                         )
-                        .on_click(move |_, window, cx| {
-                            let _ = weak
-                                .update(cx, |shell, cx| shell.run(Act::SelectCommit { path: at.clone(), hash: hash.clone() }, window, cx));
+                        .on_click({
+                            let weak = weak.clone();
+                            move |_, window, cx| {
+                                let _ = weak.update(cx, |shell, cx| {
+                                    shell.run(Act::SelectCommit { path: at.clone(), hash: hash.clone() }, window, cx)
+                                });
+                            }
                         })
+                        .on_mouse_down(gpui::MouseButton::Right, {
+                            let items = commit_menu(commit);
+                            move |_, window, cx| {
+                                let items = items.clone();
+                                let _ = weak.update(cx, |shell, cx| shell.open_menu(window.mouse_position(), items, cx));
+                            }
+                        })
+                        .tip(&palette, commit_help(commit))
                         .into_any_element()
                 })
                 .collect::<Vec<_>>()

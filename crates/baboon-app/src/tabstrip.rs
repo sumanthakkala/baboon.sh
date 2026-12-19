@@ -4,8 +4,10 @@
 
 use crate::columns::DraggedTab;
 use crate::icons::icon;
+use crate::menu::MenuItem;
 use crate::shell::{Act, Shell};
 use crate::theme::pt;
+use crate::tip::Tipped;
 use baboon_core::panes::Target;
 use gpui::{div, prelude::*, px, Context, Div, FontWeight, MouseButton, SharedString};
 
@@ -114,19 +116,11 @@ pub fn strip(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, _, window, cx| {
-                    let content = baboon_core::window::ColumnContent::Workbench(side.clone());
-                    let mut items = Vec::new();
-                    if this.selection.can_open_to_side(&content) || !this.selection.open.contains(&side) {
-                        items.push(crate::menu::MenuItem::action(
-                            "Open to the Side",
-                            Act::Column(crate::columns::ColumnAct::OpenToSide(content)),
-                        ));
-                        items.push(crate::menu::MenuItem::Separator);
-                    }
-                    items.push(crate::menu::MenuItem::action("Close Tab", Act::CloseTab(side.clone())));
+                    let items = menu(this, &side);
                     this.open_menu(window.mouse_position(), items, cx);
                 }),
             )
+            .tip(palette, help(shell, target, marked))
             .child(
                 div()
                     .id(SharedString::from(format!("tab-close-{index}")))
@@ -156,4 +150,96 @@ pub fn strip(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             .border_color(rule)
             .when(dropping == Some(count), |this| this.child(crate::pane_drag::insertion_bar(palette))),
     )
+}
+
+/// A tab's right-click: beside, its column, closing — this one, the others, all — where it is
+/// listed among the main pages, and its folders in the Finder.
+pub fn menu(shell: &Shell, target: &Target) -> Vec<MenuItem> {
+    use baboon_core::window::{ColumnContent, MainView};
+    let content = ColumnContent::Workbench(target.clone());
+    let selection = &shell.selection;
+    let mut items = vec![MenuItem::action("Open to the Side", Act::Column(crate::columns::ColumnAct::OpenToSide(content.clone())))
+        .enabled(selection.can_open_to_side(&content))];
+    if selection.is_split() {
+        if let Some(column) = selection.columns.iter().find(|column| selection.content_of(column) == content) {
+            items.push(MenuItem::action("Close Its Column", Act::Column(crate::columns::ColumnAct::Close(column.id))));
+        }
+    }
+    items.extend([
+        MenuItem::Separator,
+        MenuItem::action("Close Tab", Act::CloseTab(target.clone())),
+        MenuItem::action("Close Other Tabs", Act::CloseOtherTabs(target.clone())).enabled(selection.open.len() > 1),
+        MenuItem::action("Close All Tabs", Act::CloseAllTabs),
+        MenuItem::Separator,
+    ]);
+    items.push(match target {
+        Target::Space { .. } => {
+            MenuItem::action("Show in Grotto", Act::Grotto(crate::grotto::GrottoAct::Show(baboon_core::spaces::Section::Spaces)))
+        }
+        Target::Pod { .. } => MenuItem::action("Show in Pods", Act::ShowMainView(MainView::Pods)),
+        Target::Worktree { .. } => MenuItem::action("Show in Repositories", Act::ShowMainView(MainView::Repos)),
+    });
+    // The folders the tab stands for: one for a repository, one per repository for a pod. A
+    // tab that has lost its folders offers nothing to reveal.
+    let paths: Vec<String> = crate::workbench::worktrees(&shell.snapshot, target).iter().map(|worktree| worktree.path.clone()).collect();
+    if !paths.is_empty() {
+        let noun = if matches!(target, Target::Space { .. }) { "Folders" } else { "Worktrees" };
+        let title = if paths.len() == 1 { "Reveal in Finder".to_string() } else { format!("Reveal {} {noun} in Finder", paths.len()) };
+        items.extend([MenuItem::Separator, MenuItem::action(title, Act::Pod(crate::pod_menu::PodAct::Reveal(paths)))]);
+    }
+    items
+}
+
+/// Nothing on a tab is decoration, and none of it is obvious: the tooltip says what the tab
+/// is, whose it is, and what its marks mean.
+pub fn help(shell: &Shell, target: &Target, attention: bool) -> String {
+    let snapshot = &shell.snapshot;
+    let worktrees = crate::workbench::worktrees(snapshot, target);
+    let mut line = shell.tab_title(target);
+    let mut project = None;
+    match target {
+        Target::Pod { project_id, slug } => {
+            project = snapshot.project(*project_id).map(|project| project.name.clone());
+            let issues: Vec<String> = shell
+                .pod(*project_id, slug)
+                .map(|pod| pod.issues().iter().map(|issue| issue.identifier.clone()).collect())
+                .unwrap_or_default();
+            if !issues.is_empty() {
+                line = format!("{} — {line}", issues.join(", "));
+            }
+        }
+        Target::Worktree { .. } => {
+            if let Some(worktree) = worktrees.first() {
+                line = if worktree.is_main {
+                    format!("{} — the main checkout, not a pod", worktree.repo_name)
+                } else {
+                    format!("{} — a worktree outside any pod", worktree.folder_name())
+                };
+            }
+        }
+        Target::Space { .. } => {}
+    }
+    if let Some(project) = project {
+        line = format!("{line} · {project}");
+    }
+    let mut lines = vec![line];
+    match target {
+        Target::Pod { .. } if !worktrees.is_empty() => {
+            let repos: Vec<&str> = worktrees.iter().map(|worktree| worktree.repo_name.as_str()).collect();
+            lines.push(format!("{}{}", if repos.len() == 1 { "Repository: " } else { "Repositories: " }, repos.join(", ")));
+        }
+        Target::Space { .. } => {
+            let folders: Vec<String> = worktrees.iter().map(|worktree| worktree.folder_name()).collect();
+            lines.push(format!("A space of your own (the Grotto): {}", folders.join(", ")));
+        }
+        _ => {}
+    }
+    let live = snapshot.live_summary(worktrees.iter().map(|worktree| worktree.path.as_str()));
+    if attention {
+        lines.push("The mark: an agent here has finished and you have not opened it yet.".into());
+    }
+    if let Some(live) = live.summary() {
+        lines.push(live);
+    }
+    lines.join("\n")
 }

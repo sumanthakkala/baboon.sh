@@ -601,6 +601,19 @@ impl<D: Desktop> Controller<D> {
         }
     }
 
+    /// One file in Cursor, in whichever window Cursor gives it: the system's own way of opening
+    /// a document with an app.
+    pub fn open_file(&self, file: &str) -> Result<(), String> {
+        if !self.is_installed() {
+            return Err(format!("Cursor was not found at {}. Set the path in Settings → Cursor.", self.app_path));
+        }
+        match self.desktop.run("/usr/bin/open", &["-a", &self.app_path, file]) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(format!("Could not open the file in Cursor: {file}")),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Opens every folder in its own Cursor window, optionally spawning a terminal in each.
     /// Each window is recognised by its folder.
     pub fn open_all(&mut self, folders: &[String], open_terminal: bool) -> Result<(), String> {

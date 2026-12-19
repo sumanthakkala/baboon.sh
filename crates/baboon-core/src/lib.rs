@@ -35,6 +35,7 @@ pub mod hosting;
 pub mod http;
 pub mod json;
 pub mod jsonbytes;
+pub mod legacy_folders;
 pub mod live;
 pub mod locks;
 pub mod logreader;

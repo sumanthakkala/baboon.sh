@@ -45,6 +45,15 @@ impl MenuItem {
         }
     }
 
+    /// Whether the row answers a click: an action that is not greyed, or a submenu.
+    pub fn is_enabled(&self) -> bool {
+        match self {
+            MenuItem::Action { enabled, .. } => *enabled,
+            MenuItem::Submenu { .. } => true,
+            MenuItem::Separator | MenuItem::Header(_) => false,
+        }
+    }
+
     /// What the row says; a separator says nothing.
     pub fn title(&self) -> &str {
         match self {

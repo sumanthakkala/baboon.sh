@@ -1131,6 +1131,11 @@ impl Api {
         }
     }
 
+    /// One file, in Cursor.
+    pub fn open_file_in_cursor(&mut self, file: &str) -> Result<(), String> {
+        self.cursor()?.open_file(file)
+    }
+
     /// Opens folders in Cursor, or brings the windows they already have to the front.
     pub fn open_in_cursor(&mut self, paths: &[String]) -> Result<(), String> {
         let open_terminal = self.engine.cursor_settings().open_terminal_on_launch;
