@@ -56,11 +56,15 @@ impl Row {
     }
 }
 
-/// A document's rows when wrapped: built for one width and one version of the text, and built
-/// again when either changes. Owned by the editor; a few words per line.
+/// A document's rows when it wraps or has folds: built for one width, one version of the text
+/// and one set of folds, and built again when any of them changes. A folded line takes no row.
+/// Owned by the editor; a few words per line.
 pub struct Layout {
-    pub columns: usize,
+    /// The width it wraps at, in columns; `None`, no line wraps.
+    pub columns: Option<usize>,
     pub edits: u64,
+    /// Which set of folds it was built for.
+    pub folds: u64,
     /// The row each line begins on, and after the last line the number of rows.
     first_rows: Vec<usize>,
     /// Each line's breaks, as offsets from its start.
@@ -68,15 +72,38 @@ pub struct Layout {
 }
 
 impl Layout {
-    pub fn new(lines: impl Iterator<Item = (usize, usize)>, text: &str, columns: usize, edits: u64) -> Layout {
-        let mut first_rows = vec![0];
-        let mut all = Vec::new();
-        for (start, end) in lines {
-            let points: Vec<usize> = breaks(&text[start..end], columns);
-            first_rows.push(first_rows.last().copied().unwrap_or(0) + points.len() + 1);
-            all.push(points);
+    /// `hidden` is the folded lines, as ranges in any order (they may overlap).
+    pub fn new(
+        lines: impl Iterator<Item = (usize, usize)>,
+        text: &str,
+        columns: Option<usize>,
+        hidden: &[Range<usize>],
+        edits: u64,
+        folds: u64,
+    ) -> Layout {
+        let lines: Vec<(usize, usize)> = lines.collect();
+        // Which lines are folded away: marked once, not looked up per line in every fold.
+        let mut folded = vec![false; lines.len()];
+        for range in hidden {
+            let end = range.end.min(lines.len());
+            folded[range.start.min(end)..end].fill(true);
         }
-        Layout { columns, edits, first_rows, breaks: all }
+        let mut first_rows = Vec::with_capacity(lines.len() + 1);
+        first_rows.push(0);
+        let mut all = Vec::with_capacity(lines.len());
+        for (line, (start, end)) in lines.into_iter().enumerate() {
+            let rows = if folded[line] {
+                all.push(Vec::new());
+                0
+            } else {
+                let points: Vec<usize> = columns.map(|columns| breaks(&text[start..end], columns)).unwrap_or_default();
+                let rows = points.len() + 1;
+                all.push(points);
+                rows
+            };
+            first_rows.push(first_rows.last().copied().unwrap_or(0) + rows);
+        }
+        Layout { columns, edits, folds, first_rows, breaks: all }
     }
 
     /// How many rows the document takes.
@@ -145,7 +172,7 @@ mod tests {
             let end = starts.get(line + 1).map_or(text.len(), |next| next - 1);
             start..end
         };
-        let layout = Layout::new((0..starts.len()).map(|line| (range(line).start, range(line).end)), text, 10, 7);
+        let layout = Layout::new((0..starts.len()).map(|line| (range(line).start, range(line).end)), text, Some(10), &[], 7, 0);
         assert_eq!(layout.rows(), 5);
         assert_eq!((0..5).map(|row| layout.line_of_row(row)).collect::<Vec<_>>(), [0, 1, 1, 2, 3]);
         let second = layout.row(2, range);
@@ -161,5 +188,18 @@ mod tests {
         assert!(!first.holds_caret(first.range.end) && second.holds_caret(second.range.start));
         assert!(second.holds_caret(second.range.end));
         assert_eq!(layout.first_row(3), 4);
+
+        // Lines folded away take no rows; the row after them is the next line shown.
+        let folded = Layout::new(
+            (0..starts.len()).map(|line| (range(line).start, range(line).end)),
+            text,
+            None,
+            std::slice::from_ref(&(1..3)),
+            7,
+            1,
+        );
+        assert_eq!(folded.rows(), 2);
+        assert_eq!((folded.line_of_row(0), folded.line_of_row(1)), (0, 3));
+        assert_eq!(folded.row(1, range).range, range(3));
     }
 }

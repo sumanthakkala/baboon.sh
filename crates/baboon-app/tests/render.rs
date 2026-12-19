@@ -7018,7 +7018,8 @@ fn a_sidebar_divider_drags_between_its_limits_and_the_width_is_kept() {
 #[test]
 fn markdown_source_wraps_and_the_caret_walks_its_rows() {
     let folder = repository("wrap");
-    let paragraph = "Retries stop after three tries, and every one of them waits twice as long as the one before it, so that a server that is \
+    let paragraph =
+        "Retries stop after three tries, and every one of them waits twice as long as the one before it, so that a server that is \
                      struggling is given room to come back rather than being asked again and again while it is already down. The limit is \
                      kept in one place, beside the client, so that the tests and the code can never disagree about it.";
     std::fs::write(folder.join("notes.md"), format!("# Notes\n\n{paragraph}\n\nThe end.\n")).unwrap();
@@ -7061,6 +7062,74 @@ fn markdown_source_wraps_and_the_caret_walks_its_rows() {
     window.until("the code", move |shell| shell.files.editors.contains_key(&at));
     let at = code.clone();
     assert!(!window.update(move |shell, cx| shell.files.editors[&at].read(cx).wrap));
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// Code folds by its indentation, as Monaco's does: ⌘K ⌘[ folds the block the caret is in, the
+/// down key steps over what is folded, a press on a mark beside the numbers folds that block,
+/// and ⌘K ⌘J opens everything. A fold never hides the caret.
+#[test]
+fn code_folds_by_indentation_from_the_keys_and_the_marks() {
+    let folder = repository("fold");
+    std::fs::write(
+        folder.join("main.rs"),
+        "fn main() {\n    let tries = 3;\n    if tries > 2 {\n        stop();\n    }\n}\nfn other() {}\n",
+    )
+    .unwrap();
+    let (snapshot, target, path) = on_repository("cursor-dark", &folder);
+    let mut window = Driven::open(1200.0, 800.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+    let file = format!("{path}/main.rs");
+    window.run(baboon_app::Act::OpenFile { path: file.clone(), beside: false, keep: true });
+    let at = file.clone();
+    window.until("the editor", move |shell| shell.files.editors.contains_key(&at));
+    window.settle();
+    window.click(900.0, 400.0);
+    window.keys("cmd-up");
+    let fold_at = |window: &mut Driven, line: usize| {
+        let at = file.clone();
+        window.update(move |shell, cx| shell.files.editors[&at].update(cx, |editor, _| editor.fold_at(line)))
+    };
+    let line = |window: &mut Driven| {
+        let at = file.clone();
+        window.update(move |shell, cx| shell.files.editors[&at].read(cx).cursor_line())
+    };
+    // Lines that open nothing have no fold.
+    assert_eq!((fold_at(&mut window, 0), fold_at(&mut window, 2), fold_at(&mut window, 1)), (Some(false), Some(false), None));
+    window.keys("cmd-k cmd-[");
+    assert_eq!(fold_at(&mut window, 0), Some(true));
+    // Down from the folded line lands on the line after the fold.
+    window.keys("down");
+    assert_eq!(line(&mut window), 6);
+    window.picture("editor-folded");
+
+    // Everything open again; then the inner block folded from its mark.
+    window.keys("cmd-k cmd-j");
+    assert_eq!(fold_at(&mut window, 0), Some(false));
+    window.settle();
+    let at = file.clone();
+    let mark = window.update(move |shell, cx| shell.files.editors[&at].read(cx).mark_center(2)).expect("a frame was drawn");
+    window
+        .cx
+        .update_window(window.window.into(), |_, w, cx| {
+            w.dispatch_event(
+                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                    button: gpui::MouseButton::Left,
+                    position: mark,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            )
+        })
+        .unwrap();
+    window.settle();
+    assert_eq!((fold_at(&mut window, 2), fold_at(&mut window, 0)), (Some(true), Some(false)));
+    // The keys walk over the folded line, both ways.
+    window.keys("cmd-up down down down");
+    assert_eq!(line(&mut window), 5, "down from line 3 steps over the folded lines");
+    window.keys("up");
+    assert_eq!(line(&mut window), 3);
     let _ = std::fs::remove_dir_all(&folder);
 }
 

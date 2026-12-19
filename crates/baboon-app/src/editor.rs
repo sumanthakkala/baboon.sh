@@ -7,6 +7,7 @@
 //! changed. What "unsaved" means, and saving, are the page's and the shell's.
 
 mod buffer;
+pub mod fold;
 pub mod wrap;
 
 pub use buffer::Buffer;
@@ -49,7 +50,11 @@ actions!(
         FindPrevious,
         Replace,
         ReplaceAll,
-        GoToLine
+        GoToLine,
+        Fold,
+        Unfold,
+        FoldAll,
+        UnfoldAll
     ]
 );
 
@@ -106,6 +111,11 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("shift-tab", Outdent, on),
         KeyBinding::new("cmd-z", Undo, on),
         KeyBinding::new("cmd-f", Find, on),
+        // Monaco's folding chords; ⌘⌥[ is the window's, for the pane before.
+        KeyBinding::new("cmd-k cmd-[", Fold, on),
+        KeyBinding::new("cmd-k cmd-]", Unfold, on),
+        KeyBinding::new("cmd-k cmd-0", FoldAll, on),
+        KeyBinding::new("cmd-k cmd-j", UnfoldAll, on),
         KeyBinding::new("cmd-g", FindNext, on),
         KeyBinding::new("cmd-shift-g", FindPrevious, on),
         KeyBinding::new("cmd-f", Find, Some(FIND_CONTEXT)),
@@ -249,6 +259,7 @@ struct Metrics {
     line_height: Pixels,
     font: Font,
     font_size: Pixels,
+    advance: Pixels,
 }
 
 pub struct Editor {
@@ -286,6 +297,15 @@ pub struct Editor {
     /// The column a run of up and down keys keeps aiming for through wrapped rows, with the
     /// place the caret was left at: any other move leaves the caret elsewhere and ends the run.
     goal: Option<(usize, usize)>,
+    /// The lines whose regions are folded, by the line each opens from.
+    folds: std::collections::BTreeSet<usize>,
+    /// Counts every change to `folds`: what tells the layout it is old.
+    fold_generation: u64,
+    /// Where the text can fold, for the text it was found in (its edit count). Found when first
+    /// asked for after a change, never per frame.
+    regions: Option<(u64, Vec<fold::Region>)>,
+    /// The pointer is over the numbers: the fold marks show.
+    gutter_hover: bool,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
@@ -380,6 +400,10 @@ impl Editor {
             wrap: false,
             layout: None,
             goal: None,
+            folds: Default::default(),
+            fold_generation: 0,
+            regions: None,
+            gutter_hover: false,
         }
     }
 
@@ -820,33 +844,167 @@ impl Editor {
         self.buffer.line_start(line)..self.buffer.line_end(line)
     }
 
-    /// The wrap layout, when the text wraps and the layout is of this text.
-    fn wrapped(&self) -> Option<&wrap::Layout> {
-        self.layout.as_ref().filter(|layout| self.wrap && layout.edits == self.buffer.edits)
+    /// The row layout, when the text wraps or has folds and the layout is of this text and
+    /// these folds.
+    fn laid_out(&self) -> Option<&wrap::Layout> {
+        self.layout.as_ref().filter(|layout| layout.edits == self.buffer.edits && layout.folds == self.fold_generation)
     }
 
-    /// Builds the wrap layout for this many columns, unless the one there is already it.
+    /// Builds the row layout for this many columns, unless the one there is already it. With
+    /// nothing wrapping and nothing folded, rows are lines and there is none.
     fn lay_out(&mut self, columns: usize) {
-        if !self.wrap {
+        self.open_folds_at_caret();
+        let hidden = self.hidden();
+        if !self.wrap && self.folds.is_empty() {
             self.layout = None;
             return;
         }
-        if self.wrapped().is_some_and(|layout| layout.columns == columns) {
+        let columns = self.wrap.then_some(columns);
+        if self.laid_out().is_some_and(|layout| layout.columns == columns) {
             return;
         }
         let lines: Vec<(usize, usize)> =
             (0..self.buffer.line_count()).map(|line| (self.buffer.line_start(line), self.buffer.line_end(line))).collect();
-        self.layout = Some(wrap::Layout::new(lines.into_iter(), self.buffer.text(), columns, self.buffer.edits));
+        self.layout =
+            Some(wrap::Layout::new(lines.into_iter(), self.buffer.text(), columns, &hidden, self.buffer.edits, self.fold_generation));
+    }
+
+    // MARK: Folds
+
+    /// Where the text can fold: by heading in Markdown, by indentation in everything else. A
+    /// fold whose line no longer opens a region is let go.
+    fn regions(&mut self) -> &[fold::Region] {
+        if self.regions.as_ref().is_none_or(|(edits, _)| *edits != self.buffer.edits) {
+            let lines = (0..self.buffer.line_count()).map(|line| self.buffer.line(line));
+            let found = if self.language.is_some_and(|language| language.name == "Markdown") {
+                fold::by_heading(lines)
+            } else {
+                fold::by_indent(lines)
+            };
+            let before = self.folds.len();
+            self.folds.retain(|start| found.binary_search_by_key(start, |region| region.start).is_ok());
+            if self.folds.len() != before {
+                self.fold_generation += 1;
+            }
+            self.regions = Some((self.buffer.edits, found));
+        }
+        self.regions.as_ref().map_or(&[], |(_, regions)| regions)
+    }
+
+    /// The lines folded away.
+    fn hidden(&mut self) -> Vec<Range<usize>> {
+        if self.folds.is_empty() {
+            return Vec::new();
+        }
+        let folds = self.folds.clone();
+        self.regions().iter().filter(|region| folds.contains(&region.start)).map(|region| region.hidden.clone()).collect()
+    }
+
+    /// Whether a line opens a region, and whether that region is folded.
+    pub fn fold_at(&mut self, line: usize) -> Option<bool> {
+        let opens = self.regions().binary_search_by_key(&line, |region| region.start).is_ok();
+        opens.then(|| self.folds.contains(&line))
+    }
+
+    /// Folds or unfolds the region a line opens; false when it opens none.
+    pub fn toggle_fold(&mut self, line: usize) -> bool {
+        if self.fold_at(line).is_none() {
+            return false;
+        }
+        if !self.folds.remove(&line) {
+            self.folds.insert(line);
+            self.keep_caret_out_of(line);
+        }
+        self.fold_generation += 1;
+        true
+    }
+
+    /// A fold never hides the caret: folding the region it is in leaves it on the fold's line.
+    fn keep_caret_out_of(&mut self, start: usize) {
+        let line = self.buffer.line_of(self.buffer.head);
+        if self.regions().iter().any(|region| region.start == start && region.hidden.contains(&line)) {
+            self.buffer.move_to(self.buffer.line_end(start), false);
+        }
+    }
+
+    /// The caret went somewhere a fold hides (a find, a link's line, an arrow key): the folds
+    /// hiding it open.
+    fn open_folds_at_caret(&mut self) {
+        if self.folds.is_empty() {
+            return;
+        }
+        let line = self.buffer.line_of(self.buffer.head);
+        let folds = self.folds.clone();
+        let opening: Vec<usize> = self
+            .regions()
+            .iter()
+            .filter(|region| folds.contains(&region.start) && region.hidden.contains(&line))
+            .map(|region| region.start)
+            .collect();
+        if !opening.is_empty() {
+            for start in opening {
+                self.folds.remove(&start);
+            }
+            self.fold_generation += 1;
+        }
+    }
+
+    /// The innermost region the caret's line opens or is inside, folded or not as asked.
+    fn region_at_caret(&mut self, folded: bool) -> Option<usize> {
+        let line = self.buffer.line_of(self.buffer.head);
+        let folds = self.folds.clone();
+        self.regions()
+            .iter()
+            .filter(|region| (region.start == line || region.hidden.contains(&line)) && folds.contains(&region.start) == folded)
+            .map(|region| region.start)
+            .max()
+    }
+
+    fn fold(&mut self, _: &Fold, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(start) = self.region_at_caret(false) {
+            self.toggle_fold(start);
+            self.moved(cx);
+        }
+    }
+
+    fn unfold(&mut self, _: &Unfold, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(start) = self.region_at_caret(true) {
+            self.toggle_fold(start);
+            self.moved(cx);
+        }
+    }
+
+    fn fold_all(&mut self, _: &FoldAll, _: &mut Window, cx: &mut Context<Self>) {
+        let starts: Vec<usize> = self.regions().iter().map(|region| region.start).collect();
+        if starts.is_empty() {
+            return;
+        }
+        self.folds.extend(starts);
+        // The caret is left on the line of the outermost fold over it.
+        let line = self.buffer.line_of(self.buffer.head);
+        if let Some(outer) = self.regions().iter().find(|region| region.hidden.contains(&line)).map(|region| region.start) {
+            self.buffer.move_to(self.buffer.line_end(outer), false);
+        }
+        self.fold_generation += 1;
+        self.moved(cx);
+    }
+
+    fn unfold_all(&mut self, _: &UnfoldAll, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.folds.is_empty() {
+            self.folds.clear();
+            self.fold_generation += 1;
+            self.moved(cx);
+        }
     }
 
     /// How many rows the text takes on screen.
     fn row_count(&self) -> usize {
-        self.wrapped().map_or(self.buffer.line_count(), wrap::Layout::rows)
+        self.laid_out().map_or(self.buffer.line_count(), wrap::Layout::rows)
     }
 
     /// A row on screen: a line, or a part of one when the text wraps.
     fn row(&self, row: usize) -> wrap::Row {
-        match self.wrapped() {
+        match self.laid_out() {
             Some(layout) => layout.row(row, |line| self.line_range(line)),
             None => wrap::Row { line: row, range: self.line_range(row), first: true, last: true },
         }
@@ -855,13 +1013,13 @@ impl Editor {
     /// The row the caret at `offset` is drawn on.
     fn row_of(&self, offset: usize) -> usize {
         let line = self.buffer.line_of(offset);
-        self.wrapped().map_or(line, |layout| layout.row_of(line, offset - self.buffer.line_start(line)))
+        self.laid_out().map_or(line, |layout| layout.row_of(line, offset - self.buffer.line_start(line)))
     }
 
     /// Up or down by rows on screen: by lines, or through a wrapped line's rows one at a time,
     /// keeping to the column the run began in.
     fn vertical(&mut self, rows: isize, extend: bool) {
-        if self.wrapped().is_none() {
+        if self.laid_out().is_none() {
             self.buffer.vertical(rows, extend);
             return;
         }
@@ -911,7 +1069,24 @@ impl Editor {
         }
         let before = self.buffer.text().len();
         let undo = self.buffer.can_undo();
+        let (lines, at) = (self.buffer.line_count(), self.buffer.line_of(self.buffer.selection().start));
         change(&mut self.buffer);
+        // Folds below the change move with their lines; one whose line was taken out goes.
+        let moved = self.buffer.line_count() as isize - lines as isize;
+        if moved != 0 && !self.folds.is_empty() {
+            self.folds = self
+                .folds
+                .iter()
+                .filter_map(|start| {
+                    if *start <= at {
+                        return Some(*start);
+                    }
+                    let to = *start as isize + moved;
+                    (to > at as isize).then_some(to as usize)
+                })
+                .collect();
+            self.fold_generation += 1;
+        }
         // Every change either moves the length or leaves a step to take back.
         if self.buffer.text().len() != before || self.buffer.can_undo() || undo {
             self.changed(window, cx);
@@ -1088,7 +1263,34 @@ impl Editor {
         row.range.start + at
     }
 
+    /// Where the fold mark beside a line is drawn, in the window, as of the last frame: for a
+    /// test to press it, and nothing else.
+    pub fn mark_center(&self, line: usize) -> Option<Point<Pixels>> {
+        let metrics = self.metrics.as_ref()?;
+        let row = self.row_of(self.buffer.line_start(line));
+        let y = metrics.bounds.top() + metrics.line_height * (row as f32 + 0.5) - self.scroll.y;
+        Some(point(metrics.bounds.left() + metrics.gutter - metrics.advance * 1.45, y))
+    }
+
+    /// The row a fold mark is beside, when a point is on the marks' column.
+    fn mark_at(&self, position: Point<Pixels>) -> Option<usize> {
+        let metrics = self.metrics.as_ref()?;
+        let x = position.x - metrics.bounds.left();
+        if x < metrics.gutter - metrics.advance * 2.4 || x > metrics.gutter - metrics.advance * 0.4 {
+            return None;
+        }
+        let row = ((position.y - metrics.bounds.top() + self.scroll.y) / metrics.line_height).floor();
+        (row >= 0.0 && (row as usize) < self.row_count()).then_some(row as usize)
+    }
+
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A press on a fold mark folds or unfolds, and puts nothing in the text.
+        if let Some(row) = self.mark_at(event.position).map(|row| self.row(row)).filter(|row| row.first) {
+            if self.toggle_fold(row.line) {
+                cx.notify();
+                return;
+            }
+        }
         self.selecting = true;
         window.focus(&self.focus, cx);
         let offset = self.offset_at(event.position, window);
@@ -1105,6 +1307,14 @@ impl Editor {
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let over = self
+            .metrics
+            .as_ref()
+            .is_some_and(|metrics| metrics.bounds.contains(&event.position) && event.position.x < metrics.bounds.left() + metrics.gutter);
+        if over != self.gutter_hover {
+            self.gutter_hover = over;
+            cx.notify();
+        }
         if self.selecting && event.pressed_button == Some(MouseButton::Left) {
             let offset = self.offset_at(event.position, window);
             if offset != self.buffer.head {
@@ -1264,6 +1474,11 @@ struct Frame {
     gutter: PaintQuad,
     caret: Option<PaintQuad>,
     line_height: Pixels,
+    /// The fold marks beside the numbers, and whether each is folded.
+    marks: Vec<(Bounds<Pixels>, bool)>,
+    mark_color: Hsla,
+    /// The ⋯ after a folded line.
+    ellipses: Vec<(Point<Pixels>, ShapedLine)>,
 }
 
 impl Element for EditorElement {
@@ -1318,7 +1533,7 @@ impl Element for EditorElement {
             let caret_row = editor.row_of(editor.buffer.head);
             let row = editor.row(caret_row);
             let text = editor.buffer.text()[row.range.clone()].to_string();
-            (editor.row_count(), caret_row, text, editor.buffer.head - row.range.start, editor.colors, editor.wrapped().is_some())
+            (editor.row_count(), caret_row, text, editor.buffer.head - row.range.start, editor.colors, editor.wrap)
         });
         let caret_x = shape(window, &font, font_size, display(&caret_text), color, None).x_for_index(shown(&caret_text, caret_index));
         let scroll = self.editor.update(cx, |editor, _| {
@@ -1372,6 +1587,15 @@ impl Element for EditorElement {
             let high = finding.places.partition_point(|place| place.start < to);
             finding.places[low..high.max(low)].to_vec()
         });
+        // Which rows open a region, folded or not: always shown for a fold, for the rest only
+        // while the pointer is over the numbers, as Monaco shows them.
+        let marks: Vec<Option<bool>> = self.editor.update(cx, |editor, _| {
+            if !editor.gutter_hover && editor.folds.is_empty() {
+                return Vec::new();
+            }
+            let hover = editor.gutter_hover;
+            rows.iter().map(|row| row.first.then(|| editor.fold_at(row.line)).flatten().filter(|folded| *folded || hover)).collect()
+        });
         let editor = self.editor.read(cx);
         let selection = editor.buffer.selection();
         let (head, marked, focused) = (editor.buffer.head, editor.marked.clone(), editor.focus.is_focused(window));
@@ -1393,6 +1617,9 @@ impl Element for EditorElement {
             gutter: fill(Bounds::new(bounds.origin, size(gutter - advance, height)), colors.ground),
             caret: None,
             line_height,
+            marks: Vec::new(),
+            mark_color: colors.numbers,
+            ellipses: Vec::new(),
         };
         let text_left = bounds.left() + gutter;
         let mut widest = px(0.0);
@@ -1424,10 +1651,12 @@ impl Element for EditorElement {
             let most = if wrapping { px(0.0) } else { (editor.widest + advance * 6.0 - width).max(px(0.0)) };
             editor.scroll.x = editor.scroll.x.clamp(px(0.0), most);
             scroll_x = editor.scroll.x;
-            editor.metrics = Some(Metrics { bounds, gutter, line_height, font: font.clone(), font_size });
+            editor.metrics = Some(Metrics { bounds, gutter, line_height, font: font.clone(), font_size, advance });
         });
 
-        for ((visual, (row, (line, _))), shaped) in (first..).zip(rows.iter().zip(&texts)).zip(shaped) {
+        for (((visual, (row, (line, _))), shaped), mark) in
+            (first..).zip(rows.iter().zip(&texts)).zip(shaped).zip(marks.iter().copied().chain(std::iter::repeat(None)))
+        {
             let top = bounds.top() + line_height * visual as f32 - scroll.y;
             let (start, end) = (row.range.start, row.range.end);
             // The line the caret is on, when nothing is selected: every row of it.
@@ -1480,6 +1709,24 @@ impl Element for EditorElement {
                     colors.caret,
                 ));
             }
+            // A fold's mark beside the number; a folded line says it goes on.
+            if let Some(folded) = mark {
+                let side = (advance * 1.3).min(line_height * 0.75);
+                let x = bounds.left() + gutter - advance * 1.45 - side / 2.0;
+                frame.marks.push((Bounds::new(point(x, top + (line_height - side) / 2.0), size(side, side)), folded));
+                if folded {
+                    let dots = shape(window, &font, font_size, "⋯".into(), colors.numbers, None);
+                    let x = text_left + shaped.width + advance - scroll_x;
+                    frame.backgrounds.push(
+                        fill(
+                            Bounds::new(point(x - advance * 0.4, top + px(2.0)), size(dots.width + advance * 0.8, line_height - px(4.0))),
+                            colors.line,
+                        )
+                        .corner_radii(px(3.0)),
+                    );
+                    frame.ellipses.push((point(x, top), dots));
+                }
+            }
             // The number beside a line's first row only.
             if row.first {
                 let number = shape(window, &font, font_size, (row.line + 1).to_string(), colors.numbers, None);
@@ -1520,6 +1767,13 @@ impl Element for EditorElement {
             for (origin, number) in frame.numbers.drain(..) {
                 let _ = number.paint(origin, line_height, gpui::TextAlign::Left, None, window, cx);
             }
+            for (origin, dots) in frame.ellipses.drain(..) {
+                let _ = dots.paint(origin, line_height, gpui::TextAlign::Left, None, window, cx);
+            }
+            for (bounds, folded) in frame.marks.drain(..) {
+                let path = if folded { "icons/chevron-right.svg" } else { "icons/chevron-down.svg" };
+                let _ = window.paint_svg(bounds, path.into(), None, gpui::TransformationMatrix::unit(), frame.mark_color, cx);
+            }
         });
     }
 }
@@ -1536,6 +1790,7 @@ impl Render for Editor {
         let bar = self.find_bar(cx);
         let going = self.going_bar();
         let text = div()
+            .id("code-editor-text")
             .w_full()
             .flex_1()
             .min_h_0()
@@ -1546,6 +1801,10 @@ impl Render for Editor {
             .on_action(cx.listener(Self::find_previous))
             .on_action(cx.listener(Self::replace))
             .on_action(cx.listener(Self::go_to_line_asked))
+            .on_action(cx.listener(Self::fold))
+            .on_action(cx.listener(Self::unfold))
+            .on_action(cx.listener(Self::fold_all))
+            .on_action(cx.listener(Self::unfold_all))
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::left))
@@ -1588,6 +1847,13 @@ impl Render for Editor {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_scroll(cx.listener(Self::on_scroll))
+            // Leaving the text puts the fold marks away again.
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !hovered && this.gutter_hover {
+                    this.gutter_hover = false;
+                    cx.notify();
+                }
+            }))
             .child(EditorElement { editor: cx.entity() });
         div().flex().flex_col().size_full().children(bar).children(going).child(text)
     }
