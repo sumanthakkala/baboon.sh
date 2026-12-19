@@ -7,6 +7,7 @@ use crate::icons::icon;
 use crate::menu::MenuItem;
 use crate::shell::{Act, Shell};
 use crate::theme::pt;
+use crate::tip::Tipped;
 use baboon_core::models::{Project, Worktree};
 use baboon_core::operations::Progress;
 use baboon_core::pods_page::ProjectScope;
@@ -179,22 +180,26 @@ fn worktree_row(shell: &Shell, worktree: &Worktree, cx: &mut Context<Shell>) -> 
     // the slot its delete button would have.
     trailing = trailing
         .child(div().flex().flex_none().justify_center().w(pt(26.0)).when(!worktree.is_main, |this| {
-            this.child(icon_button(palette, SharedString::from(format!("delete-{path}")), "x", 12.0).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.run(Act::Repos(ReposAct::AskDelete { path: for_delete.clone() }), window, cx)
-                },
-            )))
+            this.child(
+                icon_button(palette, SharedString::from(format!("delete-{path}")), "x", 12.0)
+                    .tip(palette, "Delete this worktree…")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.run(Act::Repos(ReposAct::AskDelete { path: for_delete.clone() }), window, cx)
+                    })),
+            )
         }))
-        .child(div().flex().flex_none().justify_center().w(pt(26.0)).child(
-            icon_button(palette, SharedString::from(format!("terminal-{path}")), "terminal", 13.0).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.run(Act::OpenWorktree { path: for_terminal.clone() }, window, cx);
-                    this.run(Act::NewTerminal { path: for_terminal.clone() }, window, cx)
-                },
-            )),
-        ));
+        .child(
+            div().flex().flex_none().justify_center().w(pt(26.0)).child(
+                icon_button(palette, SharedString::from(format!("terminal-{path}")), "terminal", 13.0)
+                    .tip(palette, "Open a terminal here")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.run(Act::OpenWorktree { path: for_terminal.clone() }, window, cx);
+                        this.run(Act::NewTerminal { path: for_terminal.clone() }, window, cx)
+                    })),
+            ),
+        );
     let (open, menu) = (path.clone(), path.clone());
     div()
         .id(SharedString::from(format!("worktree-{path}")))
@@ -263,16 +268,19 @@ fn card(shell: &Shell, group: &RepoGroup, entry: &Entry, cx: &mut Context<Shell>
         )
         .child(
             icon_button(palette, SharedString::from(format!("pin-{project}-{name}")), "pin", 13.0)
+                .tip(palette, if pinned { "Unpin from the top" } else { "Pin to the top" })
                 .when(pinned, |this| this.text_color(palette.accent))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.run(Act::Repos(ReposAct::Pin { project, name: pin_name.clone(), pinned: !pinned }), window, cx)
                 })),
         )
-        .child(icon_button(palette, SharedString::from(format!("new-worktree-{project}-{name}")), "plus", 13.0).on_click(cx.listener(
-            move |this, _, window, cx| {
-                this.run(Act::Sheet(crate::sheets::SheetAct::NewPodWith { project, repo: new_name.clone() }), window, cx)
-            },
-        )));
+        .child(
+            icon_button(palette, SharedString::from(format!("new-worktree-{project}-{name}")), "plus", 13.0)
+                .tip(palette, "New worktree of this repository…")
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.run(Act::Sheet(crate::sheets::SheetAct::NewPodWith { project, repo: new_name.clone() }), window, cx)
+                })),
+        );
     let mut body = crate::controls::card(palette, 12.0).flex().flex_col().w_full().overflow_hidden().child(band);
     if entry.worktrees.is_empty() {
         body = body.child(div().p(pt(14.0)).text_color(palette.secondary()).child("Not scanned yet"));

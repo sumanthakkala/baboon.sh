@@ -11,6 +11,7 @@ use crate::controls::{card, pill_button};
 use crate::icons::icon;
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
+use crate::tip::Tipped;
 use baboon_core::pulse::deck::{Awake, Deck, DeckState, SpeedTest};
 use baboon_core::pulse::thermal::Group;
 use baboon_core::pulse::{AwakeSettings, ClockFace, Level, Settings, Stat};
@@ -434,7 +435,47 @@ pub fn bar_clocks(shell: &Shell, faces: &[ClockFace], cx: &mut Context<Shell>) -
                 ),
         );
     }
-    strip.on_click(cx.listener(|this, _, window, cx| this.run(Act::ShowMainView(baboon_core::window::MainView::PulseDeck), window, cx)))
+    let mut lines: Vec<String> =
+        faces.iter().map(|face| format!("{}: {}, {}", face.title, face.hour_minute(now), face.zone.civil(now).short_date())).collect();
+    lines.push("Click for the Pulse Deck".into());
+    strip
+        .tip(palette, lines.join("\n"))
+        .on_click(cx.listener(|this, _, window, cx| this.run(Act::ShowMainView(baboon_core::window::MainView::PulseDeck), window, cx)))
+}
+
+/// What the readings strip says when pointed at: every reading chosen, shown or behind "+N",
+/// with where it stands.
+pub fn bar_readings_help(shell: &Shell, stats: &[Stat]) -> String {
+    let snapshot = &shell.pulse.state.snapshot;
+    let mut lines: Vec<String> = stats
+        .iter()
+        .map(|stat| {
+            if *stat == Stat::Bluetooth {
+                let devices = shell.pulse.bluetooth.reporting();
+                if devices.is_empty() {
+                    return "Bluetooth batteries: none reporting".to_string();
+                }
+                return devices
+                    .iter()
+                    .map(|device| format!("{} {}%", device.name, device.percent().unwrap_or(0)))
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+            }
+            let word = match snapshot.level(*stat, &shell.pulse.limits) {
+                Level::Alert => " — high",
+                Level::Warn => " — worth a look",
+                _ => "",
+            };
+            let detail = match stat {
+                Stat::Memory => format!(" (pressure {})", snapshot.memory_pressure.to_lowercase()),
+                Stat::Storage => " free".to_string(),
+                _ => String::new(),
+            };
+            format!("{}: {}{detail}{word}", stat.title(), snapshot.value(*stat).unwrap_or_else(|| "no reading".into()))
+        })
+        .collect();
+    lines.push("Click for the Pulse Deck".into());
+    lines.join("\n")
 }
 
 fn bar_glyph(stat: Stat) -> &'static str {
@@ -517,7 +558,9 @@ pub fn bar_readings(shell: &Shell, stats: &[Stat], shown: usize, cx: &mut Contex
                 .child(format!("+{left}")),
         );
     }
-    strip.on_click(cx.listener(|this, _, window, cx| this.run(Act::ShowMainView(baboon_core::window::MainView::PulseDeck), window, cx)))
+    strip
+        .tip(palette, bar_readings_help(shell, stats))
+        .on_click(cx.listener(|this, _, window, cx| this.run(Act::ShowMainView(baboon_core::window::MainView::PulseDeck), window, cx)))
 }
 
 // MARK: Drawing
@@ -618,6 +661,7 @@ fn batteries_card(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             )
             .child(
                 crate::controls::icon_button(palette, "pulse-batteries-read", "refresh", 13.0)
+                    .tip(palette, "Read the batteries again now")
                     .on_click(cx.listener(|this, _, window, cx| this.run(Act::Pulse(PulseAct::ReadBatteries), window, cx))),
             ),
     )

@@ -12,6 +12,7 @@ use crate::input::{InputEvent, TextInput};
 use crate::menu::MenuItem;
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
+use crate::tip::Tipped;
 use baboon_core::review_settings::{AddOn, Loop, LoopStatus, Settings};
 use gpui::{div, prelude::*, AnyElement, Context, Div, Entity, FontWeight, SharedString, Subscription, Window};
 use serde_json::json;
@@ -375,11 +376,13 @@ fn watched(shell: &Shell, team: bool, names: &[String], cx: &mut Context<Shell>)
             line()
                 .child(icon("person").flex_none().size(pt(13.0)).text_color(palette.secondary()))
                 .child(div().flex_1().min_w_0().truncate().child(name.clone()))
-                .child(icon_button(palette, SharedString::from(format!("review-unwatch-{team}-{name}")), "minus", 12.0).on_click(
-                    cx.listener(move |this, _, window, cx| {
-                        this.run(Act::ReviewPane(ReviewPaneAct::Unwatch { team, name: gone.clone() }), window, cx)
-                    }),
-                ))
+                .child(
+                    icon_button(palette, SharedString::from(format!("review-unwatch-{team}-{name}")), "minus", 12.0)
+                        .tip(palette, "Stop watching")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.run(Act::ReviewPane(ReviewPaneAct::Unwatch { team, name: gone.clone() }), window, cx)
+                        })),
+                )
                 .into_any_element(),
         );
     }
@@ -452,9 +455,13 @@ fn instruction(shell: &Shell, one: &AddOn, cx: &mut Context<Shell>) -> AnyElemen
                             this.run(Act::ReviewPane(ReviewPaneAct::InstructionDefault(by_default.clone())), window, cx)
                         })),
                 )
-                .child(icon_button(palette, SharedString::from(format!("review-remove-{}", one.id)), "x", 11.0).on_click(cx.listener(
-                    move |this, _, window, cx| this.run(Act::ReviewPane(ReviewPaneAct::RemoveInstruction(remove.clone())), window, cx),
-                ))),
+                .child(
+                    icon_button(palette, SharedString::from(format!("review-remove-{}", one.id)), "x", 11.0)
+                        .tip(palette, "Remove this instruction")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.run(Act::ReviewPane(ReviewPaneAct::RemoveInstruction(remove.clone())), window, cx)
+                        })),
+                ),
         )
         .children(fields.map(|(_, text)| field_box(palette, text).flex_none().w_full()))
         .into_any_element()
@@ -490,6 +497,7 @@ fn loop_row(shell: &Shell, one: &Loop, cx: &mut Context<Shell>) -> AnyElement {
                 .into_any_element()
         } else {
             icon_button(palette, SharedString::from(format!("review-loop-forget-{}", one.id)), "x", 11.0)
+                .tip(palette, "Forget this loop")
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.run(Act::ReviewPane(ReviewPaneAct::ForgetLoop(id.clone())), window, cx)),
                 )

@@ -45,6 +45,7 @@ pub mod terminal;
 pub mod terminal_chooser;
 pub mod theme;
 pub mod tickets_pane;
+pub mod tip;
 pub mod topbar;
 pub mod workbench;
 

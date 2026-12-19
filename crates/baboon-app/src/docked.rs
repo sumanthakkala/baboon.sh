@@ -12,6 +12,7 @@ use crate::icons::icon;
 use crate::menu::MenuItem;
 use crate::shell::{Act, Shell};
 use crate::theme::pt;
+use crate::tip::Tipped;
 use baboon_core::docked::{Edge, Entry, Layout, Settings};
 use baboon_core::windows::Rect;
 use gpui::{canvas, div, prelude::*, px, AnyElement, Bounds, Context, Div, FontWeight, MouseButton, Pixels, SharedString, Window};
@@ -387,12 +388,21 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     row = row
         .child(
             icon_button(palette, "docked-add", "plus", 26.0)
+                .tip(palette, "Dock an app…")
                 .on_click(cx.listener(|this, _, window, cx| this.run(Act::Docked(DockedAct::Choose), window, cx))),
         )
         .child(div().flex_1())
         .children(settings.selected().map(|app| div().text_size(pt(12.0)).text_color(palette.secondary()).child(app.name.clone())))
         .child(
             icon_button(palette, "docked-lock", if locked { "lock" } else { "circle" }, 26.0)
+                .tip(
+                    palette,
+                    if locked {
+                        "Locked: docked windows are kept in place\nClick to unlock"
+                    } else {
+                        "Unlocked: windows stay where you put them\nClick to lock them to the layout"
+                    },
+                )
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Docked(DockedAct::Lock(!locked)), window, cx))),
         );
     // The area's place in the window is read where it is drawn, for the real windows.

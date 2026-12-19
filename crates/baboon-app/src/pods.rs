@@ -8,6 +8,7 @@ use crate::icons::icon;
 use crate::menu::MenuItem;
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
+use crate::tip::Tipped;
 use baboon_core::models::{Pod, PodMember, Project, WorktreeStatus};
 use baboon_core::pods_page::{self, Arrangement, PodKind, PodSort, ProjectScope};
 use gpui::{div, prelude::*, AnyElement, Context, Div, FontWeight, MouseButton, SharedString, Stateful, Window};
@@ -481,27 +482,37 @@ fn tile(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
         )
         // What every session in the pod's worktrees has spent.
         .children(crate::indicators::spend_label(palette, &crate::indicators::spend_in(shell, &member_paths), 11.5))
-        .child(icon_button(palette, SharedString::from(format!("tile-cursor-{slug}")), "code", 13.0).on_click(cx.listener({
-            let paths = member_paths.clone();
-            move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.run(Act::OpenInCursor(paths.clone()), window, cx);
-            }
-        })))
-        .child(icon_button(palette, SharedString::from(format!("tile-terminal-{slug}")), "terminal", 13.0).on_click(cx.listener({
-            let paths = member_paths.clone();
-            move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.run(Act::OpenInTerminal(paths.clone()), window, cx);
-            }
-        })))
-        .child(icon_button(palette, SharedString::from(format!("tile-more-{slug}")), "more", 14.0).on_click(cx.listener(
-            move |this, _, window, cx| {
-                cx.stop_propagation();
-                let Some(items) = this.pod(pin_project, &pin_slug).map(|pod| crate::pod_menu::pod(this, pod)) else { return };
-                this.open_menu(window.mouse_position(), items, cx);
-            },
-        )));
+        .child(
+            icon_button(palette, SharedString::from(format!("tile-cursor-{slug}")), "code", 13.0)
+                .tip(palette, "Open the pod in Cursor")
+                .on_click(cx.listener({
+                    let paths = member_paths.clone();
+                    move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.run(Act::OpenInCursor(paths.clone()), window, cx);
+                    }
+                })),
+        )
+        .child(
+            icon_button(palette, SharedString::from(format!("tile-terminal-{slug}")), "terminal", 13.0)
+                .tip(palette, "Open a terminal in each worktree")
+                .on_click(cx.listener({
+                    let paths = member_paths.clone();
+                    move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.run(Act::OpenInTerminal(paths.clone()), window, cx);
+                    }
+                })),
+        )
+        .child(
+            icon_button(palette, SharedString::from(format!("tile-more-{slug}")), "more", 14.0).tip(palette, "More for this pod").on_click(
+                cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    let Some(items) = this.pod(pin_project, &pin_slug).map(|pod| crate::pod_menu::pod(this, pod)) else { return };
+                    this.open_menu(window.mouse_position(), items, cx);
+                }),
+            ),
+        );
 
     let (menu_project, menu_slug) = (project, slug.clone());
     card(palette, 14.0)

@@ -10,6 +10,7 @@ use crate::input::{InputEvent, TextInput};
 use crate::menu::MenuItem;
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
+use crate::tip::Tipped;
 use baboon_core::panes::Page;
 use baboon_core::pods_page::ProjectScope;
 use baboon_core::routines::{Mode, Routine, Zone};
@@ -569,10 +570,12 @@ fn routine_card(shell: &Shell, row: &Row, cx: &mut Context<Shell>) -> AnyElement
         .child(div().text_size(pt(11.0)).text_color(palette.tertiary()).child(last))
         .child(
             icon_button(palette, format!("routine-edit-{id}"), "gear", 22.0)
+                .tip(palette, "Edit this routine…")
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Routines(RoutinesAct::Edit(id)), window, cx))),
         )
         .child(
             icon_button(palette, format!("routine-more-{id}"), "more", 22.0)
+                .tip(palette, "More for this routine")
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Routines(RoutinesAct::Menu(id)), window, cx))),
         );
     card(palette, 14.0)

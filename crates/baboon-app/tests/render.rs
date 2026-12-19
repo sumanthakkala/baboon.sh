@@ -293,6 +293,23 @@ impl Driven {
         }
     }
 
+    /// Rests the pointer at a point for as long as a tooltip takes to show.
+    fn hover(&mut self, x: f32, y: f32) {
+        let position = gpui::point(px(x), px(y));
+        self.settle();
+        self.cx
+            .update_window(self.window.into(), |_, window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position, pressed_button: None, modifiers: Default::default() }),
+                    cx,
+                );
+            })
+            .unwrap();
+        self.settle();
+        self.cx.advance_clock(baboon_app::tip::DELAY + std::time::Duration::from_millis(50));
+        self.settle();
+    }
+
     fn click(&mut self, x: f32, y: f32) {
         self.press(x, y, gpui::MouseButton::Left);
     }
@@ -3468,6 +3485,9 @@ fn clicks_open_a_pod_switch_scope_and_pick_from_a_menu() {
     assert_eq!(window.read(|shell| shell.snapshot.scope), ProjectScope::All);
     window.click(70.0, 98.0);
     assert_eq!(window.read(|shell| shell.snapshot.scope), ProjectScope::Current);
+    // The pointer rested on the Settings gear: a tooltip says what it is and its key.
+    window.hover(1252.0, 22.0);
+    window.picture("tooltip");
     // The sort menu: open it, pick the second entry.
     window.click(1100.0, 98.0);
     assert!(window.read(|shell| shell.menu.is_some()));

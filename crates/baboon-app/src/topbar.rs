@@ -7,6 +7,7 @@ use crate::icons::icon;
 use crate::menu::MenuItem;
 use crate::shell::{Act, Shell};
 use crate::theme::pt;
+use crate::tip::Tipped;
 use baboon_core::window::{self as selection, MainView};
 use gpui::{div, prelude::*, px, Context, Div, FontWeight, MouseButton, SharedString, Window};
 
@@ -65,6 +66,7 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
     let project_name = shell.snapshot.selected().map(|project| project.name.clone()).unwrap_or_else(|| "Baboon.sh".to_string());
     let project = div()
         .id("project-switcher")
+        .tip(palette, "Switch project\nEdit this one, or make a new one")
         .flex()
         .flex_none()
         .items_center()
@@ -117,6 +119,7 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
         };
         switcher = switcher.child(
             segment(palette, &one, folds, 26.0)
+                .tip(palette, if folds { view.title() } else { "" })
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::ShowMainView(view), window, cx)))
                 .on_mouse_down(
                     gpui::MouseButton::Right,
@@ -140,6 +143,7 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
     if has_filter && tight {
         actions = actions.child(
             icon_button(palette, "filter-button", "search", 15.0)
+                .tip(palette, "Filter this page\n⌘F")
                 .on_click(cx.listener(|this, _, window, cx| this.run(Act::FocusFilter, window, cx))),
         );
     } else if has_filter {
@@ -176,6 +180,7 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
     actions = actions.child(
         div()
             .id("zoom-badge")
+            .tip(palette, "Zoom\n⌘+ and ⌘− step it, ⌘0 is actual size")
             .flex()
             .flex_none()
             .items_center()
@@ -218,6 +223,7 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
         let menu_root = root.clone();
         actions = actions.child(
             icon_button(palette, "terminal-button", "terminal", 16.0)
+                .tip(palette, "Open a terminal at the project root\nRight-click for other terminals")
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenInTerminal(vec![root.clone()]), window, cx)))
                 .on_mouse_down(
                     MouseButton::Right,
@@ -228,23 +234,26 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
                 ),
         );
     }
-    actions = actions
-        .child(
-            icon_button(palette, "theme-button", "brush", 16.0)
-                .on_click(cx.listener(|this, _, window, cx| this.run(Act::CycleTheme, window, cx))),
-        )
-        .child(
-            icon_button(palette, "palette-button", "command", 16.0)
-                .on_click(cx.listener(|this, _, window, cx| this.run(Act::Jump(crate::jump::JumpAct::Toggle), window, cx))),
-        )
-        .child(
-            icon_button(palette, "refresh-button", "refresh", 15.0)
-                .on_click(cx.listener(|this, _, window, cx| this.run(Act::Refresh, window, cx))),
-        )
-        .child(
-            icon_button(palette, "settings-button", "gear", 16.0)
-                .on_click(cx.listener(|this, _, window, cx| this.run(Act::Settings(crate::settings::SettingsAct::Open(None)), window, cx))),
-        );
+    actions =
+        actions
+            .child(
+                icon_button(palette, "theme-button", "brush", 16.0)
+                    .tip(palette, "Next theme\nEvery theme is in Settings → Appearance")
+                    .on_click(cx.listener(|this, _, window, cx| this.run(Act::CycleTheme, window, cx))),
+            )
+            .child(
+                icon_button(palette, "palette-button", "command", 16.0)
+                    .tip(palette, "Go to anything\n⌘K")
+                    .on_click(cx.listener(|this, _, window, cx| this.run(Act::Jump(crate::jump::JumpAct::Toggle), window, cx))),
+            )
+            .child(
+                icon_button(palette, "refresh-button", "refresh", 15.0)
+                    .tip(palette, "Refresh\nWorktrees, new repositories, pull requests, windows · ⌘R")
+                    .on_click(cx.listener(|this, _, window, cx| this.run(Act::Refresh, window, cx))),
+            )
+            .child(icon_button(palette, "settings-button", "gear", 16.0).tip(palette, "Settings\n⌘,").on_click(
+                cx.listener(|this, _, window, cx| this.run(Act::Settings(crate::settings::SettingsAct::Open(None)), window, cx)),
+            ));
 
     div()
         .flex()
