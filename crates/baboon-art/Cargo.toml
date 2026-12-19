@@ -1,0 +1,16 @@
+[package]
+name = "baboon-art"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "baboon-art"
+path = "src/main.rs"
+
+[dependencies]
+tiny-skia = "0.12"

@@ -1,3 +1,6 @@
 target/
 .DS_Store
 build.noindex/
+vendor/
+dist/
+resources/AppIcon.iconset/

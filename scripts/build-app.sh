@@ -9,6 +9,9 @@
 #                            self-signed one; ad-hoc when it is not in the keychain)
 #   BABOON_REQUIRE_IDENTITY=1
 #                            fail instead of falling back to ad-hoc signing
+#   BABOON_UNIVERSAL=1       build arm64 and x86_64 and join them, so Intel Macs can run it
+#                            (needs both targets: rustup target add aarch64-apple-darwin x86_64-apple-darwin)
+#   BABOON_HARDENED=1        sign with the hardened runtime (always on with a Developer ID)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -37,8 +40,26 @@ else
   PROFILE=()
   BIN_DIR="target/debug"
 fi
-echo "▸ cargo build ${PROFILE[*]:-} (baboon-app, baboon)"
-cargo build "${PROFILE[@]}" -p baboon-app -p baboon-cli 2>&1 | tail -n 5
+if [[ "${BABOON_UNIVERSAL:-0}" == "1" ]]; then
+  for target in aarch64-apple-darwin x86_64-apple-darwin; do
+    if ! rustup target list --installed 2>/dev/null | grep -qx "$target"; then
+      echo "a universal build needs the $target target: rustup target add $target" >&2
+      exit 1
+    fi
+    echo "▸ cargo build ${PROFILE[*]:-} --target $target (baboon-app, baboon)"
+    cargo build "${PROFILE[@]}" --target "$target" -p baboon-app -p baboon-cli 2>&1 | tail -n 5
+  done
+  JOINED="target/universal/${CONFIG}"
+  mkdir -p "$JOINED"
+  for bin in baboon-app baboon; do
+    lipo -create "target/aarch64-apple-darwin/${BIN_DIR#target/}/$bin" "target/x86_64-apple-darwin/${BIN_DIR#target/}/$bin" -output "$JOINED/$bin"
+  done
+  BIN_DIR="$JOINED"
+  echo "▸ joined: $(lipo -archs "$BIN_DIR/baboon-app")"
+else
+  echo "▸ cargo build ${PROFILE[*]:-} (baboon-app, baboon)"
+  cargo build "${PROFILE[@]}" -p baboon-app -p baboon-cli 2>&1 | tail -n 5
+fi
 
 echo "▸ assembling $APP"
 rm -rf "$APP"
@@ -51,24 +72,46 @@ cp resources/Info.plist "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $(git rev-list --count HEAD 2>/dev/null || echo 1)" "$APP/Contents/Info.plist"
 cp resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp resources/MenuBarIcon*.png "$APP/Contents/Resources/"
+# The file tree's icons: the Material Icon Theme (vendored by scripts/fetch-file-icons.sh).
+# Without it — a build with no network — the tree falls back to the app's own glyphs.
+if ./scripts/fetch-file-icons.sh; then
+  mkdir -p "$APP/Contents/Resources/file-icons"
+  cp -R vendor/file-icons/icons "$APP/Contents/Resources/file-icons/icons"
+  cp vendor/file-icons/material-icons.json "$APP/Contents/Resources/file-icons/material-icons.json"
+  cp vendor/file-icons/LICENSE "$APP/Contents/Resources/file-icons/LICENSE"
+else
+  echo "  (file icons could not be fetched; building without them)"
+fi
 echo -n "APPL????" > "$APP/Contents/PkgInfo"
 echo "  version $VERSION, architectures: $(lipo -archs "$APP/Contents/MacOS/baboon-app")"
 
 # Signing. macOS ties the Accessibility grant (Docked Apps) to the app's designated requirement:
 # with a named identity it survives rebuilds; ad-hoc it is a hash of the binary, so every
 # rebuild needs the grant again.
+# The signing keychain joins the search list only while this script signs (see signing-keychain.sh).
+source "$(dirname "$0")/signing-keychain.sh"
+signing_keychain_enter
 IDENTITY="${BABOON_SIGN_IDENTITY:-Baboon.sh Signing}"
+typeset -a SIGN_FLAGS
+SIGN_FLAGS=(--force)
+if [[ "$IDENTITY" == "Developer ID Application"* ]]; then
+  # Notarization requires the hardened runtime and a secure timestamp.
+  SIGN_FLAGS+=(--options runtime --timestamp)
+elif [[ "${BABOON_HARDENED:-0}" == "1" ]]; then
+  SIGN_FLAGS+=(--options runtime)
+fi
 if security find-identity -v -p codesigning 2>/dev/null | grep -q "$IDENTITY"; then
-  codesign --force --sign "$IDENTITY" --identifier sh.baboon.app.rust.baboon "$APP/Contents/MacOS/baboon"
-  codesign --force --sign "$IDENTITY" --identifier sh.baboon.app.rust "$APP"
-  echo "▸ signed with \"$IDENTITY\""
+  codesign "${SIGN_FLAGS[@]}" --sign "$IDENTITY" --identifier sh.baboon.app.rust.baboon "$APP/Contents/MacOS/baboon"
+  codesign "${SIGN_FLAGS[@]}" --sign "$IDENTITY" --identifier sh.baboon.app.rust "$APP"
+  echo "▸ signed with \"$IDENTITY\"${SIGN_FLAGS[(r)runtime]:+ (hardened runtime)}"
 elif [[ "${BABOON_REQUIRE_IDENTITY:-0}" == "1" ]]; then
-  echo "signing identity \"$IDENTITY\" not found; refusing to make an ad-hoc build." >&2
+  echo "signing identity \"$IDENTITY\" not found; refusing to ship an ad-hoc build (it would reset every recipient's Accessibility grant)." >&2
+  echo "run scripts/make-signing-cert.sh (or import the shared identity), or set BABOON_SIGN_IDENTITY." >&2
   exit 1
 else
   codesign --force --sign - --identifier sh.baboon.app.rust.baboon "$APP/Contents/MacOS/baboon"
   codesign --force --sign - --identifier sh.baboon.app.rust "$APP"
-  echo "▸ signed ad-hoc"
+  echo "▸ signed ad-hoc (run scripts/make-signing-cert.sh once to keep Accessibility across rebuilds)"
 fi
 codesign --verify --strict --deep "$APP"
 

@@ -444,6 +444,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "baboon-art"
+version = "0.8.3"
+dependencies = [
+ "tiny-skia",
+]
+
+[[package]]
 name = "baboon-cli"
 version = "0.8.3"
 dependencies = [

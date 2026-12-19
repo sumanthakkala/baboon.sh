@@ -1,0 +1,58 @@
+Baboon.sh — install notes
+============================
+
+0. The fast way, with no dialogs at all, if you have the GitHub CLI
+   (brew install gh, then gh auth login): skip this disk image and run, in
+   Terminal,
+
+     gh api -H 'Accept: application/vnd.github.raw' repos/sumanthakkala/baboon.sh/contents/scripts/install.sh | sh
+
+   It downloads the latest release straight from GitHub, checks it, puts the
+   app in Applications and opens it. The "Apple could not verify" dialog
+   below never appears, because macOS only shows it for files a browser,
+   Slack or AirDrop saved, and the GitHub CLI is none of those. Steps 1
+   and 2 are for the drag-and-drop way.
+
+1. Drag "Baboon.sh" onto the "Applications" shortcut next to it.
+
+2. First launch, once per Mac. Baboon.sh is signed with a self-signed
+   certificate rather than an Apple Developer ID and is not notarized, so
+   macOS refuses the first launch with:
+
+     "Baboon.sh" Not Opened — Apple could not verify "Baboon.sh" is
+     free of malware that may harm your Mac…
+
+   Get past it like this:
+
+     a) Double-click Baboon.sh in Applications and click "Done" in that
+        dialog (not "Move to Trash").
+     b) Open System Settings → Privacy & Security and scroll down to
+        Security. It says "Baboon.sh" was blocked to protect your Mac.
+        Click "Open Anyway", confirm with your password or Touch ID, and
+        click "Open Anyway" once more in the dialog that follows.
+
+   Right-click → Open does NOT work for this on macOS 15 and later; only
+   that button in System Settings does. If you would rather use Terminal,
+   this removes the download quarantine flag and skips both dialogs:
+
+     xattr -dr com.apple.quarantine "/Applications/Baboon.sh.app"
+
+   The first launch then takes 10–20 seconds before the window appears
+   while macOS scans the app; every launch after that is instant. Updates
+   install from inside the app (Settings → Updates) and never ask again.
+
+3. In the app:
+   - Create a project: pick the folder that contains your repositories.
+   - Allow Accessibility (banner → Grant…, switch it on, Re-check). This
+     lets the app read Cursor's window titles, minimize/restore its windows
+     and open a terminal in them.
+   - Connect Linear (banner → paste a personal API key → Connect). The key
+     is verified and stored in your login keychain, readable by every
+     version of the app without a prompt.
+   - Optional: updates, pull request badges and Git Ops read GitHub as you.
+     Run `gh auth login` once, or paste a token in Settings → Updates.
+
+Everything the app stores lives in ~/Library/Application Support/Baboon.sh Rust/
+and your login keychain. What it reads on this Mac and which services it
+contacts is listed under "Privacy" in the README:
+https://github.com/sumanthakkala/baboon.sh#privacy

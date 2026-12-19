@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/baboon-ipc", "crates/baboon-core", "crates/baboon-server", "crates/baboon-cli", "crates/baboon-app"]
+members = ["crates/baboon-ipc", "crates/baboon-core", "crates/baboon-server", "crates/baboon-cli", "crates/baboon-app", "crates/baboon-art"]
 
 [workspace.package]
 version = "0.8.3"
