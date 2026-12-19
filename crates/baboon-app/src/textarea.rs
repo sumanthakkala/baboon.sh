@@ -233,6 +233,8 @@ pub struct TextArea {
     pub markdown: bool,
     /// The most rows shown before the field scrolls.
     pub max_rows: usize,
+    /// Copied files and pictures pasted here are handed on (`AreaEvent`) rather than dropped.
+    pub takes_files: bool,
     selected: Range<usize>,
     reversed: bool,
     marked: Option<Range<usize>>,
@@ -247,6 +249,19 @@ pub struct TextArea {
 
 impl EventEmitter<InputEvent> for TextArea {}
 
+/// What the field hands on rather than taking as text.
+#[derive(Clone, Debug)]
+pub enum AreaEvent {
+    /// Copied files were pasted.
+    Files(Vec<std::path::PathBuf>),
+    /// A copied picture was pasted, with no words beside it.
+    Picture(gpui::Image),
+    /// Up was pressed in an empty field.
+    UpWhenEmpty,
+}
+
+impl EventEmitter<AreaEvent> for TextArea {}
+
 impl TextArea {
     pub fn new(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> TextArea {
         TextArea {
@@ -256,6 +271,7 @@ impl TextArea {
             inks: Inks::default(),
             markdown: true,
             max_rows: 12,
+            takes_files: false,
             selected: 0..0,
             reversed: false,
             marked: None,
@@ -388,6 +404,10 @@ impl TextArea {
     }
 
     fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
+        if self.content.is_empty() {
+            cx.emit(AreaEvent::UpWhenEmpty);
+            return;
+        }
         let to = self.vertical(false);
         self.move_to(to, window, cx);
     }
@@ -511,7 +531,32 @@ impl TextArea {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+        let Some(item) = cx.read_from_clipboard() else { return };
+        // Copied files and pictures are handed on, to be attached; anything else is text.
+        if self.takes_files {
+            let files: Vec<std::path::PathBuf> = item
+                .entries
+                .iter()
+                .filter_map(|entry| match entry {
+                    gpui::ClipboardEntry::ExternalPaths(paths) => Some(paths.paths().to_vec()),
+                    _ => None,
+                })
+                .flatten()
+                .collect();
+            if !files.is_empty() {
+                cx.emit(AreaEvent::Files(files));
+                return;
+            }
+            let picture = item.entries.iter().find_map(|entry| match entry {
+                gpui::ClipboardEntry::Image(image) => Some(image.clone()),
+                _ => None,
+            });
+            if let Some(picture) = picture.filter(|_| item.text().is_none_or(|text| text.is_empty())) {
+                cx.emit(AreaEvent::Picture(picture));
+                return;
+            }
+        }
+        if let Some(text) = item.text() {
             // The lines are kept; a Windows line break is one break.
             self.replace_text_in_range(None, &text.replace("\r\n", "\n").replace('\r', "\n"), window, cx);
         }

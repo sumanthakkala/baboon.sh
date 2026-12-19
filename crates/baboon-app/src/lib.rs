@@ -33,6 +33,8 @@ pub mod menubar;
 #[cfg(target_os = "macos")]
 pub mod menubar_native;
 pub mod pane_drag;
+#[cfg(target_os = "macos")]
+pub mod pasteboard_native;
 pub mod pod_menu;
 pub mod pods;
 pub mod process;
@@ -48,6 +50,7 @@ pub mod session_acts;
 pub mod settings;
 pub mod sheets;
 pub mod shell;
+pub mod stash_thumbs;
 pub mod store;
 pub mod tabstrip;
 pub mod terminal;

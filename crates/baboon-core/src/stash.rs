@@ -402,6 +402,16 @@ impl Record {
     }
 }
 
+/// Copies an attachment back out to where it was asked for (Save As): a file as a file, a
+/// folder with what is in it. Never over something already there.
+pub fn save_copy(source: &Path, target: &Path) -> Result<(), String> {
+    if target.symlink_metadata().is_ok() {
+        return Err(format!("“{}” is already there.", target.file_name().unwrap_or_default().to_string_lossy()));
+    }
+    let done = if source.is_dir() { copy_folder(source, target) } else { std::fs::copy(source, target).map(|_| ()) };
+    done.map_err(|error| format!("It could not be saved: {error}"))
+}
+
 fn copy_folder(source: &Path, target: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(target)?;
     for entry in std::fs::read_dir(source)? {
@@ -543,6 +553,80 @@ pub fn exif_orientation(data: &[u8]) -> Option<u16> {
         at += 2 + length;
     }
     None
+}
+
+// MARK: The thread
+
+/// What the thread lists, in order: the introduction at the very beginning, a way to earlier
+/// messages when some are held back, a divider per day, and the messages — each marked whether
+/// it continues the run above it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ThreadRow<'a> {
+    Intro,
+    /// How many messages are held back above.
+    Earlier(usize),
+    /// The first moment of a day.
+    Day(f64),
+    Message {
+        message: &'a Message,
+        continued: bool,
+    },
+}
+
+/// Slack folds a message into the one before when it follows within five minutes.
+pub const RUN_GAP: f64 = 5.0 * 60.0;
+
+/// How many of the latest messages are laid out at first, and how many more each time the top
+/// is asked for.
+pub const THREAD_PAGE: usize = 150;
+
+pub fn thread_rows<'a>(messages: &[&'a Message], limit: usize, calendar: crate::usage::Calendar) -> Vec<ThreadRow<'a>> {
+    let shown = &messages[messages.len().saturating_sub(limit)..];
+    let mut out = vec![if shown.len() == messages.len() { ThreadRow::Intro } else { ThreadRow::Earlier(messages.len() - shown.len()) }];
+    let mut previous: Option<&Message> = None;
+    for message in shown.iter().copied() {
+        let day = calendar.start_of_day(message.date);
+        let new_day = previous.is_none_or(|before| calendar.start_of_day(before.date) != day);
+        if new_day {
+            out.push(ThreadRow::Day(day));
+        }
+        let continued = !new_day && previous.is_some_and(|before| message.date - before.date < RUN_GAP);
+        out.push(ThreadRow::Message { message, continued });
+        previous = Some(message);
+    }
+    out
+}
+
+/// "Today", "Yesterday", "Monday, September 21st" — and the year when it is not this one.
+pub fn day_title(day: f64, now: f64, calendar: crate::usage::Calendar) -> String {
+    let (that, today) = (calendar.start_of_day(day), calendar.start_of_day(now));
+    if that == today {
+        return "Today".to_string();
+    }
+    if that == calendar.add_days(today, -1) {
+        return "Yesterday".to_string();
+    }
+    let ((year, month, number), (this_year, _, _)) = (calendar.year_month_day(day), calendar.year_month_day(now));
+    let suffix = match (number % 100, number % 10) {
+        (11..=13, _) => "th",
+        (_, 1) => "st",
+        (_, 2) => "nd",
+        (_, 3) => "rd",
+        _ => "th",
+    };
+    // Sakamoto: the day of the week of a date, Sunday 0.
+    const SHIFT: [i64; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let y = if month < 3 { year - 1 } else { year };
+    let weekday = (y + y / 4 - y / 100 + y / 400 + SHIFT[(month - 1).clamp(0, 11) as usize] + number).rem_euclid(7);
+    let mut title = format!(
+        "{}, {} {number}{suffix}",
+        crate::zones::WEEKDAYS[weekday as usize],
+        crate::zones::MONTHS[(month - 1).clamp(0, 11) as usize]
+    );
+    if year != this_year {
+        title.push_str(&format!(", {year}"));
+    }
+    title
 }
 
 /// What a picture pasted with no name is called: "Pasted image 2026-09-10 at 18.05.28.png",
@@ -704,6 +788,20 @@ impl Stash {
         self.store.discard(attachment);
     }
 
+    /// Stashes a picture's bytes (a screenshot on the clipboard) as a message of its own.
+    pub fn stash_data(&mut self, data: &[u8], name: &str, now: f64) -> bool {
+        match self.store.import_data(data, name) {
+            Ok(attachment) => {
+                self.add(Message::new("", vec![attachment], now));
+                true
+            }
+            Err(error) => {
+                self.error_message = Some(error);
+                false
+            }
+        }
+    }
+
     /// Stashes copied files as a message of their own. False when none could be kept.
     pub fn stash_files(&mut self, paths: &[PathBuf], now: f64) -> bool {
         let mut attachments = Vec::new();
@@ -724,6 +822,35 @@ impl Stash {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_thread_groups_runs_and_marks_days() {
+        let calendar = crate::usage::Calendar::Fixed(0);
+        let day = 1_700_000_000.0;
+        let said = |text: &str, at: f64| Message::new(text, Vec::new(), at);
+        let messages = [said("a", day), said("b", day + 60.0), said("c", day + 60.0 + RUN_GAP + 1.0), said("d", day + 86_400.0)];
+        let all: Vec<&Message> = messages.iter().collect();
+        let shape: Vec<String> = thread_rows(&all, 10, calendar)
+            .iter()
+            .map(|row| match row {
+                ThreadRow::Intro => "intro".to_string(),
+                ThreadRow::Earlier(hidden) => format!("earlier {hidden}"),
+                ThreadRow::Day(_) => "day".to_string(),
+                ThreadRow::Message { message, continued } => format!("{}{}", message.text, if *continued { "+" } else { "" }),
+            })
+            .collect();
+        assert_eq!(shape, ["intro", "day", "a", "b+", "c", "day", "d"]);
+        assert_eq!(thread_rows(&all, 2, calendar).first(), Some(&ThreadRow::Earlier(2)), "held back");
+        assert_eq!(thread_rows(&[], 2, calendar), [ThreadRow::Intro]);
+
+        // 2026-09-21 is a Monday; 2026-12-01, 2024-01-03 and 2026-11-12 as seconds since 1970.
+        let (sept21, dec1, jan3, nov12) = (1_789_948_800.0, 1_796_083_200.0, 1_704_240_000.0, 1_794_441_600.0);
+        assert_eq!(day_title(sept21, dec1, calendar), "Monday, September 21st");
+        assert_eq!(day_title(jan3, sept21, calendar), "Wednesday, January 3rd, 2024");
+        assert_eq!(day_title(nov12, sept21, calendar), "Thursday, November 12th");
+        assert_eq!(day_title(sept21 + 3_600.0, sept21 + 80_000.0, calendar), "Today");
+        assert_eq!(day_title(sept21 - 10.0, sept21 + 80_000.0, calendar), "Yesterday");
+    }
 
     struct Scratch(PathBuf);
 

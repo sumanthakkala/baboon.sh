@@ -4289,3 +4289,104 @@ fn the_stash_composer_takes_lines_and_slacks_formats() {
     assert_eq!(text(&mut window), "");
     window.picture("composer-sent");
 }
+
+#[test]
+fn the_stash_thread_groups_runs_pages_back_and_hands_things_back_out() {
+    use baboon_app::grotto::GrottoAct;
+    use baboon_core::stash::{Message, THREAD_PAGE};
+    let (mut api, base) = live_project("thread");
+    // A picture and a file to keep, and a long history: two days, runs within five minutes.
+    let picture = base.join("chart.png");
+    image::RgbaImage::from_fn(900, 500, |x, y| image::Rgba([(x / 4) as u8, (y / 2) as u8, 160, 255])).save(&picture).unwrap();
+    let notes = base.join("notes.txt");
+    std::fs::write(&notes, "kept\n").unwrap();
+    let now = 1_790_000_000.0;
+    {
+        let stash = api.engine.stash.as_mut().expect("the stash is on");
+        stash.load_if_needed(now);
+        for index in 0..(THREAD_PAGE + 20) {
+            stash.add(Message::new(&format!("older note {index}"), Vec::new(), now - 200_000.0 + index as f64 * 400.0));
+        }
+        stash.add(Message::new("the **plan** for today", Vec::new(), now - 900.0));
+        stash.add(Message::new("and a follow-up, a minute later", Vec::new(), now - 840.0));
+        stash.attach(std::slice::from_ref(&picture));
+        stash.draft = "the chart".into();
+        stash.send(now - 100.0);
+        stash.attach(std::slice::from_ref(&notes));
+        stash.send(now - 60.0);
+    }
+    let mut window = Driven::open_live(1100.0, 800.0, api);
+    window.update(|shell, _| shell.grotto.now = Some(now));
+    window.run(baboon_app::Act::ShowMainView(MainView::Grotto));
+    window.until("the stash to be read", |shell| shell.grotto.board.loaded && shell.grotto.board.messages.len() == THREAD_PAGE + 24);
+    // The picture in view is decoded off the interface's thread, scaled down, and kept.
+    window.until("the thumbnail", |shell| shell.grotto.thumbs.borrow().len() == 1);
+    assert!(window.read(|shell| shell.grotto.thumbs.borrow().cost()) <= 720 * 400 * 4);
+    window.picture("stash-thread");
+    // Earlier messages are held back a page at a time.
+    assert_eq!(window.read(|shell| shell.grotto.earlier), 0);
+    window.run(baboon_app::Act::Grotto(GrottoAct::ShowEarlier));
+    assert_eq!(window.read(|shell| shell.grotto.earlier), THREAD_PAGE);
+    // Copy hands back the words and the files; the button shows a tick for a moment.
+    let (plan, chart, file) = window.read(|shell| {
+        let messages = &shell.grotto.board.messages;
+        let count = messages.len();
+        (messages[count - 4].id, messages[count - 2].clone(), messages[count - 1].clone())
+    });
+    window.run(baboon_app::Act::Grotto(GrottoAct::Copy(chart.id)));
+    let handed = window.read(|shell| (shell.grotto.copied, shell.grotto.handed_back.last().cloned().unwrap()));
+    assert_eq!((handed.0, handed.1 .0.as_str(), handed.1 .1.len()), (Some(chart.id), "the chart", 1));
+    assert!(handed.1 .1[0].ends_with("chart.png"));
+    window.run(baboon_app::Act::Grotto(GrottoAct::CopyTextOnly(chart.id)));
+    assert!(window.read(|shell| shell.grotto.handed_back.last().unwrap().1.is_empty()));
+    // A message with words and files offers both copies; an attachment has a menu of its own.
+    window.run(baboon_app::Act::Grotto(GrottoAct::Menu(chart.id)));
+    assert_eq!(window.read(|shell| shell.menu.as_ref().map(|menu| menu.items.len())), Some(6));
+    window.run(baboon_app::Act::DismissMenu);
+    window.run(baboon_app::Act::Grotto(GrottoAct::AttachmentMenu(file.attachments[0].id)));
+    assert_eq!(
+        window.read(|shell| shell.menu.as_ref().map(|menu| menu.items.iter().map(|item| item.title().to_string()).collect::<Vec<_>>())),
+        Some(vec!["Open".to_string(), "Save As…".into(), String::new(), "Reveal in Finder".into(), "Copy Path".into()])
+    );
+    window.run(baboon_app::Act::DismissMenu);
+    // Save As copies the file out, and never over what is there.
+    let saved = base.join("saved-notes.txt");
+    window.run(baboon_app::Act::Grotto(GrottoAct::SaveTo { id: file.attachments[0].id, path: saved.clone() }));
+    window.until("the copy", |_| saved.exists());
+    assert_eq!(std::fs::read_to_string(&saved).unwrap(), "kept\n");
+    window.run(baboon_app::Act::Grotto(GrottoAct::SaveTo { id: file.attachments[0].id, path: saved.clone() }));
+    window.until("the refusal", |shell| shell.grotto.board.problem.as_deref().is_some_and(|problem| problem.contains("already there")));
+    window.run(baboon_app::Act::Grotto(GrottoAct::DismissProblem));
+    // Pinned only: the head's button lists the pinned messages alone.
+    window.run(baboon_app::Act::Grotto(GrottoAct::Pin { id: plan, pinned: true }));
+    window.until("the pin", |shell| shell.grotto.board.messages.iter().any(|message| message.pinned));
+    window.run(baboon_app::Act::Grotto(GrottoAct::TogglePinnedOnly));
+    assert!(window.read(|shell| shell.grotto.pinned_only));
+    window.picture("stash-pinned-only");
+    window.run(baboon_app::Act::Grotto(GrottoAct::TogglePinnedOnly));
+    // Up in the empty box edits the last message with words.
+    window.click(500.0, 745.0);
+    window.keys("up");
+    assert_eq!(window.read(|shell| shell.grotto.editing), Some(chart.id));
+    window.keys("escape");
+    assert_eq!(window.read(|shell| shell.grotto.editing), None);
+    // A pasted picture rides with the draft; pasted files too.
+    let bytes = std::fs::read(&picture).unwrap();
+    window.cx.update(|cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem {
+            entries: vec![gpui::ClipboardEntry::Image(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes))],
+        })
+    });
+    window.keys("cmd-v");
+    window.until("the pasted picture", |shell| shell.grotto.board.draft.len() == 1);
+    let pasted = window.read(|shell| shell.grotto.board.draft[0].clone());
+    assert!(pasted.is_image() && pasted.name.starts_with("Pasted image ") && pasted.width == Some(900));
+    window.picture("stash-draft-picture");
+    // Deleting a message lets go of its thumbnail.
+    window.run(baboon_app::Act::Grotto(GrottoAct::Delete(chart.id)));
+    window.until("the message gone", |shell| shell.grotto.board.messages.len() == THREAD_PAGE + 23);
+    assert!(window.read(|shell| shell.grotto.thumbs.borrow().is_empty()));
+    // The hover toolbar shows over the message under the pointer.
+    window.hover(600.0, 560.0);
+    window.picture("stash-hover-toolbar");
+}

@@ -97,6 +97,7 @@ fn main() {
                     real_machine: true,
                 });
                 shell.sounds = true;
+                shell.grotto.native_clipboard = true;
                 shell.docked.desktop = Some(std::sync::Arc::new(std::sync::Mutex::new(Box::new(baboon_app::docked::Mac))));
                 shell.pulse.reader = Some(Box::new(|| Box::new(baboon_core::system::Reader::default())));
                 shell.pulse.battery_reader = Some(std::sync::Arc::new(baboon_core::bluetooth::system_profile));

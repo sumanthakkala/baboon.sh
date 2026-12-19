@@ -78,7 +78,7 @@ impl Calendar {
         }
     }
 
-    fn year_month_day(self, at: f64) -> (i64, i64, i64) {
+    pub fn year_month_day(self, at: f64) -> (i64, i64, i64) {
         match self {
             Calendar::Local => {
                 let tm = Calendar::broken(at);

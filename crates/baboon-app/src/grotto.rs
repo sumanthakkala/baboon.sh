@@ -10,16 +10,20 @@ use crate::icons::icon;
 use crate::input::{InputEvent, TextInput};
 use crate::menu::MenuItem;
 use crate::shell::{Act, Shell};
+use crate::stash_thumbs::Thumbnails;
+use crate::textarea::AreaEvent;
 use crate::textarea::{Inks, TextArea};
 use crate::theme::pt;
 use crate::tip::Tipped;
 use baboon_core::markdown_edit::Format;
 use baboon_core::panes::Target;
 use baboon_core::spaces::{Section, Space};
-use baboon_core::stash::{Attachment, Kind, Message};
+use baboon_core::stash::{Attachment, Kind, Message, ThreadRow, THREAD_PAGE};
 use gpui::Focusable;
 use gpui::{div, img, prelude::*, AnyElement, Context, Div, Entity, FontWeight, MouseButton, SharedString, Subscription, Window};
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use uuid::Uuid;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -57,6 +61,29 @@ pub enum GrottoAct {
     Keep(String),
     /// Keeps the text on the clipboard.
     StashClipboard,
+    /// Stashes a pasted picture's bytes, already a PNG, with the draft.
+    AttachPicture(Vec<u8>),
+    /// Lays out another page of earlier messages.
+    ShowEarlier,
+    /// Shows the pinned messages only, or every message again.
+    TogglePinnedOnly,
+    /// Puts a message back on the clipboard: its words, and its files as files.
+    Copy(Uuid),
+    CopyTextOnly(Uuid),
+    /// Shows a message's first file in the Finder.
+    Reveal(Uuid),
+    /// An attachment's own menu.
+    AttachmentMenu(Uuid),
+    /// Asks where, then saves a copy of an attachment there.
+    SaveAs(Uuid),
+    SaveTo {
+        id: Uuid,
+        path: PathBuf,
+    },
+    /// Edits the latest message that has words (Up in an empty box).
+    EditLast,
+    /// The head's More menu.
+    HeadMenu,
     /// A format from the bar, on what is selected in the composer.
     Format(Format),
     /// Shows or hides the formatting bar.
@@ -74,6 +101,8 @@ pub struct GrottoBoard {
     /// Where each attachment's copy is, by its id.
     pub files: std::collections::HashMap<Uuid, PathBuf>,
     pub spaces: Vec<Space>,
+    /// The stash's own folder.
+    pub folder: PathBuf,
 }
 
 #[derive(Default)]
@@ -93,6 +122,22 @@ pub struct GrottoView {
     asked: bool,
     /// The clock the times are said against; a test fixes it.
     pub now: Option<f64>,
+    /// The thread's scroll: it opens at the newest message and follows what is sent.
+    pub scroll: gpui::ScrollHandle,
+    /// The newest message the thread was last scrolled to.
+    newest: Option<Uuid>,
+    /// Only the pinned messages are listed.
+    pub pinned_only: bool,
+    /// Messages laid out beyond the first page.
+    pub earlier: usize,
+    /// The message whose Copy was just pressed: its button shows a tick for a moment.
+    pub copied: Option<Uuid>,
+    /// Decoded thumbnails of the pictures in view; see `stash_thumbs`.
+    pub thumbs: Rc<RefCell<Thumbnails>>,
+    /// Whether files go on the system's clipboard as files; only the app itself turns this on.
+    pub native_clipboard: bool,
+    /// What was put on the clipboard, the latest last: the words and the files. A test reads it.
+    pub handed_back: Vec<(String, Vec<PathBuf>)>,
 }
 
 impl GrottoView {
@@ -116,6 +161,7 @@ fn board(api: &mut baboon_server::api::Api) -> GrottoBoard {
         .collect();
     GrottoBoard {
         section,
+        folder: stash.store.directory.clone(),
         loaded: stash.loaded,
         messages: stash.messages.clone(),
         problem: stash.error_message.clone(),
@@ -135,6 +181,12 @@ impl Shell {
                 board(api)
             },
             |shell, board, cx| {
+                // What was just sent, and the stash as first read, is what should be in view.
+                let newest = board.messages.last().map(|message| message.id);
+                if newest != shell.grotto.newest {
+                    shell.grotto.newest = newest;
+                    shell.grotto.scroll.scroll_to_bottom();
+                }
                 shell.grotto.board = board;
                 cx.notify();
             },
@@ -169,8 +221,22 @@ impl Shell {
             let composer = cx.new(|cx| {
                 let mut area = TextArea::new("Message yourself", cx);
                 area.inks = inks;
+                area.takes_files = true;
                 area
             });
+            let pasted = cx.subscribe_in(&composer, window, |this: &mut Shell, _, event: &AreaEvent, window, cx| {
+                let act = match event {
+                    AreaEvent::Files(paths) => GrottoAct::Attach(paths.clone()),
+                    // Kept as a PNG, whatever the clipboard held it as.
+                    AreaEvent::Picture(picture) => match crate::stash_thumbs::png(&picture.bytes) {
+                        Some(bytes) => GrottoAct::AttachPicture(bytes),
+                        None => return,
+                    },
+                    AreaEvent::UpWhenEmpty => GrottoAct::EditLast,
+                };
+                this.run(Act::Grotto(act), window, cx)
+            });
+            self.grotto.subscriptions.push(pasted);
             let subscription = cx.subscribe_in(&composer, window, |this: &mut Shell, _, event: &InputEvent, window, cx| {
                 this.grotto_typed(false, event, window, cx)
             });
@@ -256,7 +322,26 @@ impl Shell {
         }
     }
 
+    /// Puts words and files on the clipboard: through the system's pasteboard in the app, so the
+    /// files arrive as files; recorded, and the words alone written, anywhere else.
+    fn hand_back(&mut self, text: String, files: Vec<PathBuf>, picture: Option<PathBuf>, cx: &mut Context<Self>) {
+        if text.is_empty() && files.is_empty() {
+            return;
+        }
+        self.grotto.handed_back.push((text.clone(), files.clone()));
+        #[cfg(target_os = "macos")]
+        if self.grotto.native_clipboard {
+            crate::pasteboard_native::write(Some(&text), &files, picture.as_ref());
+            return;
+        }
+        let _ = picture;
+        if !text.is_empty() {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        }
+    }
+
     pub fn grotto_act(&mut self, act: GrottoAct, window: &mut Window, cx: &mut Context<Self>) {
+        let whole = matches!(act, GrottoAct::Copy(_));
         match act {
             GrottoAct::Show(section) => {
                 self.grotto.board.section = section;
@@ -308,6 +393,21 @@ impl Shell {
                     self.grotto.editing = None;
                     self.set_composer("", cx);
                 }
+                // Its pictures go from the thumbnails too, and from the window's atlas.
+                let gone: Vec<Uuid> = self
+                    .grotto
+                    .board
+                    .messages
+                    .iter()
+                    .filter(|message| message.id == id)
+                    .flat_map(|message| message.attachments.iter().map(|attachment| attachment.id))
+                    .collect();
+                for attachment in gone {
+                    let dropped = self.grotto.thumbs.borrow_mut().forget(&attachment);
+                    if let Some(image) = dropped {
+                        cx.drop_image(image, Some(window));
+                    }
+                }
                 self.grotto_change(cx, move |api| {
                     if let Some(stash) = api.engine.stash.as_mut() {
                         stash.delete(&id);
@@ -317,14 +417,17 @@ impl Shell {
             GrottoAct::Menu(id) => {
                 let Some(message) = self.grotto.board.messages.iter().find(|message| message.id == id) else { return };
                 let mut items = Vec::new();
-                if !message.text.is_empty() {
-                    items.push(MenuItem::action("Copy", Act::CopyText(message.text.clone())));
-                    items.push(MenuItem::action("Edit Message", Act::Grotto(GrottoAct::Edit(id))));
+                items.push(MenuItem::action("Copy", Act::Grotto(GrottoAct::Copy(id))));
+                if !message.text.is_empty() && !message.attachments.is_empty() {
+                    items.push(MenuItem::action("Copy Text Only", Act::Grotto(GrottoAct::CopyTextOnly(id))));
                 }
                 items.push(MenuItem::action(
                     if message.pinned { "Unpin" } else { "Pin" },
                     Act::Grotto(GrottoAct::Pin { id, pinned: !message.pinned }),
                 ));
+                if !message.text.is_empty() {
+                    items.push(MenuItem::action("Edit Message", Act::Grotto(GrottoAct::Edit(id))));
+                }
                 items.push(MenuItem::Separator);
                 items.push(MenuItem::action("Delete Message…", Act::Grotto(GrottoAct::AskDelete(id))));
                 self.open_menu(window.mouse_position(), items, cx);
@@ -371,6 +474,131 @@ impl Shell {
                 }
             }
             GrottoAct::Keep(text) => self.keep_in_stash(text, cx),
+            GrottoAct::AttachPicture(bytes) => self.grotto_change(cx, move |api| {
+                if let Some(stash) = api.engine.stash.as_mut() {
+                    let name = baboon_core::stash::pasted_image_name(baboon_core::time::now_seconds());
+                    stash.attach_data(&bytes, &name);
+                }
+            }),
+            GrottoAct::ShowEarlier => {
+                // The message that was first in view stays where it was as the earlier ones go
+                // above it: the thread keeps its distance from its end once they are laid out.
+                let scroll = self.grotto.scroll.clone();
+                let from_end = scroll.max_offset().y + scroll.offset().y;
+                self.grotto.earlier += THREAD_PAGE;
+                cx.notify();
+                cx.on_next_frame(window, move |_, _, cx| {
+                    scroll.set_offset(gpui::point(gpui::px(0.0), from_end - scroll.max_offset().y));
+                    cx.notify();
+                });
+            }
+            GrottoAct::TogglePinnedOnly => {
+                self.grotto.pinned_only = !self.grotto.pinned_only;
+                cx.notify();
+            }
+            GrottoAct::Copy(id) | GrottoAct::CopyTextOnly(id) => {
+                let Some(message) = self.grotto.board.messages.iter().find(|message| message.id == id) else { return };
+                let text = message.text.clone();
+                let files: Vec<PathBuf> = if whole {
+                    message.attachments.iter().filter_map(|attachment| self.grotto.board.files.get(&attachment.id).cloned()).collect()
+                } else {
+                    Vec::new()
+                };
+                // A picture alone goes as a picture too, for what takes pictures and not files.
+                let picture = (text.is_empty() && message.attachments.len() == 1 && message.attachments[0].is_image())
+                    .then(|| files.first().cloned())
+                    .flatten();
+                self.hand_back(text, files, picture, cx);
+                self.grotto.copied = Some(id);
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(1200)).await;
+                    let _ = this.update(cx, |shell: &mut Shell, cx| {
+                        if shell.grotto.copied == Some(id) {
+                            shell.grotto.copied = None;
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+            GrottoAct::Reveal(id) => {
+                let path = self
+                    .grotto
+                    .board
+                    .messages
+                    .iter()
+                    .find(|message| message.id == id)
+                    .and_then(|message| message.attachments.first())
+                    .and_then(|attachment| self.grotto.board.files.get(&attachment.id));
+                if let Some(path) = path {
+                    let path = path.to_string_lossy().into_owned();
+                    self.run(Act::RevealInFinder(path), window, cx);
+                }
+                return;
+            }
+            GrottoAct::AttachmentMenu(id) => {
+                let Some(path) = self.grotto.board.files.get(&id) else { return };
+                let path = path.to_string_lossy().into_owned();
+                let items = vec![
+                    MenuItem::action("Open", Act::Grotto(GrottoAct::OpenAttachment(id))),
+                    MenuItem::action("Save As…", Act::Grotto(GrottoAct::SaveAs(id))),
+                    MenuItem::Separator,
+                    MenuItem::action("Reveal in Finder", Act::RevealInFinder(path.clone())),
+                    MenuItem::action("Copy Path", Act::CopyText(path)),
+                ];
+                self.open_menu(window.mouse_position(), items, cx);
+                return;
+            }
+            GrottoAct::SaveAs(id) => {
+                let Some(source) = self.grotto.board.files.get(&id) else { return };
+                let name = source.file_name().map(|name| name.to_string_lossy().into_owned());
+                let downloads = std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Downloads")).unwrap_or_default();
+                let chosen = cx.prompt_for_new_path(&downloads, name.as_deref());
+                cx.spawn_in(window, async move |this, cx| {
+                    if let Ok(Ok(Some(path))) = chosen.await {
+                        let _ = this.update_in(cx, |shell: &mut Shell, window, cx| {
+                            shell.run(Act::Grotto(GrottoAct::SaveTo { id, path }), window, cx)
+                        });
+                    }
+                })
+                .detach();
+                return;
+            }
+            GrottoAct::SaveTo { id, path } => {
+                let Some(source) = self.grotto.board.files.get(&id).cloned() else { return };
+                cx.spawn(async move |this, cx| {
+                    let saved = cx.background_executor().spawn(async move { baboon_core::stash::save_copy(&source, &path) }).await;
+                    if let Err(problem) = saved {
+                        let _ = this.update(cx, |shell: &mut Shell, cx| {
+                            shell.grotto.board.problem = Some(problem);
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
+                return;
+            }
+            GrottoAct::EditLast => {
+                if self.grotto.editing.is_none() {
+                    if let Some(id) =
+                        self.grotto.board.messages.iter().rev().find(|message| !message.text.is_empty()).map(|message| message.id)
+                    {
+                        self.run(Act::Grotto(GrottoAct::Edit(id)), window, cx);
+                    }
+                }
+                return;
+            }
+            GrottoAct::HeadMenu => {
+                let folder = self.grotto.board.folder.to_string_lossy().into_owned();
+                let items = vec![
+                    MenuItem::action("Stash the Clipboard", Act::Grotto(GrottoAct::StashClipboard)),
+                    MenuItem::Separator,
+                    MenuItem::action("Reveal the Stash in Finder", Act::RevealInFinder(folder.clone())),
+                    MenuItem::action("Copy Path", Act::CopyText(folder)),
+                ];
+                self.open_menu(window.mouse_position(), items, cx);
+                return;
+            }
             GrottoAct::Format(format) => {
                 if let Some(area) = self.grotto.composer.clone() {
                     // The words stay selected and the caret stays in the box, as after a shortcut.
@@ -384,8 +612,37 @@ impl Shell {
                 cx.notify();
             }
             GrottoAct::StashClipboard => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                // Files as files, words as words, and a picture when there is nothing else.
+                let Some(item) = cx.read_from_clipboard() else { return };
+                let files: Vec<PathBuf> = item
+                    .entries
+                    .iter()
+                    .filter_map(|entry| match entry {
+                        gpui::ClipboardEntry::ExternalPaths(paths) => Some(paths.paths().to_vec()),
+                        _ => None,
+                    })
+                    .flatten()
+                    .collect();
+                let text = item.text().filter(|text| !text.is_empty());
+                let picture = item.entries.iter().find_map(|entry| match entry {
+                    gpui::ClipboardEntry::Image(image) => crate::stash_thumbs::png(&image.bytes),
+                    _ => None,
+                });
+                if !files.is_empty() {
+                    self.grotto_change(cx, move |api| {
+                        if let Some(stash) = api.engine.stash.as_mut() {
+                            stash.stash_files(&files, baboon_core::time::now_seconds());
+                        }
+                    });
+                } else if let Some(text) = text {
                     self.keep_in_stash(text, cx);
+                } else if let Some(bytes) = picture {
+                    self.grotto_change(cx, move |api| {
+                        if let Some(stash) = api.engine.stash.as_mut() {
+                            let now = baboon_core::time::now_seconds();
+                            stash.stash_data(&bytes, &baboon_core::stash::pasted_image_name(now), now);
+                        }
+                    });
                 }
             }
             GrottoAct::ChooseFolders => {
@@ -582,12 +839,52 @@ fn attachment(shell: &Shell, attachment: &Attachment, removable: bool, cx: &mut 
         this.run(Act::Grotto(GrottoAct::OpenAttachment(id)), window, cx)
     });
     let path = shell.grotto.board.files.get(&id);
-    if let (true, Some(path), false) = (attachment.is_image(), path, removable) {
-        // A picture at its own shape, no taller than a third of a page.
+    let menu = cx.listener(move |this: &mut Shell, _: &gpui::MouseDownEvent, window, cx| {
+        cx.stop_propagation();
+        this.run(Act::Grotto(GrottoAct::AttachmentMenu(id)), window, cx)
+    });
+    let unreadable = shell.grotto.thumbs.borrow().failed(&id);
+    if let (true, Some(path), false, false) = (attachment.is_image(), path, removable, unreadable) {
+        // A picture at its own shape, no taller than a third of a page: the box is that shape
+        // from the start, so nothing jumps when the thumbnail arrives.
         let (width, height) = (attachment.width.unwrap_or(4) as f32, attachment.height.unwrap_or(3) as f32);
         let scale = (360.0 / width).min(240.0 / height).min(1.0);
+        let thumbnail = shell.grotto.thumbs.borrow_mut().get(&id, false);
+        // Asked for, and counted as in use, only while the box is in view.
+        let (thumbs, path, page) = (shell.grotto.thumbs.clone(), path.clone(), cx.entity().downgrade());
+        let watch = gpui::canvas(
+            move |bounds, window, cx| {
+                if !window.content_mask().bounds.intersects(&bounds) {
+                    return;
+                }
+                let mut cache = thumbs.borrow_mut();
+                if cache.get(&id, true).is_some() || !cache.begin(id) {
+                    return;
+                }
+                drop(cache);
+                let (thumbs, path, page) = (thumbs.clone(), path.clone(), page.clone());
+                cx.spawn(async move |cx| {
+                    let decoded = cx
+                        .background_executor()
+                        .spawn(async move { crate::stash_thumbs::decode(&path, crate::stash_thumbs::MAX_SIDE) })
+                        .await;
+                    let dropped = thumbs.borrow_mut().landed(id, decoded);
+                    cx.update(|cx| {
+                        for image in dropped {
+                            cx.drop_image(image, None);
+                        }
+                    });
+                    let _ = page.update(cx, |_, cx| cx.notify());
+                })
+                .detach();
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
         return div()
             .id(SharedString::from(format!("stash-image-{id}")))
+            .relative()
             .flex_none()
             .w(pt(width * scale))
             .h(pt(height * scale))
@@ -595,9 +892,15 @@ fn attachment(shell: &Shell, attachment: &Attachment, removable: bool, cx: &mut 
             .overflow_hidden()
             .border_1()
             .border_color(palette.primary(0.1))
+            .bg(palette.primary(0.06))
             .cursor_pointer()
-            .child(img(path.clone()).size_full())
+            .child(watch)
+            .map(|this| match thumbnail {
+                Some(image) => this.child(img(gpui::ImageSource::Render(image)).size_full().object_fit(gpui::ObjectFit::Cover)),
+                None => this.flex().items_center().justify_center().child(icon("photo").size(pt(18.0)).text_color(palette.tertiary())),
+            })
             .on_click(open)
+            .on_mouse_down(MouseButton::Right, menu)
             .into_any_element();
     }
     let glyph = match attachment.kind {
@@ -629,7 +932,8 @@ fn attachment(shell: &Shell, attachment: &Attachment, removable: bool, cx: &mut 
                 .child(div().truncate().text_size(pt(12.5)).font_weight(FontWeight::MEDIUM).child(attachment.name.clone()))
                 .child(div().text_size(pt(10.5)).text_color(palette.tertiary()).child(size(attachment.byte_count))),
         )
-        .on_click(open);
+        .on_click(open)
+        .when(!removable, |this| this.on_mouse_down(MouseButton::Right, menu));
     if removable {
         chip = chip.child(
             div()
@@ -645,38 +949,45 @@ fn attachment(shell: &Shell, attachment: &Attachment, removable: bool, cx: &mut 
     chip.into_any_element()
 }
 
-fn message_row(shell: &Shell, message: &Message, cx: &mut Context<Shell>) -> AnyElement {
+fn message_row(shell: &Shell, message: &Message, continued: bool, cx: &mut Context<Shell>) -> AnyElement {
     let palette = &shell.palette;
     let id = message.id;
-    let mut body = div().flex().flex_col().flex_1().min_w_0().gap(pt(5.0));
-    let mut head = div()
-        .flex()
-        .items_center()
-        .gap(pt(7.0))
-        .text_size(pt(11.0))
-        .text_color(palette.tertiary())
-        .child(baboon_core::usage::format::time(message.date));
+    let group = SharedString::from(format!("stash-row-{id}"));
+    let editing = shell.grotto.editing == Some(id);
+    let time = baboon_core::usage::format::time(message.date);
+    let mut body = div().flex().flex_col().flex_1().min_w_0().gap(pt(4.0));
     if message.pinned {
-        head = head.child(
+        body = body.child(
             div()
                 .flex()
                 .items_center()
                 .gap(pt(3.0))
+                .text_size(pt(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(palette.orange())
                 .child(icon("pin").size(pt(10.0)).text_color(palette.orange()))
                 .child("Pinned"),
         );
     }
-    if message.edited_at.is_some() {
-        head = head.child("(edited)");
+    if !continued {
+        body = body.child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap(pt(7.0))
+                .child(div().text_size(pt(14.0)).font_weight(FontWeight::BOLD).child("You"))
+                .child(div().text_size(pt(11.0)).text_color(palette.secondary()).child(time.clone())),
+        );
     }
-    body = body.child(head);
     if !message.text.is_empty() {
         let mut text = div().flex().flex_col().w_full().text_size(pt(13.5));
         for block in crate::markdown::blocks(&message.text) {
             text = text.child(crate::markdown::block(palette, &block));
         }
         body = body.child(text);
+        if message.edited_at.is_some() {
+            body = body.child(div().text_size(pt(10.5)).text_color(palette.tertiary()).child("(edited)"));
+        }
     }
     if !message.attachments.is_empty() {
         let mut files = div().flex().flex_wrap().gap(pt(8.0));
@@ -685,29 +996,112 @@ fn message_row(shell: &Shell, message: &Message, cx: &mut Context<Shell>) -> Any
         }
         body = body.child(files);
     }
-    div()
-        .id(SharedString::from(format!("stash-message-{id}")))
-        .flex()
-        .gap(pt(10.0))
-        .w_full()
-        .px(pt(12.0))
-        .py(pt(7.0))
-        .rounded(pt(8.0))
-        .when(shell.grotto.editing == Some(id), |this| this.bg(palette.accent.opacity(0.1)))
-        .hover(|style| style.bg(palette.primary(0.04)))
-        .child(
+    // The gutter: the mark on the first message of a run; the time, on hover, on the rest.
+    let gutter = if continued {
+        div()
+            .flex_none()
+            .w(pt(36.0))
+            .pt(pt(3.0))
+            .text_size(pt(9.5))
+            .text_color(palette.secondary())
+            .flex()
+            .justify_end()
+            .opacity(0.0)
+            .group_hover(group.clone(), |style| style.opacity(1.0))
+            .child(time)
+    } else {
+        div().flex_none().w(pt(36.0)).flex().justify_end().child(
             div()
-                .flex_none()
                 .mt(pt(2.0))
-                .size(pt(26.0))
-                .rounded(pt(7.0))
+                .size(pt(32.0))
+                .rounded(pt(8.0))
                 .bg(palette.accent.opacity(0.22))
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icon("person").size(pt(14.0)).text_color(palette.accent)),
+                .child(icon("person").size(pt(16.0)).text_color(palette.accent)),
         )
+    };
+    // The toolbar Slack floats over the message under the pointer.
+    let tool = |name: &'static str, glyph: &'static str, help: &'static str, act: GrottoAct, cx: &mut Context<Shell>| {
+        div()
+            .id(SharedString::from(format!("stash-{name}-{id}")))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .w(pt(28.0))
+            .h(pt(26.0))
+            .rounded(pt(5.0))
+            .cursor_pointer()
+            .text_color(palette.secondary())
+            .hover(|style| style.bg(palette.primary(0.08)))
+            .child(icon(glyph).size(pt(12.5)).text_color(palette.secondary()))
+            .tip(palette, help)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.run(Act::Grotto(act.clone()), window, cx)
+            }))
+    };
+    let mut toolbar = div()
+        .absolute()
+        .top(pt(2.0))
+        .right(pt(12.0))
+        .flex()
+        .items_center()
+        .p(pt(2.0))
+        .rounded(pt(7.0))
+        .border_1()
+        .border_color(palette.primary(0.14))
+        .bg(palette.surface)
+        .shadow_sm()
+        .opacity(0.0)
+        .group_hover(group.clone(), |style| style.opacity(1.0))
+        .child(tool(
+            "copy",
+            if shell.grotto.copied == Some(id) { "check" } else { "clipboard" },
+            if message.attachments.is_empty() { "Copy the text" } else { "Copy — the text, and the files as files" },
+            GrottoAct::Copy(id),
+            cx,
+        ))
+        .child(tool(
+            "pin",
+            "pin",
+            if message.pinned { "Unpin" } else { "Pin — it stays easy to find (the pin in the header)" },
+            GrottoAct::Pin { id, pinned: !message.pinned },
+            cx,
+        ));
+    if !message.text.is_empty() {
+        toolbar = toolbar.child(tool("edit", "brush", "Edit (↑ in an empty box edits the last one)", GrottoAct::Edit(id), cx));
+    }
+    if !message.attachments.is_empty() {
+        toolbar = toolbar.child(tool("reveal", "folder", "Reveal in Finder", GrottoAct::Reveal(id), cx));
+    }
+    toolbar = toolbar.child(tool("delete", "trash", "Delete…", GrottoAct::AskDelete(id), cx));
+    div()
+        .id(SharedString::from(format!("stash-message-{id}")))
+        .group(group)
+        .relative()
+        .flex()
+        .gap(pt(8.0))
+        .w_full()
+        .px(pt(12.0))
+        // A new run starts well clear of the one above; a message in a run keeps a little air.
+        .pt(pt(if continued { 5.0 } else { 12.0 }))
+        .pb(pt(5.0))
+        .rounded(pt(6.0))
+        .map(|this| {
+            if editing {
+                this.bg(palette.accent.opacity(0.1))
+            } else if message.pinned {
+                this.bg(palette.orange().opacity(0.07))
+            } else {
+                this.hover(|style| style.bg(palette.primary(0.035)))
+            }
+        })
+        .child(gutter)
         .child(body)
+        .when(!editing, |this| this.child(toolbar))
         .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| this.run(Act::Grotto(GrottoAct::Menu(id)), window, cx)))
         .into_any_element()
 }
@@ -718,7 +1112,12 @@ fn stash_page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let board = &view.board;
     let calendar = baboon_core::usage::Calendar::Local;
     let query = shell.search.trim().to_string();
-    let shown: Vec<&Message> = board.messages.iter().filter(|message| message.matches(&query)).collect();
+    let pinned = board.messages.iter().filter(|message| message.pinned).count();
+    let filtering = view.pinned_only || !query.is_empty();
+    let shown: Vec<&Message> =
+        board.messages.iter().filter(|message| (!view.pinned_only || message.pinned) && message.matches(&query)).collect();
+    // A frame of the thread: what it draws of the thumbnails is what is in use.
+    view.thumbs.borrow_mut().tick();
     let head = div()
         .flex()
         .flex_none()
@@ -736,41 +1135,120 @@ fn stash_page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             format!("{} message{}", board.messages.len(), if board.messages.len() == 1 { "" } else { "s" })
         } else {
             format!("{} of {} match “{query}”", shown.len(), board.messages.len())
-        }));
+        }))
+        .child({
+            let on = view.pinned_only;
+            let able = pinned > 0 || on;
+            div()
+                .id("stash-pinned-only")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(pt(5.0))
+                .h(pt(24.0))
+                .px(pt(8.0))
+                .rounded(pt(6.0))
+                .text_size(pt(12.0))
+                .text_color(if on { palette.accent } else { palette.secondary() })
+                .when(on, |this| this.bg(palette.accent.opacity(0.14)))
+                .when(!able, |this| this.opacity(0.45))
+                .when(able, |this| {
+                    this.cursor_pointer()
+                        .hover(|style| style.bg(palette.primary(0.08)))
+                        .on_click(cx.listener(|this, _, window, cx| this.run(Act::Grotto(GrottoAct::TogglePinnedOnly), window, cx)))
+                })
+                .child(icon("pin").size(pt(12.0)).text_color(if on { palette.accent } else { palette.secondary() }))
+                .child(if pinned == 0 { "Pinned".to_string() } else { format!("{pinned} pinned") })
+                .tip(palette, if on { "Show every message" } else { "Show the pinned messages only" })
+        })
+        .child(
+            crate::controls::icon_button(palette, "stash-more", "more", 14.0)
+                .tip(palette, "More")
+                .on_click(cx.listener(|this, _, window, cx| this.run(Act::Grotto(GrottoAct::HeadMenu), window, cx))),
+        );
     let mut thread = div().flex().flex_col().w_full().max_w(pt(860.0)).mx_auto().px(pt(12.0)).py(pt(12.0));
-    if board.messages.is_empty() {
-        thread = thread.child(empty_state(
-            palette,
-            "cave",
-            "This is your space.",
-            "Keep what you would otherwise paste somewhere to remember: notes, links, snippets, pictures and files. Nothing here leaves this Mac.",
-            None,
-        ));
-    }
-    let mut day = f64::NAN;
-    for message in &shown {
-        let start = calendar.start_of_day(message.date);
-        if start != day {
-            day = start;
-            thread = thread.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(pt(10.0))
-                    .w_full()
-                    .py(pt(8.0))
-                    .child(div().flex_1().h(gpui::px(1.0)).bg(palette.primary(0.08)))
-                    .child(
+    let limit = if filtering { shown.len() } else { THREAD_PAGE + view.earlier };
+    for row in baboon_core::stash::thread_rows(&shown, limit, calendar) {
+        match row {
+            ThreadRow::Intro if board.messages.is_empty() => {
+                thread = thread.child(empty_state(
+                    palette,
+                    "cave",
+                    "This is your space.",
+                    "Keep what you would otherwise paste somewhere to remember: notes, links, snippets, pictures and files. Nothing here leaves this Mac.",
+                    None,
+                ));
+            }
+            ThreadRow::Intro if filtering => {
+                let what = if view.pinned_only { "pinned message" } else { "message" };
+                let count = shown.len();
+                let mut note = format!("{count} {what}{}", if count == 1 { "" } else { "s" });
+                if !query.is_empty() {
+                    note.push_str(&format!(" matching “{query}”"));
+                }
+                thread =
+                    thread.child(div().w_full().px(pt(12.0)).py(pt(8.0)).text_size(pt(12.0)).text_color(palette.secondary()).child(note));
+            }
+            ThreadRow::Intro => {
+                thread = thread.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(pt(6.0))
+                        .w_full()
+                        .max_w(pt(640.0))
+                        .px(pt(12.0))
+                        .pt(pt(8.0))
+                        .pb(pt(6.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_baseline()
+                                .gap(pt(6.0))
+                                .text_size(pt(18.0))
+                                .child(div().font_weight(FontWeight::BOLD).child("Stash"))
+                                .child(div().text_color(palette.secondary()).child("(you)")),
+                        )
+                        .child(div().text_size(pt(13.0)).text_color(palette.secondary()).child(
+                            "This is your space. Keep what you would otherwise paste somewhere to remember: notes, links, snippets, screenshots, files. Paste or drop anything into the box below. Hover over a message to copy it back out, pin it, or edit it.",
+                        )),
+                );
+            }
+            ThreadRow::Earlier(hidden) => {
+                let more = hidden.min(THREAD_PAGE);
+                thread = thread.child(
+                    div().flex().justify_center().w_full().py(pt(10.0)).child(
                         div()
-                            .text_size(pt(11.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(palette.secondary())
-                            .child(baboon_core::usage::format::day(message.date, view.now(), calendar)),
-                    )
-                    .child(div().flex_1().h(gpui::px(1.0)).bg(palette.primary(0.08))),
-            );
+                            .id("stash-earlier")
+                            .cursor_pointer()
+                            .text_size(pt(12.5))
+                            .text_color(palette.accent)
+                            .child(format!("Show {more} earlier message{}", if more == 1 { "" } else { "s" }))
+                            .on_click(cx.listener(|this, _, window, cx| this.run(Act::Grotto(GrottoAct::ShowEarlier), window, cx))),
+                    ),
+                );
+            }
+            ThreadRow::Day(day) => {
+                thread = thread.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(pt(10.0))
+                        .w_full()
+                        .py(pt(8.0))
+                        .child(div().flex_1().h(gpui::px(1.0)).bg(palette.primary(0.08)))
+                        .child(
+                            div()
+                                .text_size(pt(11.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(palette.secondary())
+                                .child(baboon_core::stash::day_title(day, view.now(), calendar)),
+                        )
+                        .child(div().flex_1().h(gpui::px(1.0)).bg(palette.primary(0.08))),
+                );
+            }
+            ThreadRow::Message { message, continued } => thread = thread.child(message_row(shell, message, continued, cx)),
         }
-        thread = thread.child(message_row(shell, message, cx));
     }
     let mut composer =
         div().flex().flex_col().flex_none().gap(pt(6.0)).w_full().max_w(pt(860.0)).mx_auto().px(pt(24.0)).pb(pt(14.0)).pt(pt(6.0));
@@ -833,7 +1311,15 @@ fn stash_page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         .border_1()
         .border_color(palette.primary(0.14))
         .bg(palette.surface)
-        .overflow_hidden();
+        .overflow_hidden()
+        // Files dropped on the box — the formatting bar and the buttons included — attach.
+        .drag_over::<gpui::ExternalPaths>({
+            let accent = palette.accent;
+            move |style, _, _, _| style.border_color(accent)
+        })
+        .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+            this.run(Act::Grotto(GrottoAct::Attach(paths.paths().to_vec())), window, cx)
+        }));
     if !view.plain {
         // Slack's bar: the formats in their groups, each on its shortcut.
         let groups: [&[Format]; 5] = [
@@ -912,7 +1398,7 @@ fn stash_page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         .min_w_0()
         .h_full()
         .child(head)
-        .child(div().id("stash-thread").flex_1().min_h_0().w_full().overflow_y_scroll().child(thread))
+        .child(div().id("stash-thread").flex_1().min_h_0().w_full().overflow_y_scroll().track_scroll(&view.scroll).child(thread))
         .child(composer)
 }
 
