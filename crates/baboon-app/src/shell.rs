@@ -213,6 +213,7 @@ pub enum Act {
     Pulls(crate::pulls::PullsAct),
     Grotto(crate::grotto::GrottoAct),
     Routines(crate::routines::RoutinesAct),
+    Pulse(crate::pulse::PulseAct),
     StopProcess {
         pid: i32,
         force: bool,
@@ -299,6 +300,7 @@ pub struct Shell {
     /// The Grotto: the stash and the spaces.
     pub grotto: crate::grotto::GrottoView,
     pub routines: crate::routines::RoutinesView,
+    pub pulse: crate::pulse::PulseView,
     /// A divider between panes being dragged: the split's shares as they are under the pointer.
     pub divider_drag: Option<DividerDrag>,
     /// What the window holds about each worktree's changes, by the worktree's path.
@@ -367,6 +369,7 @@ impl Shell {
             pulls: crate::pulls::PullsView::default(),
             grotto: crate::grotto::GrottoView::default(),
             routines: crate::routines::RoutinesView::default(),
+            pulse: crate::pulse::PulseView::default(),
             changes: Default::default(),
             files: Default::default(),
             talks: Default::default(),
@@ -422,6 +425,7 @@ impl Shell {
         if view == MainView::Grotto {
             self.show_grotto(window, cx);
         }
+        self.pulse_visible(view == MainView::PulseDeck, cx);
         if view == MainView::SiliconBurn && self.burn.is_old() {
             self.refresh_burn(false, cx);
         }
@@ -765,6 +769,10 @@ impl Shell {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                 return;
             }
+            Act::Pulse(act) => {
+                self.pulse_act(act, window, cx);
+                return;
+            }
             Act::Routines(act) => {
                 self.routines_act(act, window, cx);
                 return;
@@ -827,6 +835,9 @@ impl Shell {
                     && self.selection.main_view == MainView::Pods
                     && self.snapshot.kind == PodKind::Routines;
                 self.routines_tick(on_routines, cx);
+                // The deck samples only while its page is the one on screen.
+                let on_pulse = self.selection.workbench.is_none() && self.selection.main_view == MainView::PulseDeck;
+                self.pulse_visible(on_pulse, cx);
                 if self.selection.workbench.is_none() {
                     self.page_shown(self.selection.main_view, window, cx);
                 }
@@ -1070,6 +1081,7 @@ impl Render for Shell {
                 MainView::SiliconBurn => crate::burn::page(self, cx).into_any_element(),
                 MainView::GitOps => crate::gitops::page(self, cx).into_any_element(),
                 MainView::Grotto => crate::grotto::page(self, cx).into_any_element(),
+                MainView::PulseDeck => crate::pulse::page(self, cx).into_any_element(),
                 other => crate::controls::empty_state(&palette, "grid", other.title(), "This page is on its way in the Rust app.", None)
                     .into_any_element(),
             },

@@ -1739,6 +1739,127 @@ fn a_routine_is_made_scheduled_run_in_a_terminal_and_deleted() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A Mac made up: every reading is given, and the processor climbs a little each time.
+struct MadeUpMac {
+    reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl baboon_core::system::Reading for MadeUpMac {
+    fn reset(&mut self) {}
+
+    fn sample(&mut self, include_thermal_details: bool) -> baboon_core::pulse::Snapshot {
+        use baboon_core::pulse::thermal::{Group, Readings, Sensor};
+        let read = self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) as f64;
+        let sensor = |name: &str, group, celsius| Sensor { id: name.into(), name: name.into(), group, celsius, included_in_average: true };
+        baboon_core::pulse::Snapshot {
+            cpu: Some(22.0 + read * 3.0),
+            gpu: Some(9.0),
+            memory_used: Some(21.5 * 1_073_741_824.0),
+            memory_total: 36.0 * 1_073_741_824.0,
+            memory_pressure: "Normal".into(),
+            swap_used: Some(512.0 * 1_048_576.0),
+            download_bytes: Some(1_800_000.0),
+            upload_bytes: Some(96_000.0),
+            disk_total: Some(994.0e9),
+            disk_available: Some(140.0e9),
+            disk_free: Some(120.0e9),
+            temperature: Some(58.0),
+            temperature_sensor: Some("P-core 1".into()),
+            thermals: include_thermal_details.then(|| Readings {
+                sensors: vec![
+                    sensor("P-core 1", Group::Cpu, 58.0),
+                    sensor("P-core 2", Group::Cpu, 54.0),
+                    sensor("GPU 1", Group::Gpu, 49.0),
+                ],
+            }),
+            thermal_state: "Nominal".into(),
+            power: baboon_core::pulse::PowerReading { battery_percent: Some(81), on_battery: false, charging: true, available: true },
+            fans: Some(vec![baboon_core::pulse::Fan {
+                id: 0,
+                name: "Left".into(),
+                rpm: Some(2400.0),
+                minimum: Some(1200.0),
+                maximum: Some(6000.0),
+                target: None,
+                manual: Some(false),
+            }]),
+            chip: "Apple M9 Max".into(),
+            uptime: 3.0 * 86_400.0 + 4.0 * 3_600.0,
+        }
+    }
+
+    fn cooling_sample(&mut self) -> baboon_core::system::CoolingSample {
+        Default::default()
+    }
+}
+
+#[test]
+fn the_pulse_deck_reads_while_it_shows_and_pauses_when_it_does_not() {
+    use baboon_app::pulse::PulseAct;
+    let (mut api, base) = live_project("pulse");
+    api.engine.update_pulse_deck_settings(|settings| {
+        settings.enabled = true;
+        settings.refresh_seconds = 1;
+    });
+    let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut window = Driven::open_live(1400.0, 1100.0, api);
+    let counter = reads.clone();
+    window.update(move |shell, _| {
+        shell.pulse.reader = Some(Box::new(move || Box::new(MadeUpMac { reads: counter.clone() })));
+        shell.pulse.now = Some(baboon_core::time::parse_iso("2026-12-18T09:41:07Z").unwrap());
+    });
+    // Nothing is read, and no reader exists, until the page is shown.
+    assert!(window.read(|shell| shell.pulse.deck.is_none()));
+    assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(window.read(|shell| shell.snapshot.available.contains(&MainView::PulseDeck)));
+    window.run(baboon_app::Act::ShowMainView(MainView::PulseDeck));
+    window.until("two readings", |shell| shell.pulse.deck.as_ref().is_some_and(|deck| deck.state().history.len() >= 2));
+    window.update(|shell, cx| shell.pulse_read(cx));
+    let state = window.read(|shell| shell.pulse.state.clone());
+    assert!(state.monitoring && state.has_sample);
+    assert_eq!((state.snapshot.chip.as_str(), state.snapshot.thermals.is_some()), ("Apple M9 Max", false));
+    assert_eq!(window.read(|shell| shell.pulse.settings.refresh_seconds), 1);
+
+    // Thermal details are read only once asked for.
+    window.run(baboon_app::Act::Pulse(PulseAct::ToggleThermals));
+    window.until("the sensors", |shell| shell.pulse.deck.as_ref().is_some_and(|deck| deck.state().snapshot.thermals.is_some()));
+    window.update(|shell, cx| shell.pulse_read(cx));
+    window.picture("pulse-deck");
+
+    // The display's choices are the engine's settings.
+    window.run(baboon_app::Act::Pulse(PulseAct::DisplayMenu));
+    assert_eq!(window.read(|shell| shell.menu.as_ref().map(|menu| menu.items.len())), Some(8));
+    window.run(baboon_app::Act::DismissMenu);
+    window.run(baboon_app::Act::Pulse(PulseAct::Refresh(5)));
+    window.run(baboon_app::Act::Pulse(PulseAct::ShowSeconds(false)));
+    // Nothing holds this Mac awake under test, and the page says so rather than pretending.
+    window.run(baboon_app::Act::Pulse(PulseAct::ToggleAwake));
+    assert_eq!(
+        window.read(|shell| (shell.pulse.awake.requested, shell.pulse.awake.message.clone())),
+        (false, Some("Keep Awake is not available here.".to_string()))
+    );
+
+    // Leaving the page stops the readings.
+    window.run(baboon_app::Act::ShowMainView(MainView::Pods));
+    window.until("the pause", |shell| shell.pulse.deck.as_ref().is_some_and(|deck| !deck.monitoring()));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let paused = reads.load(std::sync::atomic::Ordering::SeqCst);
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), paused, "a hidden page reads nothing");
+    let kept = std::fs::read_to_string(base.join("home/state.json")).unwrap();
+    let kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
+    assert_eq!(
+        (kept["settings"]["pulseDeck"]["refreshSeconds"].as_i64(), kept["settings"]["pulseDeck"]["showSeconds"].as_bool()),
+        (Some(5), Some(false))
+    );
+    window.update(|shell, _| {
+        if let Some(deck) = shell.pulse.deck.take() {
+            deck.shutdown();
+        }
+    });
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A provider's month, made up: a figure a day that rises towards today.
 fn burnt(provider: baboon_core::process::Provider, now: f64, scale: i64) -> baboon_core::usage::ProviderUsage {
     use baboon_core::pricing::Tokens;

@@ -68,6 +68,8 @@ fn main() {
                 let mut shell = Shell::new(first, selection, Some(store.clone()), window, cx);
                 shell.burn.limits_api = Some(baboon_core::claude_limits::API.to_string());
                 shell.routines.places = baboon_core::skills::Places::real();
+                shell.pulse.reader = Some(Box::new(|| Box::new(baboon_core::system::Reader::default())));
+                shell.pulse.awake_driver = Some(Box::new(baboon_core::system::PowerAssertions::default()));
                 cx.spawn(async move |this, cx| {
                     while let Some(update) = updates.next().await {
                         let applied = this.update(cx, |shell, cx| {
