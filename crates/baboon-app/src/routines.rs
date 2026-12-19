@@ -27,12 +27,16 @@ pub enum RoutinesAct {
     ShowLastRun(Uuid),
     Skip(Uuid),
     Duplicate(Uuid),
+    /// The Routines page with one routine's card marked: where a reminder leads.
+    Show(Uuid),
     AskDelete(Uuid),
     Delete(Uuid),
     Menu(Uuid),
     // The editor's.
     Cancel,
-    Save { run: bool },
+    Save {
+        run: bool,
+    },
     PickProject,
     Project(Uuid),
     PickRepo,
@@ -62,8 +66,13 @@ pub struct Editor {
     pub draft: Routine,
     pub new: bool,
     pub name: Entity<TextInput>,
-    pub prompt: Entity<TextInput>,
+    /// How the skill is asked for: the skill's own invocation, or one typed by hand.
+    pub invocation: Entity<TextInput>,
+    /// The first message, of several lines: Return starts a new one.
+    pub prompt: Entity<crate::textarea::TextArea>,
     pub time: Entity<TextInput>,
+    /// The message as a run started now would send it.
+    pub preview: String,
     /// What the agents can be started with in the draft's project, once found.
     pub skills: Option<Vec<Skill>>,
     pub problem: Option<String>,
@@ -75,6 +84,8 @@ pub struct RoutinesView {
     pub loaded: bool,
     pub editor: Option<Editor>,
     pub starting: std::collections::HashSet<Uuid>,
+    /// The routine whose card is marked: the one just asked to be shown.
+    pub highlight: Option<Uuid>,
     /// Where skills are looked for; a test gives a home of its own.
     pub places: Places,
     /// When the schedule was last looked at.
@@ -90,6 +101,7 @@ impl Default for RoutinesView {
             loaded: false,
             editor: None,
             starting: Default::default(),
+            highlight: None,
             places: Places::at(std::path::PathBuf::new()),
             checked: 0.0,
             read_at: 0.0,
@@ -193,18 +205,86 @@ impl Shell {
                 if let Some(editor) = &mut this.routines.editor {
                     editor.problem = None;
                 }
+                this.preview_routine(cx);
                 cx.notify()
             }
         });
         (input, subscription)
     }
 
+    /// The draft with what is typed in its fields.
+    fn typed_routine(&self, cx: &Context<Self>) -> Option<Routine> {
+        let editor = self.routines.editor.as_ref()?;
+        let mut draft = editor.draft.clone();
+        draft.name = editor.name.read(cx).text().trim().to_string();
+        draft.invocation = editor.invocation.read(cx).text().trim().to_string();
+        draft.prompt = editor.prompt.read(cx).text().trim().to_string();
+        if draft.prompt.is_empty() {
+            draft.prompt = "{invocation}".into();
+        }
+        Some(draft)
+    }
+
+    /// Asks what a run started now would say, for the line under the message.
+    fn preview_routine(&mut self, cx: &mut Context<Self>) {
+        let Some(draft) = self.typed_routine(cx) else { return };
+        let id = draft.id;
+        self.ask_then(
+            cx,
+            move |api| api.engine.routine_prompt(&draft, baboon_core::time::now_seconds() as i64, Zone::Local),
+            move |shell, preview, cx| {
+                if let Some(editor) = shell.routines.editor.as_mut().filter(|editor| editor.draft.id == id) {
+                    if editor.preview != preview {
+                        editor.preview = preview;
+                        cx.notify();
+                    }
+                }
+            },
+        );
+    }
+
     fn edit_routine(&mut self, draft: Routine, new: bool, window: &mut Window, cx: &mut Context<Self>) {
         let (name, a) = self.routines_field("What you call it", &draft.name, window, cx);
-        let (prompt, b) = self.routines_field("{invocation}", &draft.prompt, window, cx);
+        let (invocation, d) =
+            self.routines_field(if draft.agent == "codex" { "$skill" } else { "/plugin:skill" }, &draft.invocation, window, cx);
+        let (hint, caret, selection) = (self.palette.tertiary(), self.palette.accent, self.palette.accent.opacity(0.3));
+        let kept = draft.prompt.clone();
+        let prompt = cx.new(|cx| {
+            let mut area = crate::textarea::TextArea::new("{invocation}", cx);
+            area.inks = crate::textarea::Inks { placeholder: hint, caret, selection, ..Default::default() };
+            area.markdown = false;
+            area.max_rows = 6;
+            area.return_adds_line = true;
+            area.set_text(&kept, cx);
+            area
+        });
+        let b = cx.subscribe_in(&prompt, window, |this: &mut Shell, _, event: &InputEvent, window, cx| match event {
+            // ⌘Return saves; Return is a new line of the message.
+            InputEvent::Submitted(_) => this.run(Act::Routines(RoutinesAct::Save { run: false }), window, cx),
+            InputEvent::Cancelled => this.run(Act::Routines(RoutinesAct::Cancel), window, cx),
+            InputEvent::Changed(_) => {
+                if let Some(editor) = &mut this.routines.editor {
+                    editor.problem = None;
+                }
+                this.preview_routine(cx);
+                cx.notify()
+            }
+        });
         let (time, c) = self.routines_field("09:00", &draft.schedule.time(), window, cx);
         window.focus(&gpui::Focusable::focus_handle(&name, cx), cx);
-        self.routines.editor = Some(Editor { draft, new, name, prompt, time, skills: None, problem: None, _subscriptions: vec![a, b, c] });
+        self.routines.editor = Some(Editor {
+            draft,
+            new,
+            name,
+            invocation,
+            prompt,
+            time,
+            preview: String::new(),
+            skills: None,
+            problem: None,
+            _subscriptions: vec![a, b, c, d],
+        });
+        self.preview_routine(cx);
         self.find_skills(cx);
     }
 
@@ -298,6 +378,18 @@ impl Shell {
             RoutinesAct::Duplicate(id) => self.routines_change(cx, move |api| {
                 api.engine.duplicate_routine(id);
             }),
+            RoutinesAct::Show(id) => {
+                // Scoped so the routine is on the page: its project, when one project shows.
+                let project = self.routines.rows.iter().find(|row| row.routine.id == id).map(|row| row.routine.project_id);
+                if let Some(project) = project.filter(|project| {
+                    self.snapshot.scope != baboon_core::pods_page::ProjectScope::All && self.snapshot.selected_project != Some(*project)
+                }) {
+                    self.run(Act::SelectProject(project), window, cx);
+                }
+                self.routines.highlight = Some(id);
+                self.run(Act::SetKind(baboon_core::pods_page::PodKind::Routines), window, cx);
+                return;
+            }
             RoutinesAct::AskDelete(id) => {
                 let items = vec![
                     MenuItem::Header("The routine and its schedule go. Its past runs stay in Past Sessions.".into()),
@@ -331,12 +423,19 @@ impl Shell {
             }
             RoutinesAct::Cancel => self.routines.editor = None,
             RoutinesAct::Save { run } => {
+                let Some(mut draft) = self.typed_routine(cx) else { return };
                 let Some(editor) = &mut self.routines.editor else { return };
-                let mut draft = editor.draft.clone();
-                draft.name = editor.name.read(cx).text().trim().to_string();
-                draft.prompt = editor.prompt.read(cx).text().trim().to_string();
-                if draft.prompt.is_empty() {
-                    draft.prompt = "{invocation}".into();
+                // A skill's own invocation typed over is no longer that skill's.
+                if draft.skill_id.is_some()
+                    && editor.skills.as_ref().is_some_and(|skills| {
+                        skills
+                            .iter()
+                            .find(|skill| Some(&skill.id) == draft.skill_id.as_ref())
+                            .is_some_and(|skill| skill.invocation != draft.invocation)
+                    })
+                {
+                    draft.skill_id = None;
+                    draft.skill_name = None;
                 }
                 let typed = editor.time.read(cx).text().trim().to_string();
                 let time = typed.split_once(':').and_then(|(hour, minute)| Some((hour.parse::<i64>().ok()?, minute.parse::<i64>().ok()?)));
@@ -405,6 +504,7 @@ impl Shell {
                 if let Some(editor) = &mut self.routines.editor {
                     editor.draft.repo_name = name;
                 }
+                self.preview_routine(cx);
             }
             RoutinesAct::Agent(agent) => {
                 if let Some(editor) = &mut self.routines.editor {
@@ -414,8 +514,10 @@ impl Shell {
                         editor.draft.skill_id = None;
                         editor.draft.skill_name = None;
                         editor.draft.invocation = String::new();
+                        editor.invocation.update(cx, |input, cx| input.set_text("", cx));
                     }
                 }
+                self.preview_routine(cx);
             }
             RoutinesAct::PickSkill => {
                 let Some(editor) = &self.routines.editor else { return };
@@ -446,9 +548,12 @@ impl Shell {
                 editor.draft.skill_id = skill.as_ref().map(|skill| skill.id.clone());
                 editor.draft.skill_name = skill.as_ref().map(|skill| skill.name.clone());
                 editor.draft.invocation = skill.as_ref().map(|skill| skill.invocation.clone()).unwrap_or_default();
+                let invocation = editor.draft.invocation.clone();
+                editor.invocation.update(cx, |input, cx| input.set_text(&invocation, cx));
                 if let Some(skill) = skill.filter(|_| editor.name.read(cx).text().trim().is_empty()) {
                     editor.name.update(cx, |input, cx| input.set_text(&skill.name, cx));
                 }
+                self.preview_routine(cx);
             }
             RoutinesAct::Scheduled(on) => {
                 if let Some(editor) = &mut self.routines.editor {
@@ -586,7 +691,8 @@ fn routine_card(shell: &Shell, row: &Row, cx: &mut Context<Shell>) -> AnyElement
         .w(pt(360.0))
         .min_h(pt(150.0))
         .p(pt(14.0))
-        .when(routine.due.is_some(), |this| this.border_color(palette.accent.opacity(0.8)))
+        .when(routine.due.is_some() || shell.routines.highlight == Some(id), |this| this.border_color(palette.accent.opacity(0.8)))
+        .when(shell.routines.highlight == Some(id), |this| this.border_2())
         .child(head)
         .child(
             div()
@@ -725,19 +831,33 @@ fn editor(shell: &Shell, editor: &Editor, cx: &mut Context<Shell>) -> Div {
         .child(labelled(palette, "Runs in", choice(shell, "routine-repo", repo.map_or("No repository".to_string(), |repo| format!("{repo} · its main checkout")), RoutinesAct::PickRepo, cx)))
         .child(labelled(palette, "Agent", agents))
         .child(labelled(palette, "Skill", choice(shell, "routine-skill", skill, RoutinesAct::PickSkill, cx)));
-    if !draft.invocation.is_empty() {
-        form = form.child(labelled(
-            palette,
-            "Asked for as",
-            div()
-                .font_family("Menlo")
-                .text_size(pt(12.0))
-                .text_color(palette.secondary())
-                .child(format!("{} — {{invocation}} in the message", draft.invocation)),
-        ));
-    }
+    form = form.child(labelled(
+        palette,
+        "Asked for as",
+        div()
+            .flex()
+            .items_center()
+            .gap(pt(8.0))
+            .child(div().w(pt(260.0)).font_family("Menlo").child(boxed(palette, &editor.invocation)))
+            .child(div().text_size(pt(11.0)).text_color(palette.tertiary()).child("{invocation} in the message")),
+    ));
     form = form
-        .child(labelled(palette, "First message", boxed(palette, &editor.prompt)))
+        .child(labelled(
+            palette,
+            "First message",
+            div()
+                .w_full()
+                .min_h(pt(44.0))
+                .px(pt(8.0))
+                .py(pt(4.0))
+                .rounded(pt(6.0))
+                .border_1()
+                .border_color(palette.primary(0.14))
+                .bg(palette.primary(0.04))
+                .font_family("Menlo")
+                .text_size(pt(12.5))
+                .child(editor.prompt.clone()),
+        ))
         .child(labelled(
             palette,
             "",
@@ -746,6 +866,17 @@ fn editor(shell: &Shell, editor: &Editor, cx: &mut Context<Shell>) -> Div {
                 .text_color(palette.tertiary())
                 .child("In the message: {invocation} {project} {repo} {path} {repos} {root} {date} {last_run}"),
         ))
+        .children((!editor.preview.is_empty()).then(|| {
+            labelled(
+                palette,
+                "",
+                div()
+                    .text_size(pt(11.0))
+                    .text_color(palette.tertiary())
+                    .line_clamp(3)
+                    .child(format!("Today it would say: {}", editor.preview)),
+            )
+        }))
         .child(labelled(
             palette,
             "Schedule",

@@ -3539,6 +3539,20 @@ fn a_routine_is_made_scheduled_run_in_a_terminal_and_deleted() {
         shell.routines.editor.as_ref().unwrap().name.clone().update(cx, |input, cx| input.set_text("Morning sweep", cx))
     });
     window.run(baboon_app::Act::Routines(RoutinesAct::Repo(Some("web".into()))));
+    // The skill's invocation is in its field, and the message is several lines: what a run
+    // would say today stands under it.
+    assert_eq!(window.update(|shell, cx| shell.routines.editor.as_ref().unwrap().invocation.read(cx).text().to_string()), "/sweep");
+    let message = window.read(|shell| shell.routines.editor.as_ref().unwrap().prompt.clone());
+    let handle = window.update(|_, cx| gpui::Focusable::focus_handle(message.read(cx), cx));
+    window.focus(&handle);
+    window.keys("cmd-a");
+    window.type_text("{invocation} in {repo}");
+    window.keys("enter");
+    window.type_text("then stop");
+    assert_eq!(window.update(|_, cx| message.read(cx).text().to_string()), "{invocation} in {repo}\nthen stop");
+    window.until("today's message", |shell| {
+        shell.routines.editor.as_ref().is_some_and(|editor| editor.preview == "/sweep in web\nthen stop")
+    });
     window.run(baboon_app::Act::Routines(RoutinesAct::Scheduled(true)));
     window.run(baboon_app::Act::Routines(RoutinesAct::Weekday(7)));
     window.run(baboon_app::Act::Routines(RoutinesAct::Mode(Mode::Run)));
@@ -3552,6 +3566,7 @@ fn a_routine_is_made_scheduled_run_in_a_terminal_and_deleted() {
     let row = window.read(|shell| shell.routines.rows[0].clone());
     let id = row.routine.id;
     assert_eq!((row.routine.name.as_str(), row.routine.invocation.as_str(), row.repo.as_deref()), ("Morning sweep", "/sweep", Some("web")));
+    assert_eq!(row.routine.prompt, "{invocation} in {repo}\nthen stop");
     assert_eq!(row.routine.schedule.summary(), "Mon, Tue, Wed, Thu, Fri, Sat at 07:30");
     assert!(row.next.is_some() && row.unavailable.is_none() && !row.has_run && row.routine.due.is_none());
 
@@ -3584,6 +3599,12 @@ fn a_routine_is_made_scheduled_run_in_a_terminal_and_deleted() {
     window.until("the copy", |shell| shell.routines.rows.len() == 2);
     let copy = window.read(move |shell| shell.routines.rows.iter().find(|row| row.routine.id != id).unwrap().routine.clone());
     assert!(copy.name.starts_with("Morning sweep") && copy.last_run_at.is_none());
+    // Shown from elsewhere — a reminder, say — the page is on Routines with its card marked.
+    window.run(baboon_app::Act::SetKind(baboon_core::pods_page::PodKind::Work));
+    window.run(baboon_app::Act::Routines(RoutinesAct::Show(copy.id)));
+    assert!(window
+        .read(move |shell| shell.snapshot.kind == baboon_core::pods_page::PodKind::Routines && shell.routines.highlight == Some(copy.id)));
+    window.picture("routines-marked");
     window.run(baboon_app::Act::Routines(RoutinesAct::Delete(copy.id)));
     window.run(baboon_app::Act::Routines(RoutinesAct::Delete(id)));
     window.until("none left", |shell| shell.routines.rows.is_empty());
