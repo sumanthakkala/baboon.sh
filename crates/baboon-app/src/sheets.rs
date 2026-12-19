@@ -35,6 +35,8 @@ pub enum SheetAct {
         project: Uuid,
         slug: String,
     },
+    /// Several pods chosen together on the Pods page, asked about in one sheet.
+    DeletePods(Vec<(Uuid, String)>),
     Dismiss,
     Submit,
     ToggleRepo(String),
@@ -151,6 +153,8 @@ impl NewPod {
 
 pub struct DeletePod {
     pub pod: Pod,
+    /// The pods chosen along with it, when several are deleted as one.
+    pub others: Vec<Pod>,
     pub name: String,
     /// What would stop and what would go with it; `None` while the process table is read.
     pub preview: Option<DeletePreview>,
@@ -359,10 +363,23 @@ impl Shell {
     }
 
     pub fn open_delete_pod(&mut self, project: Uuid, slug: &str, cx: &mut Context<Self>) {
-        let Some(pod) = self.pod(project, slug).cloned() else { return };
+        self.open_delete_pods(vec![(project, slug.to_string())], cx)
+    }
+
+    /// Asks about deleting the pods given, one sheet for all of them: what runs in any of
+    /// them, what would go with them. The ones that are gone meanwhile are left out.
+    pub fn open_delete_pods(&mut self, chosen: Vec<(Uuid, String)>, cx: &mut Context<Self>) {
+        let mut pods: Vec<Pod> = chosen.iter().filter_map(|(project, slug)| self.pod(*project, slug).cloned()).collect();
+        if pods.is_empty() {
+            return;
+        }
+        let pod = pods.remove(0);
+        let asked = (pod.project_id, pod.slug.clone());
         let name = pod.name();
+        let every: Vec<Pod> = std::iter::once(pod.clone()).chain(pods.iter().cloned()).collect();
         self.sheet = Some(Sheet::DeletePod(DeletePod {
             name,
+            others: pods,
             pod: pod.clone(),
             preview: None,
             stop_running: true,
@@ -370,10 +387,23 @@ impl Shell {
             sessions: false,
             nested: false,
         }));
-        let asked = (project, slug.to_string());
         self.ask_then(
             cx,
-            move |api| api.delete_preview(&pod),
+            // One account for all of them: what runs in any, what any would take along.
+            move |api| {
+                let mut all = DeletePreview::default();
+                for each in &every {
+                    let one = api.delete_preview(each);
+                    all.running.extend(one.running);
+                    all.logs += one.logs;
+                    all.log_bytes += one.log_bytes;
+                    all.nested.extend(one.nested);
+                    all.held.extend(one.held);
+                }
+                // A pod chosen itself is not also "spun off".
+                all.nested.retain(|(slug, _)| !every.iter().any(|each| each.slug == *slug));
+                all
+            },
             move |shell, preview, cx| {
                 if let Some(Sheet::DeletePod(sheet)) = &mut shell.sheet {
                     if (sheet.pod.project_id, sheet.pod.slug.clone()) == asked {
@@ -477,26 +507,49 @@ impl Shell {
 
     fn delete_pod(&mut self, cx: &mut Context<Self>) {
         let Some(Sheet::DeletePod(sheet)) = &self.sheet else { return };
-        let mut args = serde_json::Map::new();
-        args.insert("project".into(), sheet.pod.project_id.hyphenated().to_string().into());
-        args.insert("pod".into(), sheet.pod.slug.clone().into());
-        // The sheet has named who holds the folders; deleting is the answer to that.
-        args.insert("force".into(), true.into());
-        args.insert("stop_running".into(), sheet.stop_running.into());
-        args.insert("delete_branches".into(), sheet.branches.into());
-        args.insert("delete_sessions".into(), sheet.sessions.into());
-        args.insert("delete_nested_pods".into(), sheet.nested.into());
+        let pods: Vec<&Pod> = std::iter::once(&sheet.pod).chain(&sheet.others).collect();
+        let calls: Vec<serde_json::Map<String, serde_json::Value>> = pods
+            .iter()
+            .map(|pod| {
+                let mut args = serde_json::Map::new();
+                args.insert("project".into(), pod.project_id.hyphenated().to_string().into());
+                args.insert("pod".into(), pod.slug.clone().into());
+                // The sheet has named who holds the folders; deleting is the answer to that.
+                args.insert("force".into(), true.into());
+                args.insert("stop_running".into(), sheet.stop_running.into());
+                args.insert("delete_branches".into(), sheet.branches.into());
+                args.insert("delete_sessions".into(), sheet.sessions.into());
+                args.insert("delete_nested_pods".into(), sheet.nested.into());
+                args
+            })
+            .collect();
+        // One operation for all of them: a step a pod, in the order they were chosen.
+        let several = pods.len() > 1;
+        let names: Vec<String> = pods.iter().map(|pod| pod.name()).collect();
+        let steps: Vec<&str> = if several { names.iter().map(String::as_str).collect() } else { vec!["Remove the pod and its worktrees"] };
+        let subject = if several { format!("{} pods", pods.len()) } else { sheet.name.clone() };
         let log = self.operations.begin(
-            Progress::titled("Deleting pod", "Pod deleted", &sheet.name, &["Remove the pod and its worktrees"]),
+            Progress::titled(
+                if several { "Deleting pods" } else { "Deleting pod" },
+                if several { "Pods deleted" } else { "Pod deleted" },
+                &subject,
+                &steps,
+            ),
             true,
             true,
         );
         self.sheet = Some(Sheet::Operation);
         self.ask(move |api| {
-            log.step(0, StepStatus::Running);
-            match api.call_tool("delete_pod", &args) {
-                Ok(_) => log.step(0, StepStatus::Done),
-                Err(problem) => log.step(0, StepStatus::Failed(problem)),
+            for (step, args) in calls.iter().enumerate() {
+                // Abort between pods keeps what was done and leaves the rest.
+                if log.is_cancelled() {
+                    break;
+                }
+                log.step(step, StepStatus::Running);
+                match api.call_tool("delete_pod", args) {
+                    Ok(_) => log.step(step, StepStatus::Done),
+                    Err(problem) => log.step(step, StepStatus::Failed(problem)),
+                }
             }
             log.finish();
         });
@@ -514,6 +567,7 @@ impl Shell {
                 }
             }
             SheetAct::DeletePod { project, slug } => self.open_delete_pod(project, &slug, cx),
+            SheetAct::DeletePods(chosen) => self.open_delete_pods(chosen, cx),
             SheetAct::Dismiss => {
                 if matches!(self.sheet, Some(Sheet::Operation)) {
                     self.operations.hide();
@@ -973,16 +1027,21 @@ fn new_pod(shell: &Shell, sheet: &NewPod, cx: &mut Context<Shell>) -> AnyElement
 
 fn delete_pod(shell: &Shell, sheet: &DeletePod, cx: &mut Context<Shell>) -> AnyElement {
     let palette = &shell.palette;
-    let members = sheet.pod.members.len();
-    let lost = match members {
-        1 => "Its worktree folder is removed. Uncommitted work in it is gone.".to_string(),
-        count => format!("Its {count} worktree folders are removed. Uncommitted work in them is gone."),
+    let several = !sheet.others.is_empty();
+    let every: Vec<&Pod> = std::iter::once(&sheet.pod).chain(&sheet.others).collect();
+    let members: usize = every.iter().map(|pod| pod.members.len()).sum();
+    let lost = match (several, members) {
+        (false, 1) => "Its worktree folder is removed. Uncommitted work in it is gone.".to_string(),
+        (false, count) => format!("Its {count} worktree folders are removed. Uncommitted work in them is gone."),
+        (true, count) => format!("Their {count} worktree folders are removed. Uncommitted work in them is gone."),
     };
     let mut body = div().id("delete-pod-body").flex().flex_col().gap(pt(18.0)).w_full().min_h_0().overflow_y_scroll().p(pt(20.0));
 
     let mut worktrees = div().flex().flex_col().gap(pt(7.0)).w_full().child(label(palette, "Worktrees"));
-    for member in &sheet.pod.members {
+    for (pod, member) in every.iter().flat_map(|pod| pod.members.iter().map(move |member| (*pod, member))) {
         let changed = shell.snapshot.statuses.get(&member.worktree.path).map_or(0, |status| status.changed_files);
+        // With several pods a repository's name alone does not say whose worktree it is.
+        let title = if several { format!("{} · {}", pod.name(), member.repo_name) } else { member.repo_name.clone() };
         let detail = if changed > 0 {
             format!("{changed} uncommitted change{} would be lost", if changed == 1 { "" } else { "s" })
         } else {
@@ -994,19 +1053,9 @@ fn delete_pod(shell: &Shell, sheet: &DeletePod, cx: &mut Context<Shell>) -> AnyE
                 .items_start()
                 .gap(pt(8.0))
                 .child(div().pt(pt(3.0)).child(icon("folder").size(pt(12.0)).text_color(palette.secondary())))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(pt(1.0))
-                        .child(div().font_weight(FontWeight::MEDIUM).child(member.repo_name.clone()))
-                        .child(
-                            div()
-                                .text_size(pt(11.5))
-                                .text_color(if changed > 0 { palette.red() } else { palette.secondary() })
-                                .child(detail),
-                        ),
-                ),
+                .child(div().flex().flex_col().gap(pt(1.0)).child(div().font_weight(FontWeight::MEDIUM).child(title)).child(
+                    div().text_size(pt(11.5)).text_color(if changed > 0 { palette.red() } else { palette.secondary() }).child(detail),
+                )),
         );
     }
     body = body.child(worktrees);
@@ -1075,7 +1124,7 @@ fn delete_pod(shell: &Shell, sheet: &DeletePod, cx: &mut Context<Shell>) -> AnyE
     body = body.child(running);
 
     // What goes with it.
-    let branch = sheet.pod.branch();
+    let branch = if several { every.iter().find_map(|pod| pod.branch()) } else { sheet.pod.branch() };
     let mut extras = div().flex().flex_col().gap(pt(12.0)).w_full().child(label(palette, "Take with it"));
     if let Some(branch) = &branch {
         extras = extras.child(
@@ -1085,7 +1134,11 @@ fn delete_pod(shell: &Shell, sheet: &DeletePod, cx: &mut Context<Shell>) -> AnyE
                 sheet.branches,
                 true,
                 if members == 1 { "The branch" } else { "The branches" },
-                &format!("git branch -D {branch} in each repository, once its worktree is gone."),
+                &if several {
+                    "Each pod\u{2019}s branch, deleted in each repository once its worktree is gone.".to_string()
+                } else {
+                    format!("git branch -D {branch} in each repository, once its worktree is gone.")
+                },
             )
             .on_click(act(cx, SheetAct::Toggle(DeleteChoice::Branches))),
         );
@@ -1116,8 +1169,15 @@ fn delete_pod(shell: &Shell, sheet: &DeletePod, cx: &mut Context<Shell>) -> AnyE
         }
     };
     extras = extras.child(
-        choice(palette, "delete-nested", sheet.nested, !nested.is_empty(), "The pods this one spun off", &nested_detail)
-            .when(!nested.is_empty(), |this| this.on_click(act(cx, SheetAct::Toggle(DeleteChoice::Nested)))),
+        choice(
+            palette,
+            "delete-nested",
+            sheet.nested,
+            !nested.is_empty(),
+            if several { "The pods these spun off" } else { "The pods this one spun off" },
+            &nested_detail,
+        )
+        .when(!nested.is_empty(), |this| this.on_click(act(cx, SheetAct::Toggle(DeleteChoice::Nested)))),
     );
     if sheet.nested {
         for (_, name) in nested {
@@ -1145,7 +1205,11 @@ fn delete_pod(shell: &Shell, sheet: &DeletePod, cx: &mut Context<Shell>) -> AnyE
                         .flex_1()
                         .min_w_0()
                         .gap(pt(3.0))
-                        .child(div().text_size(pt(16.0)).font_weight(FontWeight::SEMIBOLD).child(format!("Delete pod “{}”?", sheet.name)))
+                        .child(div().text_size(pt(16.0)).font_weight(FontWeight::SEMIBOLD).child(if several {
+                            format!("Delete {} pods?", every.len())
+                        } else {
+                            format!("Delete pod “{}”?", sheet.name)
+                        }))
                         .child(div().text_size(pt(12.5)).text_color(palette.secondary()).child(lost)),
                 ),
         )

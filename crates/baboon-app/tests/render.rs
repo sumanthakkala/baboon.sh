@@ -4588,10 +4588,10 @@ fn clicks_open_a_pod_switch_scope_and_pick_from_a_menu() {
     window.hover(1252.0, 22.0);
     window.picture("tooltip");
     // The sort menu: open it, pick the second entry.
-    window.click(1100.0, 98.0);
+    window.click(1030.0, 98.0);
     assert!(window.read(|shell| shell.menu.is_some()));
     window.picture("pods-sort-menu");
-    window.click(1130.0, 136.0);
+    window.click(1060.0, 136.0);
     assert!(window.read(|shell| shell.menu.is_none()));
     assert_eq!(window.read(|shell| shell.snapshot.sort), PodSort::Name);
     // A tile's name opens the pod in a tab.
@@ -5450,4 +5450,123 @@ fn a_conversation_page_follows_its_session_to_the_id_its_log_gives_it() {
     // Nothing moved is nothing done.
     window.update(|shell, cx| shell.follow_sessions(Vec::new(), cx));
     assert_eq!(window.read(agents), ["claude:bystander", "codex:019a-thread"]);
+}
+
+/// Git's status letter is not a content version: a second edit leaves the file `M` and the list
+/// exactly as it was, and the diff showing is still read again.
+#[test]
+fn another_edit_that_keeps_the_same_status_still_shows_its_diff() {
+    let folder = repository("m-to-m");
+    let (snapshot, target, path) = on_repository("cursor-dark", &folder);
+    let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+    window.run(baboon_app::Act::ToggleChanges { path: path.clone() });
+    let at = path.clone();
+    window.until("the list and the first diff", move |shell| {
+        shell.changes.get(&at).is_some_and(|state| state.list.is_some() && state.shown.is_some())
+    });
+    // The unstaged change to the source file, picked.
+    let file = window.read({
+        let at = path.clone();
+        move |shell| shell.changes[&at].unstaged().into_iter().find(|file| file.path == "src/session/refresh.rs").cloned().unwrap()
+    });
+    let at = path.clone();
+    window.update(move |shell, cx| shell.select_change(&at, file, baboon_core::changes::DiffSide::Unstaged, false, cx));
+    let shows = |needle: &'static str| {
+        let at = path.clone();
+        move |shell: &Shell| {
+            shell
+                .changes
+                .get(&at)
+                .and_then(|state| state.shown.clone())
+                .is_some_and(|shown| shown.lines.iter().any(|line| line.text.contains(needle)))
+        }
+    };
+    window.until("the first edit", shows("was unbounded"));
+    let (list_before, added_before) = window.read({
+        let at = path.clone();
+        move |shell| (shell.changes[&at].list.clone(), shell.changes[&at].shown.as_ref().map(|shown| shown.added))
+    });
+    // Another edit: still modified, the list is what it was.
+    let source = std::fs::read_to_string(folder.join("src/session/refresh.rs")).unwrap();
+    std::fs::write(folder.join("src/session/refresh.rs"), source.replace("step_40();", "step_40(); // and a second edit")).unwrap();
+    let at = path.clone();
+    window.update(move |shell, cx| shell.load_changes(&at, cx));
+    window.until("the second edit", shows("and a second edit"));
+    let (list_after, added_after) = window.read({
+        let at = path.clone();
+        move |shell| (shell.changes[&at].list.clone(), shell.changes[&at].shown.as_ref().map(|shown| shown.added))
+    });
+    assert_eq!(list_before, list_after, "the list did not change: the letter is still M");
+    assert_eq!(added_after, added_before.map(|added| added + 1));
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// Pods chosen on the Pods page are deleted together: a click ticks a tile while choosing, the
+/// bar counts them, one sheet asks about all of them, and one operation takes them in turn.
+#[test]
+fn several_pods_chosen_on_the_page_are_deleted_as_one() {
+    use baboon_app::pods::ChooseAct;
+    use baboon_app::sheets::{Sheet, SheetAct};
+    let (mut api, base) = live_project("several-pods");
+    for name in ["one", "two", "three"] {
+        let args = json!({ "name": name });
+        api.call_tool("create_pod", args.as_object().unwrap()).unwrap();
+    }
+    let project = uuid::Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap();
+    let root = base.join("proj");
+    let mut window = Driven::open_live(1400.0, 880.0, api);
+    window.until("the three pods", |shell| baboon_app::pods::selectable(shell).len() == 3);
+    assert!(!window.read(|shell| shell.pod_selection.active()));
+    // Choosing begins from the bar, or from a ⌘-click on a tile; then a click ticks.
+    window.run(baboon_app::Act::Choose(ChooseAct::Begin(Some((project, "one".into())))));
+    window.run(baboon_app::Act::Choose(ChooseAct::Toggle(project, "three".into())));
+    window.run(baboon_app::Act::Choose(ChooseAct::Toggle(project, "two".into())));
+    window.run(baboon_app::Act::Choose(ChooseAct::Toggle(project, "two".into())));
+    // A pod that is not on screen cannot be chosen.
+    window.run(baboon_app::Act::Choose(ChooseAct::Toggle(project, "nowhere".into())));
+    let chosen = |shell: &Shell| {
+        let on_screen = baboon_app::pods::selectable(shell);
+        let mut slugs: Vec<String> = shell.pod_selection.chosen(&on_screen).into_iter().map(|pod| pod.slug.clone()).collect();
+        slugs.sort();
+        slugs
+    };
+    assert_eq!(window.read(chosen), ["one", "three"]);
+    window.settle();
+    window.picture("pods-choosing");
+    // All, none, and Escape stops choosing.
+    window.run(baboon_app::Act::Choose(ChooseAct::All));
+    assert_eq!(window.read(chosen).len(), 3);
+    window.run(baboon_app::Act::Choose(ChooseAct::None));
+    assert!(window.read(|shell| shell.pod_selection.active()) && window.read(chosen).is_empty());
+    window.run(baboon_app::Act::Choose(ChooseAct::End));
+    assert!(!window.read(|shell| shell.pod_selection.active()));
+
+    // One sheet for the two of them.
+    window.run(baboon_app::Act::Choose(ChooseAct::Begin(Some((project, "one".into())))));
+    window.run(baboon_app::Act::Choose(ChooseAct::Toggle(project, "three".into())));
+    window.run(baboon_app::Act::Choose(ChooseAct::Delete));
+    assert!(!window.read(|shell| shell.pod_selection.active()), "asking ends the choosing");
+    window.until("what runs in them", |shell| matches!(&shell.sheet, Some(Sheet::DeletePod(sheet)) if sheet.preview.is_some()));
+    let asked = window.read(|shell| match &shell.sheet {
+        Some(Sheet::DeletePod(sheet)) => std::iter::once(&sheet.pod).chain(&sheet.others).map(|pod| pod.slug.clone()).collect::<Vec<_>>(),
+        _ => Vec::new(),
+    });
+    assert_eq!(asked.len(), 2);
+    assert!(asked.contains(&"one".to_string()) && asked.contains(&"three".to_string()));
+    window.settle();
+    window.picture("sheet-delete-pods");
+    window.run(baboon_app::Act::Sheet(SheetAct::Submit));
+    window.until("the pods to go", |shell| shell.operations.shown().is_some_and(|progress| progress.is_finished));
+    let gone = window.read(|shell| shell.operations.shown().unwrap());
+    assert_eq!((gone.headline().as_str(), gone.subject.as_str()), ("Pods deleted", "2 pods"), "{:?}", gone.steps);
+    assert_eq!(gone.steps.len(), 2, "a step a pod");
+    for slug in ["one", "three"] {
+        assert!(!root.join(format!("api.worktrees/api.{slug}")).exists(), "{slug} is gone");
+    }
+    assert!(root.join("api.worktrees/api.two").exists(), "the one not chosen is kept");
+    window.until("only the one kept", |shell| {
+        baboon_app::pods::selectable(shell).iter().map(|pod| pod.slug.as_str()).collect::<Vec<_>>() == ["two"]
+    });
+    drop(window);
+    let _ = std::fs::remove_dir_all(&base);
 }

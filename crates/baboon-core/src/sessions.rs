@@ -1557,6 +1557,69 @@ mod tests {
     }
 
     #[test]
+    fn a_codex_session_follows_a_log_that_grows_between_scans() {
+        let world = World::new("codex-grows");
+        let id = "01a088ae-3124-7b62-ada2-1b8ea61aa40d";
+        let day = world.home.join(".codex/sessions/2026/09/09");
+        std::fs::create_dir_all(&day).unwrap();
+        let file = day.join(format!("rollout-2026-09-09T20-18-32-{id}.jsonl"));
+        let opening = [
+            json!({ "timestamp": "2026-09-10T00:18:32.000Z", "type": "session_meta", "payload": { "id": id, "cwd": world.root, "timestamp": "2026-09-10T00:18:32.000Z" } }).to_string(),
+            r#"{"timestamp":"2026-09-10T00:19:00.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"look at the service"}]}}"#.to_string(),
+            r#"{"timestamp":"2026-09-10T00:19:00.100Z","type":"event_msg","payload":{"type":"task_started"}}"#.to_string(),
+        ];
+        std::fs::write(&file, opening.join("\n") + "\n").unwrap();
+        touch(&file, 30);
+        let mut scanner = world.scanner();
+        let first = world.scan(&mut scanner, vec![agent("codex", &[], 120.0)]).remove(0);
+        assert_eq!((first.provider, first.state), (Provider::Codex, State::Working), "mid-turn at the first scan");
+
+        // The turn ends: the file grows, the folder it is in does not change.
+        let ending = concat!(
+            r#"{"timestamp":"2026-09-10T00:45:16.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Here is how the service talks to it."}]}}"#,
+            "\n",
+            r#"{"timestamp":"2026-09-10T00:45:16.900Z","type":"event_msg","payload":{"type":"task_complete"}}"#,
+            "\n"
+        );
+        use std::io::Write;
+        std::fs::File::options().append(true).open(&file).unwrap().write_all(ending.as_bytes()).unwrap();
+        let second = world.scan(&mut scanner, vec![agent("codex", &[], 120.0)]).remove(0);
+        assert_eq!(second.state, State::Waiting, "the end of the turn was read on the second scan");
+        assert!(second.last_activity > first.last_activity, "last activity follows the file");
+    }
+
+    #[test]
+    fn a_session_carries_its_compaction_count_and_follows_the_log() {
+        let world = World::new("compactions");
+        let file = world.claude_folder().join("11111111-2222-3333-4444-555555555555.jsonl");
+        let boundary =
+            r#"{"type":"system","subtype":"compact_boundary","content":"Conversation compacted","timestamp":"2026-09-16T10:00:00.000Z"}"#;
+        let lines = [
+            format!(r#"{{"type":"user","cwd":"{}","timestamp":"2026-09-16T09:00:00.000Z","message":{{"role":"user","content":"do the thing"}}}}"#, world.root),
+            r#"{"type":"assistant","timestamp":"2026-09-16T09:01:00.000Z","effort":"xhigh","requestId":"req_1","message":{"role":"assistant","model":"claude-fable-5-1","usage":{"input_tokens":2,"cache_creation_input_tokens":301,"cache_read_input_tokens":319037,"output_tokens":118},"content":[{"type":"text","text":"Done."}],"stop_reason":"end_turn"}}"#.to_string(),
+            boundary.to_string(),
+            r#"{"type":"user","isCompactSummary":true,"timestamp":"2026-09-16T10:00:01.000Z","message":{"role":"user","content":"This session is being continued from an earlier one."}}"#.to_string(),
+        ];
+        std::fs::write(&file, lines.join("\n") + "\n").unwrap();
+        let mut scanner = world.scanner();
+        let first = world.scan(&mut scanner, Vec::new()).remove(0);
+        assert_eq!(first.compactions, 1);
+        assert_eq!(first.last_compaction, crate::time::parse_iso("2026-09-16T10:00:01.000Z"));
+        assert_eq!((first.model.as_deref(), first.effort.as_deref()), (Some("claude-fable-5-1"), Some("xhigh")));
+        let context = first.context.expect("the log records what the model was given");
+        assert_eq!(context.usage.used, 319_340, "input plus the cache written and read");
+        assert_eq!((context.window, context.window_reported), (Some(1_000_000), false), "assumed for the model");
+
+        // Another compaction, appended: the second scan reads only the new line.
+        use std::io::Write;
+        let later = boundary.replace("10:00:00", "12:00:00") + "\n";
+        std::fs::File::options().append(true).open(&file).unwrap().write_all(later.as_bytes()).unwrap();
+        let second = world.scan(&mut scanner, Vec::new()).remove(0);
+        assert_eq!(second.compactions, 2);
+        assert_eq!(second.last_compaction, crate::time::parse_iso("2026-09-16T12:00:00.000Z"));
+    }
+
+    #[test]
     fn a_long_history_is_first_read_off_the_scan_and_a_deleted_log_is_forgotten() {
         let world = World::new("long");
         let padding =

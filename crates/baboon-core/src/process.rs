@@ -494,6 +494,41 @@ mod tests {
     use std::io::{BufRead, BufReader};
     use std::process::{Command, Stdio};
 
+    /// Not a test of anything: what the test below starts, to have a process of its own to read.
+    #[test]
+    #[ignore]
+    fn waits_as_a_child_of_another_test() {
+        std::thread::sleep(std::time::Duration::from_secs(30));
+    }
+
+    #[test]
+    fn a_command_announces_its_agents_session_and_its_environment_is_readable() {
+        // A command as Claude Code starts one: the session and the agent's pid in its environment.
+        // The child is this test program itself, waiting: the system hides the environment of
+        // its own binaries (`/bin/sleep`) from every reader, and an agent's commands are not those.
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "process::tests::waits_as_a_child_of_another_test"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .env("CLAUDE_CODE_SESSION_ID", "session-under-test")
+            .env("CLAUDE_PID", "2147480001")
+            .env("BABOON_TEST_MARK", "here")
+            .spawn()
+            .unwrap();
+        let pid = child.id() as i32;
+        // The environment is readable once the child has replaced itself with the program.
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !environment(pid).contains_key("BABOON_TEST_MARK") && std::time::Instant::now() < limit {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let read = environment(pid);
+        let announced = announced_claude_sessions();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(read.get("BABOON_TEST_MARK").map(String::as_str), Some("here"));
+        assert_eq!(announced.get(&2147480001).map(String::as_str), Some("session-under-test"));
+    }
+
     fn process(name: &str, executable: &str, arguments: &[&str]) -> WorktreeProcess {
         WorktreeProcess {
             pid: 1,

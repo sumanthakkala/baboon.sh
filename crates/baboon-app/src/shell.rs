@@ -308,6 +308,7 @@ pub enum Act {
     Routines(crate::routines::RoutinesAct),
     Pulse(crate::pulse::PulseAct),
     Pets(crate::pets::PetAct),
+    Choose(crate::pods::ChooseAct),
     Settings(crate::settings::SettingsAct),
     Docked(crate::docked::DockedAct),
     Review(crate::reviews::ReviewAct),
@@ -467,6 +468,8 @@ pub struct Shell {
     pub routines: crate::routines::RoutinesView,
     pub pulse: crate::pulse::PulseView,
     pub pets: crate::pets::PetsView,
+    /// Pods being chosen on the Pods page, to delete together.
+    pub pod_selection: baboon_core::pod_selection::PodSelection,
     /// The terminal apps installed and the default among them, as last asked: what the top
     /// bar's terminal menu lists.
     pub terminals: Option<baboon_server::api::TerminalChoices>,
@@ -566,6 +569,7 @@ impl Shell {
         .detach();
         let mut shell = Shell {
             pets: crate::pets::PetsView::new(&snapshot.pets, 7),
+            pod_selection: Default::default(),
             snapshot: Arc::new(snapshot),
             selection,
             search: String::new(),
@@ -1297,6 +1301,10 @@ impl Shell {
                 self.pets_act(act, cx);
                 return;
             }
+            Act::Choose(act) => {
+                self.choose_act(act, window, cx);
+                return;
+            }
             Act::Routines(act) => {
                 self.routines_act(act, window, cx);
                 return;
@@ -1721,8 +1729,8 @@ impl Render for Shell {
                     return;
                 }
                 if this.sheet.is_none() {
-                    // Escape lets a selected block of the conversation go.
-                    if event.keystroke.key == "escape" && this.release_block() {
+                    // Escape lets a selected block of the conversation go, and stops choosing pods.
+                    if event.keystroke.key == "escape" && (this.release_block() || this.pod_selection.end()) {
                         cx.notify();
                     }
                     return;

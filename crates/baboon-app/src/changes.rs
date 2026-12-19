@@ -388,8 +388,13 @@ impl Shell {
         let next = kept.or(first).or_else(|| list.files.first().map(|file| (file.clone(), side_for(file, None))));
         let same = next == state.selected;
         match next {
-            Some((file, side)) if !same || changed || state.shown.is_none() => self.select_change(path, file, side, same, cx),
-            Some(_) => {}
+            // Read again even when the list is the same: git's letter is not a content version,
+            // and another edit leaves a file `M`. The same file keeps its folds, and what comes
+            // back is published only when it differs from what is showing.
+            Some((file, side)) => {
+                let _ = changed;
+                self.select_change(path, file, side, same, cx)
+            }
             None => {
                 let state = self.changes.get_mut(path).expect("checked above");
                 state.selected = None;

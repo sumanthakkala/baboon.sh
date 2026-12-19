@@ -12,6 +12,7 @@ use crate::tip::Tipped;
 use baboon_core::models::{Pod, PodMember, Project, WorktreeStatus};
 use baboon_core::pods_page::{self, Arrangement, PodKind, PodSort, ProjectScope};
 use gpui::{div, prelude::*, AnyElement, Context, Div, FontWeight, MouseButton, SharedString, Window};
+use uuid::Uuid;
 
 pub const TILE_MINIMUM: f64 = 340.0;
 pub const TILE_SPACING: f64 = 16.0;
@@ -104,8 +105,119 @@ pub fn page(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div 
         .flex_col()
         .size_full()
         .child(scope_bar(shell, cx))
+        // A selection is of one kind of pod: the bar shows only where there are pods to choose.
+        .when(shell.pod_selection.active() && kind != PodKind::Routines, |this| this.child(selection_bar(shell, cx)))
         .child(divider(palette))
         .child(div().id("pods-scroll").flex_1().min_h_0().w_full().overflow_y_scroll().child(content))
+}
+
+/// What choosing pods on the page can ask.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChooseAct {
+    /// Starts choosing; with a pod, that one is chosen already (a ⌘-click on its tile).
+    Begin(Option<(Uuid, String)>),
+    Toggle(Uuid, String),
+    All,
+    None,
+    /// Asks about deleting what is chosen, and stops choosing.
+    Delete,
+    End,
+}
+
+/// The pods a selection can take: the kind on show, in scope, matching the search and still on
+/// disk — what is on screen, folded rows included.
+pub fn selectable(shell: &Shell) -> Vec<Pod> {
+    let kind = shell.snapshot.kind;
+    if kind == PodKind::Routines {
+        return Vec::new();
+    }
+    pods_page::filtered(&shell.snapshot.groups, &shell.search)
+        .iter()
+        .flat_map(|group| group.pods.iter())
+        .filter(|pod| pods_page::is_review(pod) == (kind == PodKind::Reviews) && !pod.is_missing_on_disk())
+        .cloned()
+        .collect()
+}
+
+impl Shell {
+    pub(crate) fn choose_act(&mut self, act: ChooseAct, window: &mut Window, cx: &mut Context<Self>) {
+        let on_screen = selectable(self);
+        let find = |project: Uuid, slug: &str| on_screen.iter().find(|pod| pod.project_id == project && pod.slug == slug);
+        match act {
+            ChooseAct::Begin(with) => {
+                let with = with.and_then(|(project, slug)| find(project, &slug));
+                self.pod_selection.begin(with);
+            }
+            ChooseAct::Toggle(project, slug) => {
+                if let Some(pod) = find(project, &slug) {
+                    self.pod_selection.toggle(pod);
+                }
+            }
+            ChooseAct::All => self.pod_selection.select(&on_screen),
+            ChooseAct::None => self.pod_selection.select([]),
+            ChooseAct::Delete => {
+                let chosen: Vec<(Uuid, String)> =
+                    self.pod_selection.chosen(&on_screen).into_iter().map(|pod| (pod.project_id, pod.slug.clone())).collect();
+                self.pod_selection.end();
+                if !chosen.is_empty() {
+                    self.run(Act::Sheet(crate::sheets::SheetAct::DeletePods(chosen)), window, cx);
+                }
+            }
+            ChooseAct::End => {
+                self.pod_selection.end();
+            }
+        }
+        cx.notify();
+    }
+}
+
+/// Under the page's bar while choosing: how many are chosen, all or none, delete, done.
+fn selection_bar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
+    use baboon_core::pod_selection::PodSelection;
+    let palette = &shell.palette;
+    let on_screen = selectable(shell);
+    let chosen = shell.pod_selection.chosen(&on_screen).len();
+    let everything = !on_screen.is_empty() && chosen == on_screen.len();
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(pt(10.0))
+        .w_full()
+        .px(pt(PAGE_PADDING))
+        .py(pt(6.0))
+        .bg(palette.accent.opacity(0.07))
+        .child(icon("check").size(pt(12.0)).text_color(palette.accent))
+        .child(div().text_size(pt(12.5)).font_weight(FontWeight::MEDIUM).child(PodSelection::caption(chosen, on_screen.len())))
+        .child(
+            div()
+                .id("pods-choose-all")
+                .text_size(pt(12.5))
+                .text_color(palette.accent)
+                .cursor_pointer()
+                .hover(|style| style.opacity(0.8))
+                .child(if everything { "Select None" } else { "Select All" })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.run(Act::Choose(if everything { ChooseAct::None } else { ChooseAct::All }), window, cx)
+                })),
+        )
+        .child(div().flex_1())
+        .child(
+            pill_button(palette, "pods-choose-delete", Some("trash"), PodSelection::delete_title(chosen), false)
+                .text_color(palette.red())
+                .when(chosen == 0, |this| this.opacity(0.4))
+                .tip(palette, "Asks first: what runs in them, what else goes with them")
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if chosen > 0 {
+                        this.run(Act::Choose(ChooseAct::Delete), window, cx)
+                    }
+                })),
+        )
+        .child(
+            pill_button(palette, "pods-choose-done", None, "Done", false)
+                .tip(palette, "Stop choosing (Esc)")
+                .on_click(cx.listener(|this, _, window, cx| this.run(Act::Choose(ChooseAct::End), window, cx))),
+        )
 }
 
 /// Above the pods: this project's or every project's, which kind, how many, how sorted.
@@ -181,6 +293,14 @@ fn scope_bar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         .child(div().text_size(pt(10.5)).text_color(palette.secondary()).child(caption))
         .child(div().flex_1())
         .when(snapshot.kind != PodKind::Routines, |this| this.child(sort))
+        // Nothing to choose from, no way to start choosing.
+        .when(!shell.pod_selection.active() && !selectable(shell).is_empty(), |this| {
+            this.child(
+                pill_button(palette, "pods-select", None, "Select", false)
+                    .tip(palette, "Choose several pods — click each, or ⌘-click a tile — and delete them together")
+                    .on_click(cx.listener(|this, _, window, cx| this.run(Act::Choose(ChooseAct::Begin(None)), window, cx))),
+            )
+        })
         .child(
             pill_button(palette, "new-pod", Some("plus"), "New Pod", true)
                 .on_click(cx.listener(|this, _, window, cx| this.run(Act::Sheet(crate::sheets::SheetAct::NewPod(None)), window, cx))),
@@ -543,6 +663,7 @@ fn tile(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
         );
 
     let (menu_project, menu_slug) = (project, slug.clone());
+    let (choosing, chosen, missing) = (shell.pod_selection.active(), shell.pod_selection.contains(pod), pod.is_missing_on_disk());
     card(palette, 14.0)
         .id(SharedString::from(format!("tile-{project}-{slug}")))
         .flex()
@@ -553,8 +674,21 @@ fn tile(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
         .cursor_pointer()
         .shadow_sm()
         .when(open_tab, |this| this.border_color(palette.accent.opacity(0.7)))
+        .when(chosen, |this| this.border_2().border_color(palette.accent))
         .hover(|style| style.border_color(palette.accent.opacity(0.5)))
-        .child(div().flex().items_start().gap(pt(8.0)).child(head))
+        .child(div().flex().items_start().gap(pt(8.0)).child(head).children((choosing && !missing).then(|| {
+            // While choosing, every tile that can be chosen says whether it is.
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(pt(18.0))
+                .rounded_full()
+                .border_1()
+                .border_color(if chosen { palette.accent } else { palette.secondary() })
+                .when(chosen, |this| this.bg(palette.accent).child(icon("check").size(pt(10.0)).text_color(palette.on_accent())))
+        })))
         .child(div().flex_1())
         .child(members)
         .children(live.summary().map(|text| {
@@ -568,7 +702,20 @@ fn tile(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
                 .child(text)
         }))
         .child(foot)
-        .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenPod { project, slug: slug.clone() }, window, cx)))
+        // A click opens the pod; while choosing, it ticks the pod instead, and a ⌘-click starts
+        // choosing with this pod. A pod whose folders are gone cannot be chosen.
+        .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+            let act = if missing {
+                Act::OpenPod { project, slug: slug.clone() }
+            } else if this.pod_selection.active() {
+                Act::Choose(ChooseAct::Toggle(project, slug.clone()))
+            } else if event.modifiers().platform {
+                Act::Choose(ChooseAct::Begin(Some((project, slug.clone()))))
+            } else {
+                Act::OpenPod { project, slug: slug.clone() }
+            };
+            this.run(act, window, cx)
+        }))
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, _, window, cx| {
