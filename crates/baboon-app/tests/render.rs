@@ -696,6 +696,23 @@ fn the_menu_bar_panel_lists_pods_and_repositories_and_acts_on_them() {
     window.picture("menubar-pods");
     // The panel's page is its own: Repositories here moves nothing in the window.
     window.run(baboon_app::Act::MenuBar(MenuBarAct::Section(MainView::Repos)));
+    // Dirty only is the window's filter, set from here without bringing the window up.
+    assert!(baboon_app::menubar::is_quiet(&baboon_app::Act::SetScope(baboon_core::pods_page::ProjectScope::All)));
+    window.run(baboon_app::Act::Repos(baboon_app::repos::ReposAct::ToggleDirtyOnly));
+    assert!(window.read(|shell| shell.repos_dirty_only));
+    window.picture("menubar-repos-dirty");
+    // A worktree's trash asks in a menu, where it was clicked.
+    let linked =
+        window.read(|shell| shell.snapshot.worktrees.values().find(|worktree| !worktree.is_main).map(|worktree| worktree.path.clone()));
+    if let Some(path) = linked {
+        window.run(baboon_app::Act::Repos(baboon_app::repos::ReposAct::AskDelete { path }));
+        let asked: Vec<String> = window.read(|shell| {
+            shell.menu.as_ref().map(|menu| menu.items.iter().map(|item| item.title().to_string()).collect()).unwrap_or_default()
+        });
+        assert_eq!(asked.get(1).map(String::as_str), Some("Delete Worktree"));
+        window.run(baboon_app::Act::DismissMenu);
+    }
+    window.run(baboon_app::Act::Repos(baboon_app::repos::ReposAct::ToggleDirtyOnly));
     assert_eq!(window.read(|shell| (shell.menu_bar.section, shell.selection.main_view)), (MainView::Repos, MainView::Pods));
     window.picture("menubar-repos");
     // Silicon Burn: today across every agent, and each provider's tightest window.
@@ -729,7 +746,7 @@ fn the_menu_bar_panel_lists_pods_and_repositories_and_acts_on_them() {
     window.click(57.0, 67.0);
     assert_eq!(window.read(|shell| shell.menu_bar.section), MainView::Pods);
     // The "…" of a row is the pod's own menu, drawn in the panel; picking from it acts.
-    window.click(381.0, 163.0);
+    window.click(381.0, 201.0);
     let titles = window.read(|shell| {
         shell
             .menu
@@ -741,14 +758,14 @@ fn the_menu_bar_panel_lists_pods_and_repositories_and_acts_on_them() {
     window.picture("menubar-menu");
     window.run(baboon_app::Act::DismissMenu);
     // A button of the row acts and goes no further: the pod is not opened by it.
-    window.click(408.0, 163.0);
+    window.click(408.0, 201.0);
     assert_eq!(window.read(|shell| shell.selection.workbench.clone()), None);
     // New Pod is the window's sheet.
     window.click(119.0, 110.0);
     assert!(window.read(|shell| matches!(shell.sheet, Some(baboon_app::sheets::Sheet::NewPod(_)))));
     window.run(baboon_app::Act::Sheet(baboon_app::sheets::SheetAct::Dismiss));
     // The row itself opens the pod, in the window.
-    window.click(160.0, 163.0);
+    window.click(160.0, 201.0);
     assert_eq!(window.read(|shell| shell.selection.workbench.clone()), Some(target));
 }
 
@@ -4118,4 +4135,71 @@ fn a_session_is_deleted_after_a_question_and_moved_to_the_terminal_app_from_its_
         "That session is no longer listed."
     );
     let _ = std::fs::remove_dir_all(base);
+}
+
+/// Holds nothing awake: it records what it was asked to hold.
+struct RecordingAwake(Arc<std::sync::Mutex<Vec<Held>>>);
+
+/// What was asked to be held: the display too or not (none lets go), and for how long.
+type Held = (Option<bool>, Option<f64>);
+
+impl baboon_core::system::AwakeDriving for RecordingAwake {
+    fn replace(&mut self, display: Option<bool>, timeout: Option<f64>) -> Result<(), String> {
+        self.0.lock().unwrap().push((display, timeout));
+        Ok(())
+    }
+
+    fn power(&mut self) -> baboon_core::pulse::PowerReading {
+        baboon_core::pulse::PowerReading::default()
+    }
+}
+
+#[test]
+fn the_cup_keeps_the_mac_awake_from_the_top_bar_and_the_panel_with_the_tab_off() {
+    use baboon_app::pulse::PulseAct;
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let driver = RecordingAwake(asked.clone());
+    // The Pulse Deck's tab is off: the cup is the app's, and is there all the same.
+    let mut snapshot = with_repositories(badged("cursor-dark"));
+    snapshot.available.retain(|view| *view != MainView::PulseDeck);
+    let mut window = Driven::open(1400.0, 760.0, snapshot, move |shell| {
+        shell.pulse.awake_driver = Some(Box::new(driver));
+        shell.pulse.now = Some(1_000_000.0);
+    });
+    assert!(window.read(|shell| !shell.pulse.awake.requested && baboon_app::awake_controls::help(shell).starts_with("Keep this Mac awake")));
+    window.picture("awake-topbar-off");
+    // Its menu: on or off, the lengths, the options.
+    let titles: Vec<String> =
+        window.read(|shell| baboon_app::awake_controls::menu(shell).iter().map(|item| item.title().to_string()).collect());
+    assert_eq!(titles[0], "Keep Awake");
+    assert_eq!(&titles[2..5], ["Until I turn it off", "15 minutes", "30 minutes"]);
+    assert_eq!(titles.last().map(String::as_str), Some("Awake Options…"));
+    // Two hours, this once.
+    window.run(baboon_app::Act::Pulse(PulseAct::AwakeStart(120)));
+    assert!(window.read(|shell| shell.pulse.awake.is_active && shell.pulse.awake.expires_at == Some(1_000_000.0 + 7200.0)));
+    assert!(asked.lock().unwrap().last().is_some_and(|(display, _)| display.is_some()));
+    assert_eq!(window.read(|shell| baboon_app::awake_controls::menu(shell)[0].title().to_string()), "Stop Keeping Awake");
+    window.picture("awake-topbar-on");
+    // The panel wears the same cup beside a terminal button.
+    window.update(|shell, cx| {
+        shell.menu_bar.alone = true;
+        cx.notify();
+    });
+    window.picture("awake-panel-on");
+    window.update(|shell, cx| {
+        shell.menu_bar.alone = false;
+        cx.notify();
+    });
+    // The run ends by itself when its time is up, looked at with the app's own tick.
+    window.update(|shell, cx| {
+        shell.pulse.now = Some(1_000_000.0 + 7300.0);
+        shell.awake_tick(cx);
+    });
+    assert!(window.read(|shell| !shell.pulse.awake.requested && !shell.pulse.awake.is_active));
+    assert_eq!(asked.lock().unwrap().last().map(|(display, _)| *display), Some(None));
+    // ⌥⌘K is the same toggle.
+    window.keys("alt-cmd-k");
+    assert!(window.read(|shell| shell.pulse.awake.requested));
+    window.keys("alt-cmd-k");
+    assert!(window.read(|shell| !shell.pulse.awake.requested));
 }

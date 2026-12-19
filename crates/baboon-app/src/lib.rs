@@ -7,6 +7,7 @@
 
 pub mod alerts;
 pub mod app_menu;
+pub mod awake_controls;
 pub mod backdrop;
 pub mod backup_sheets;
 pub mod badges;

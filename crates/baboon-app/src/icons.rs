@@ -96,6 +96,11 @@ fn drawing(name: &str) -> Option<&'static str> {
         "layers" => r#"<path d="M12 3l9 5-9 5-9-5zM3 12.500l9 5 9-5M3 17l9 5 9-5"/>"#,
         "battery" => r#"<rect x="2" y="8" width="17" height="9" rx="2"/><path d="M22 11v3M5.500 11v3M9 11v3M12.500 11v3"/>"#,
         "clock" => r#"<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>"#,
+        // A cup on its saucer: empty, and full to the brim.
+        "cup" => r#"<path d="M5 8h11v5a5 5 0 0 1-5 5h-1a5 5 0 0 1-5-5zM16 9.500h1.500a2.500 2.500 0 0 1 0 5H15.600M3.500 21h14"/>"#,
+        "cup-full" => {
+            r#"<path d="M5 8h11v5a5 5 0 0 1-5 5h-1a5 5 0 0 1-5-5z" fill="black"/><path d="M16 9.500h1.500a2.500 2.500 0 0 1 0 5H15.600M3.500 21h14M8 2.500v2.500M12.500 2.500v2.500"/>"#
+        }
         "play" => r#"<path d="M6 3l14 9-14 9z"/>"#,
         "pull-request" => r#"<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7M6 9v12"/>"#,
         "flame" => {
@@ -129,7 +134,9 @@ fn drawing(name: &str) -> Option<&'static str> {
 }
 
 /// The glyphs there are, for a test and a render of all of them.
-pub const NAMES: [&str; 76] = [
+pub const NAMES: [&str; 78] = [
+    "cup",
+    "cup-full",
     "plus",
     "bubble",
     "globe",

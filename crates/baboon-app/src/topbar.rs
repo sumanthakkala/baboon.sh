@@ -286,6 +286,9 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
                 ),
         );
     }
+    if !tight {
+        actions = actions.child(crate::awake_controls::button(shell, "awake-button", 16.0, false, cx));
+    }
     actions =
         actions
             .child(

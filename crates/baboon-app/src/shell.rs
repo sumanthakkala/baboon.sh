@@ -31,6 +31,7 @@ actions!(
         NextTab,
         PreviousTab,
         CloseCurrentTab,
+        KeepAwake,
         SaveFile,
         NextTheme,
         Page1,
@@ -65,6 +66,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-shift-w", CloseCurrentTab, Some(CONTEXT)),
         KeyBinding::new("cmd-s", SaveFile, Some(CONTEXT)),
         KeyBinding::new("cmd-shift-t", NextTheme, Some(CONTEXT)),
+        KeyBinding::new("alt-cmd-k", KeepAwake, Some(CONTEXT)),
         KeyBinding::new("cmd-1", Page1, Some(CONTEXT)),
         KeyBinding::new("cmd-2", Page2, Some(CONTEXT)),
         KeyBinding::new("cmd-3", Page3, Some(CONTEXT)),
@@ -1374,6 +1376,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &CloseCurrentTab, window, cx| this.run(Act::CloseShowingTab, window, cx)))
             .on_action(cx.listener(|this, _: &SaveFile, window, cx| this.run(Act::SaveFile(None), window, cx)))
             .on_action(cx.listener(|this, _: &NextTheme, window, cx| this.run(Act::CycleTheme, window, cx)))
+            .on_action(cx.listener(|this, _: &KeepAwake, window, cx| this.run(Act::Pulse(crate::pulse::PulseAct::ToggleAwake), window, cx)))
             .on_action(cx.listener(|this, _: &Page1, window, cx| this.run(Act::ShowPage(0), window, cx)))
             .on_action(cx.listener(|this, _: &Page2, window, cx| this.run(Act::ShowPage(1), window, cx)))
             .on_action(cx.listener(|this, _: &Page3, window, cx| this.run(Act::ShowPage(2), window, cx)))

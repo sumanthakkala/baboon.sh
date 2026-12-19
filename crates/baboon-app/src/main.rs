@@ -123,6 +123,10 @@ fn main() {
                     // What the agents are doing is looked at whether or not the window is in
                     // use: one that finishes while the user is elsewhere is the news.
                     store.perform(|api| api.refresh_activity(false));
+                    // Keep Awake reaches its end, or its limit, with the window in use or not.
+                    if this.update(cx, |shell, cx| shell.awake_tick(cx)).is_err() {
+                        return;
+                    }
                     if active && this.update_in(cx, |shell, window, cx| shell.run(baboon_app::Act::Tick, window, cx)).is_err() {
                         return;
                     }

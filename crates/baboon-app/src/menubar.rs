@@ -105,6 +105,8 @@ pub fn is_quiet(act: &Act) -> bool {
             | Act::DismissMenu
             | Act::Tick
             | Act::MenuBar(MenuBarAct::Section(_))
+            | Act::Pulse(crate::pulse::PulseAct::ToggleAwake | crate::pulse::PulseAct::AwakeStart(_))
+            | Act::SetScope(_)
             // What these change is on the panel's own page.
             | Act::Burn(crate::burn::BurnAct::Rescan)
             | Act::Grotto(crate::grotto::GrottoAct::Keep(_) | crate::grotto::GrottoAct::StashClipboard)
@@ -126,7 +128,13 @@ impl Shell {
         let Some(main) = self.menu_bar.main_window.filter(|main| *main != window.window_handle()) else { return false };
         // The panel's own page is the panel's: nothing to hand over.
         // So is the question asked before a deploy, which is drawn where it was asked.
-        if matches!(act, Act::MenuBar(MenuBarAct::Section(_)) | Act::GitOps(GitOpsAct::AskDeploy { .. })) {
+        // So is the one before a worktree goes, and the panel's own filters.
+        if matches!(
+            act,
+            Act::MenuBar(MenuBarAct::Section(_))
+                | Act::GitOps(GitOpsAct::AskDeploy { .. })
+                | Act::Repos(crate::repos::ReposAct::AskDelete { .. } | crate::repos::ReposAct::ToggleDirtyOnly)
+        ) {
             return false;
         }
         self.menu = None;
@@ -316,16 +324,29 @@ fn row_controls(
     key: &str,
     paths: Vec<String>,
     state: Option<WindowState>,
+    delete: Delete,
     more: impl Fn(&Shell) -> Vec<MenuItem> + 'static,
     cx: &mut Context<Shell>,
 ) -> Div {
     let palette = &shell.palette;
     let many = paths.len() != 1;
+    // The delete slot sits at the outer edge: an empty one (a main checkout) leaves no gap
+    // between the other icons.
+    let trash = match delete {
+        Delete::Slot => Some(div().size(pt(24.0)).into_any_element()),
+        Delete::Ask(help, act) => Some(
+            icon_button(palette, SharedString::from(format!("bar-delete-{key}")), "trash", 12.0)
+                .tip(palette, help)
+                .on_click(click(act, cx))
+                .into_any_element(),
+        ),
+    };
     let mut controls = div()
         .flex()
         .flex_none()
         .items_center()
         .gap(pt(2.0))
+        .children(trash)
         .child(
             icon_button(palette, SharedString::from(format!("bar-cursor-{key}")), "code", 12.0)
                 .tip(palette, if many { "Open each worktree in Cursor" } else { "Open this worktree in Cursor" })
@@ -367,6 +388,38 @@ fn row_controls(
         controls = controls.child(div().size(pt(24.0))).child(div().size(pt(24.0)));
     }
     controls
+}
+
+/// The trash at the head of a row's controls.
+enum Delete {
+    /// The slot kept empty, so the rows around it line up.
+    Slot,
+    Ask(&'static str, Act),
+}
+
+/// The panel's scope picker: this project's, or every project's. Pods and Repositories share
+/// the choice with the window.
+fn scope_picker(shell: &Shell, noun: &str, cx: &mut Context<Shell>) -> Div {
+    let palette = &shell.palette;
+    let mut scope = crate::controls::segmented_well(palette);
+    for choice in ProjectScope::ALL {
+        let one = crate::controls::Segment {
+            id: SharedString::from(format!("bar-scope-{}", choice.raw())),
+            title: choice.title().into(),
+            icon: None,
+            selected: shell.snapshot.scope == choice,
+        };
+        scope = scope.child(
+            crate::controls::segment(palette, &one, false, 20.0)
+                .tip(palette, format!("This project's {noun}, or every project's\nPods and Repositories share the choice"))
+                .on_click(click(Act::SetScope(choice), cx)),
+        );
+    }
+    scope
+}
+
+fn filter_bar(palette: &Palette) -> Div {
+    div().flex().flex_none().items_center().gap(pt(8.0)).w_full().px(pt(12.0)).py(pt(6.0)).border_b_1().border_color(palette.primary(0.08))
 }
 
 // MARK: Rows
@@ -482,6 +535,7 @@ fn pod_row(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
                     &key,
                     paths,
                     state,
+                    Delete::Ask("Delete this pod…", Act::Sheet(crate::sheets::SheetAct::DeletePod { project, slug: pod.slug.clone() })),
                     move |shell| shell.pod(more_project, &more_slug).map(|pod| crate::pod_menu::pod(shell, pod)).unwrap_or_default(),
                     cx,
                 )),
@@ -548,7 +602,19 @@ fn worktree_row(shell: &Shell, worktree: &Worktree, show_repo: bool, cx: &mut Co
                     palette.secondary()
                 }))
                 .child(div().flex_1().min_w_0().truncate().text_size(pt(13.0)).font_weight(FontWeight::MEDIUM).child(title))
-                .child(row_controls(shell, &path, vec![path.clone()], state, move |shell| find(shell, &more_path).unwrap_or_default(), cx)),
+                .child(row_controls(
+                    shell,
+                    &path,
+                    vec![path.clone()],
+                    state,
+                    if worktree.is_main {
+                        Delete::Slot
+                    } else {
+                        Delete::Ask("Delete this worktree…", Act::Repos(crate::repos::ReposAct::AskDelete { path: path.clone() }))
+                    },
+                    move |shell| find(shell, &more_path).unwrap_or_default(),
+                    cx,
+                )),
         )
         .child(second)
         .tip(palette, "Open this worktree\nIn the window, as a tab")
@@ -609,7 +675,31 @@ fn header(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             items.push(MenuItem::action("New Project…", Act::Project(crate::project_sheet::ProjectAct::New)));
             this.open_panel_menu(window, items, cx);
         }));
-    let mut bar = div().flex().items_center().gap(pt(8.0)).px(pt(14.0)).py(pt(8.0)).child(project).child(div().flex_1());
+    let mut bar = div()
+        .flex()
+        .items_center()
+        .gap(pt(8.0))
+        .px(pt(14.0))
+        .py(pt(8.0))
+        .child(project)
+        .child(div().flex_1())
+        .child(crate::awake_controls::button(shell, "bar-awake", 14.0, true, cx));
+    // A terminal at the project's root: the default one, or the list of them.
+    if let Some(root) = shell.snapshot.selected().map(|project| project.root_path.clone()) {
+        let menu_root = root.clone();
+        bar = bar.child(
+            icon_button(palette, "bar-terminal", "terminal", 14.0)
+                .tip(palette, "Open a terminal at the project root\nRight-click for other terminals")
+                .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenInTerminal(vec![root.clone()]), window, cx)))
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(move |this, _, window, cx| {
+                        let items = crate::terminal_chooser::menu(this, &menu_root);
+                        this.open_panel_menu(window, items, cx);
+                    }),
+                ),
+        );
+    }
     if !shell.snapshot.windows_readable {
         bar = bar.child(
             div()
@@ -766,8 +856,17 @@ fn pods(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
         rows = rows.child(div().py(pt(4.0)).child(divider(palette)));
     }
     let count: usize = snapshot.groups.iter().map(|group| group.pods.len()).sum();
+    let pods = if count == 1 { "1 pod".to_string() } else { format!("{count} pods") };
+    let projects = snapshot.projects.len();
+    let summary = if every { format!("{projects} project{} · {pods}", if projects == 1 { "" } else { "s" }) } else { pods };
+    let bar = filter_bar(palette)
+        .child(scope_picker(shell, "pods", cx))
+        .child(div().text_size(pt(11.0)).text_color(palette.secondary()).child(summary));
     if count == 0 {
-        return list("bar-pods", rows.child(note(palette, "No pods yet. Click New Pod to create one."))).into_any_element();
+        return div()
+            .child(bar)
+            .child(list("bar-pods", rows.child(note(palette, "No pods yet. Click New Pod to create one."))))
+            .into_any_element();
     }
     for group in &snapshot.groups {
         // Every project, each under its own label: the window's headers at popover width.
@@ -789,18 +888,51 @@ fn pods(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
             rows = rows.child(pod_row(shell, pod, cx));
         }
     }
-    list("bar-pods", rows).into_any_element()
+    div().child(bar).child(list("bar-pods", rows)).into_any_element()
 }
 
 fn repos(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
     let palette = &shell.palette;
     let snapshot = &shell.snapshot;
     let every = snapshot.scope == ProjectScope::All;
-    if snapshot.repos.iter().all(|group| group.entries.iter().all(|entry| entry.worktrees.is_empty())) {
-        return note(palette, "No repositories.").into_any_element();
+    let groups = baboon_core::repos_page::filtered(&snapshot.repos, &snapshot.statuses, shell.repos_dirty_only, "");
+    let dirty: usize = snapshot.repos.iter().map(|group| group.dirty).sum();
+    let bar = filter_bar(palette)
+        .child(scope_picker(shell, "repositories", cx))
+        .child(
+            crate::controls::pill_button(palette, "bar-dirty-only", Some("brush"), "Dirty only", shell.repos_dirty_only)
+                .tip(palette, "Only worktrees with uncommitted changes\nAnd only the repositories that have them")
+                .on_click(click(Act::Repos(crate::repos::ReposAct::ToggleDirtyOnly), cx)),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(pt(11.0))
+                .text_color(if dirty == 0 { palette.secondary() } else { palette.orange() })
+                .child(match dirty {
+                    0 => "all clean".to_string(),
+                    1 => "1 dirty".to_string(),
+                    count => format!("{count} dirty"),
+                }),
+        )
+        .child(div().flex_1())
+        .child(
+            icon_button(palette, "bar-explore", "search", 13.0)
+                .tip(palette, "Clone from GitHub\nA repository of yours, then a pod in it")
+                .on_click(click(Act::Repo(crate::repo_sheets::RepoAct::Explore), cx)),
+        )
+        .child(
+            icon_button(palette, "bar-new-repo", "plus", 13.0)
+                .tip(palette, "New Repository\nA folder in the project root under git, and on GitHub if wanted")
+                .on_click(click(Act::Repo(crate::repo_sheets::RepoAct::New), cx)),
+        );
+    if groups.iter().all(|group| group.entries.iter().all(|entry| entry.worktrees.is_empty())) {
+        let said = if shell.repos_dirty_only { "No dirty worktrees." } else { "No repositories." };
+        return div().child(bar).child(note(palette, said)).into_any_element();
     }
     let mut rows = div();
-    for group in &snapshot.repos {
+    for group in &groups {
         if every {
             let repos = match group.repo_count() {
                 0 => "no repositories".to_string(),
@@ -847,7 +979,7 @@ fn repos(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
             }
         }
     }
-    list("bar-repos", rows).into_any_element()
+    div().child(bar).child(list("bar-repos", rows)).into_any_element()
 }
 
 fn content(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {

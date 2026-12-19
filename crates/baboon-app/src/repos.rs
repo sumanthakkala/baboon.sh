@@ -53,7 +53,8 @@ impl Shell {
                         Act::Repos(ReposAct::Delete { path, branch: true }),
                     ));
                 }
-                self.open_menu(window.mouse_position(), items, cx);
+                // Asked where it was clicked: the window, or the menu bar's panel.
+                self.open_panel_menu(window, items, cx);
                 return;
             }
             ReposAct::Delete { path, branch } => {

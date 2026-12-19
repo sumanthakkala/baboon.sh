@@ -29,6 +29,9 @@ const PANEL: &str = "panel";
 pub enum PulseAct {
     ToggleThermals,
     ToggleAwake,
+    /// Held awake from now for this many minutes (none: until it is turned off), this once:
+    /// the default length in the settings stays.
+    AwakeStart(i64),
     AwakeFor(i64),
     AwakeDisplay(bool),
     SpeedTest,
@@ -91,7 +94,7 @@ impl PulseView {
         }
     }
 
-    fn load(&self) -> f64 {
+    pub(crate) fn load(&self) -> f64 {
         self.state.snapshot.cpu.map_or(0.0, |cpu| cpu / 100.0)
     }
 }
@@ -100,7 +103,7 @@ impl Shell {
     /// The page is on screen, or left it: the deck samples only while it is.
     /// What the deck needs before anything of it is drawn: its settings, asked for once, and,
     /// when something is about to read from it, the reader thread.
-    fn pulse_prepare(&mut self, reader: bool, cx: &mut Context<Self>) {
+    pub(crate) fn pulse_prepare(&mut self, reader: bool, cx: &mut Context<Self>) {
         if reader && self.pulse.deck.is_none() {
             if let Some(make) = &self.pulse.reader {
                 self.pulse.deck = Some(Deck::new(make()));
@@ -135,9 +138,8 @@ impl Shell {
     /// settings are there for the clocks, and the deck samples while the bar shows readings.
     pub fn pulse_bar_tick(&mut self, cx: &mut Context<Self>) {
         let enabled = self.snapshot.available.contains(&baboon_core::window::MainView::PulseDeck);
-        if enabled {
-            self.pulse_prepare(false, cx);
-        }
+        // Keep Awake is the app's, with the tab on or off.
+        self.awake_tick(cx);
         let wants = enabled && !self.pulse.settings.toolbar_stats.is_empty();
         if wants {
             self.pulse_prepare(true, cx);
@@ -294,6 +296,13 @@ impl Shell {
                 let view = &mut self.pulse;
                 match view.awake_driver.as_deref_mut() {
                     Some(driver) => view.awake.toggle(driver, now, load),
+                    None => view.awake.message = Some("Keep Awake is not available here.".into()),
+                }
+            }
+            PulseAct::AwakeStart(minutes) => {
+                let view = &mut self.pulse;
+                match view.awake_driver.as_deref_mut() {
+                    Some(driver) => view.awake.set_enabled(true, Some(minutes), driver, now, load),
                     None => view.awake.message = Some("Keep Awake is not available here.".into()),
                 }
             }
