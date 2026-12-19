@@ -479,6 +479,8 @@ fn tile(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
                 .text_size(pt(11.5))
                 .child(pod.branch().unwrap_or_else(|| "detached HEAD".into())),
         )
+        // What every session in the pod's worktrees has spent.
+        .children(crate::indicators::spend_label(palette, &crate::indicators::spend_in(shell, &member_paths), 11.5))
         .child(icon_button(palette, SharedString::from(format!("tile-cursor-{slug}")), "code", 13.0).on_click(cx.listener({
             let paths = member_paths.clone();
             move |this, _, window, cx| {

@@ -243,7 +243,9 @@ fn button(palette: &Palette, id: &str) -> Stateful<Div> {
         .font_weight(FontWeight::MEDIUM)
 }
 
-fn opens(cx: &mut Context<Shell>, about: About) -> Box<dyn Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App)> {
+type Clicked = Box<dyn Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App)>;
+
+fn opens(cx: &mut Context<Shell>, about: About) -> Clicked {
     Box::new(cx.listener(move |this: &mut Shell, _: &gpui::ClickEvent, window, cx| {
         cx.stop_propagation();
         this.run(Act::Popover(Some(Popover { position: window.mouse_position(), about: about.clone() })), window, cx)

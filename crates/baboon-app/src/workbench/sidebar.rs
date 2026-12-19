@@ -834,8 +834,10 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
         Item::Live(_, item) => {
             let page = item.primary_page();
             let selected = item.face_for(showing).is_some();
-            let ring = item.session.as_ref().map(|session| {
-                div().size(pt(8.0)).rounded_full().border_2().border_color(state_tint(palette, session.state)).into_any_element()
+            // How full the session's context is, once its log says; until then, its state.
+            let ring = item.session.as_ref().map(|session| match session.context.as_ref().and_then(|context| context.fraction()) {
+                Some(fraction) => crate::indicators::ring(palette, fraction, 12.0).into_any_element(),
+                None => div().size(pt(8.0)).rounded_full().border_2().border_color(state_tint(palette, session.state)).into_any_element(),
             });
             let mut detail = item.subtitle(now);
             if !item.servers.is_empty() {
