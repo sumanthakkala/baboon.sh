@@ -66,6 +66,10 @@ pub struct Talk {
     pub matched: Option<Arc<HashSet<String>>>,
     /// What is being typed to the agent: several lines, Return sends, Shift-Return a new line.
     pub message: Entity<TextArea>,
+    /// The block ⌘↑ and ⌘↓ have walked to; none until they are pressed, none again past the last.
+    pub selected: Option<String>,
+    /// Steps whose long output or change is shown whole.
+    pub whole: HashSet<String>,
     /// The log as read so far; taken while a read is under way.
     snapshot: Option<transcript::Snapshot>,
     pub loaded: bool,
@@ -109,6 +113,59 @@ pub fn step_open(opened: &HashSet<String>, closed: &HashSet<String>, turn: &Turn
     }
     let last = turn.last_step.as_ref().is_some_and(|(id, _)| *id == step.id);
     step.opens_unasked(last && turn.open && live)
+}
+
+/// Where ⌘↑ or ⌘↓ leaves the selection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Moved {
+    To(String),
+    /// Past the last block: the selection lets go and the list follows the log again.
+    Released,
+    Stays,
+}
+
+/// One block up or down among the blocks on show. With none selected, up takes the last block
+/// (the one in view) and down the first; up from the first stays there.
+pub fn moved(visible: &[&str], selected: Option<&str>, by: isize) -> Moved {
+    let (Some(first), Some(last)) = (visible.first(), visible.last()) else { return Moved::Stays };
+    let Some(index) = selected.and_then(|selected| visible.iter().position(|id| *id == selected)) else {
+        return Moved::To(if by < 0 { last } else { first }.to_string());
+    };
+    match index as isize + by {
+        next if next < 0 => Moved::Stays,
+        next if next as usize >= visible.len() => Moved::Released,
+        next => Moved::To(visible[next as usize].to_string()),
+    }
+}
+
+/// The most lines of one output or change drawn, even when all are asked for.
+pub const WHOLE_LINES: usize = 5_000;
+
+/// How many of `total` lines are drawn, and what the link under them says: nothing when they
+/// all fit in the cut.
+pub fn lines_shown(total: usize, cut: usize, whole: bool) -> (usize, Option<String>) {
+    match (total > cut, whole) {
+        (false, _) => (total, None),
+        (true, false) => (cut, Some(format!("Show all {total} lines"))),
+        (true, true) => (total.min(WHOLE_LINES), Some("Show fewer lines".to_string())),
+    }
+}
+
+/// What a block's first line says under the prompt: how long it took (counting, while it is
+/// under way), what was done in it, what failed.
+pub fn head_meta(turn: &Turn, running: bool, now: f64) -> Vec<String> {
+    let mut meta: Vec<String> = Vec::new();
+    match (turn.duration(), running, turn.started_at) {
+        (_, true, Some(started)) => meta.push(duration((now - started).max(0.0))),
+        (_, true, None) => meta.push("working".into()),
+        (Some(seconds), _, _) => meta.push(duration(seconds)),
+        _ => {}
+    }
+    meta.extend(turn.tally.summary());
+    if turn.tally.failures > 0 {
+        meta.push(format!("{} failed", turn.tally.failures));
+    }
+    meta
 }
 
 /// Where two lists of row keys differ: the range of the old one to replace, and with how many.
@@ -225,6 +282,8 @@ impl Shell {
                     query: String::new(),
                     matched: None,
                     message,
+                    selected: None,
+                    whole: HashSet::new(),
                     snapshot: Some(transcript::Snapshot::default()),
                     loaded: false,
                 },
@@ -380,6 +439,64 @@ impl Shell {
             talk.opened.insert(step.to_string());
         }
         // The step's row changes height: measured again, in place.
+        if let Some(index) = talk.keys.iter().position(|key| key == &format!("item:{step}")) {
+            talk.list.splice(index..index + 1, 1);
+        }
+    }
+
+    /// The conversation in the focused pane, when that is what the pane shows.
+    pub fn focused_talk(&self) -> Option<String> {
+        self.selection.workbench.as_ref()?;
+        let baboon_core::panes::Page::Agent { id } = self.selection.layout_for(None).focused_page() else { return None };
+        self.talks.contains_key(&id).then_some(id)
+    }
+
+    /// ⌘↑ and ⌘↓: the selection walks the blocks on show, and the list brings it to the top.
+    pub fn move_block(&mut self, by: isize) -> bool {
+        let Some(id) = self.focused_talk() else { return false };
+        let Some(talk) = self.talks.get_mut(&id) else { return false };
+        let read = talk.read.clone();
+        let visible: Vec<&str> = read
+            .turns
+            .iter()
+            .filter(|turn| talk.matched.as_ref().is_none_or(|matched| matched.contains(&turn.id)))
+            .map(|turn| turn.id.as_str())
+            .collect();
+        match moved(&visible, talk.selected.as_deref(), by) {
+            Moved::To(turn) => {
+                if let Some(index) = talk.keys.iter().position(|key| *key == format!("head:{turn}")) {
+                    talk.list.scroll_to(gpui::ListOffset { item_ix: index, offset_in_item: px(0.0) });
+                }
+                talk.selected = Some(turn);
+            }
+            Moved::Released => {
+                talk.selected = None;
+                talk.list.scroll_to(gpui::ListOffset { item_ix: talk.keys.len(), offset_in_item: px(0.0) });
+            }
+            Moved::Stays => {}
+        }
+        true
+    }
+
+    /// The selected block of the focused conversation, as Markdown.
+    pub fn selected_block_markdown(&self) -> Option<String> {
+        let talk = self.talks.get(&self.focused_talk()?)?;
+        let selected = talk.selected.as_ref()?;
+        talk.read.turns.iter().find(|turn| turn.id == *selected).map(Turn::markdown)
+    }
+
+    /// Escape: the selection lets go. Says whether there was one.
+    pub fn release_block(&mut self) -> bool {
+        let Some(talk) = self.focused_talk().and_then(|id| self.talks.get_mut(&id)) else { return false };
+        talk.selected.take().is_some()
+    }
+
+    /// A step's long output or change, shown whole or cut again.
+    pub fn toggle_lines(&mut self, session: &str, step: &str) {
+        let Some(talk) = self.talks.get_mut(session) else { return };
+        if !talk.whole.remove(step) {
+            talk.whole.insert(step.to_string());
+        }
         if let Some(index) = talk.keys.iter().position(|key| key == &format!("item:{step}")) {
             talk.list.splice(index..index + 1, 1);
         }
@@ -588,22 +705,53 @@ const STEP_ROW: f32 = 30.0;
 
 type Run = Arc<dyn Fn(Act, &mut Window, &mut App)>;
 
-fn mono(palette: &Palette, text: &str, limit: usize) -> Div {
+/// What a step's long text needs to offer all of itself: whether it is whole now, and whom to
+/// tell when the link is clicked.
+struct More<'a> {
+    whole: bool,
+    session: &'a str,
+    step: &'a str,
+    run: &'a Run,
+}
+
+impl More<'_> {
+    /// "Show all 340 lines", or "Show fewer lines": `part` tells one text of the step from another.
+    fn link(&self, palette: &Palette, part: &str, said: String) -> impl IntoElement {
+        let (run, session, step) = (self.run.clone(), self.session.to_string(), self.step.to_string());
+        div().flex().child(
+            div()
+                .id(SharedString::from(format!("lines-{}-{part}", self.step)))
+                .py(pt(2.0))
+                .text_size(pt(11.0))
+                .text_color(palette.accent)
+                .cursor_pointer()
+                .hover(|style| style.underline())
+                .child(said)
+                .on_click(move |_, window, cx| run(Act::ToggleLines { session: session.clone(), step: step.clone() }, window, cx)),
+        )
+    }
+}
+
+fn mono(palette: &Palette, text: &str, limit: usize, more: Option<(&More, &str)>) -> Div {
     let mut block = div().flex().flex_col().w_full().font_family(crate::terminal::FONT).text_size(pt(11.5)).line_height(pt(17.0));
     let lines: Vec<&str> = text.lines().collect();
-    for line in lines.iter().take(limit) {
+    let (shown, said) = lines_shown(lines.len(), limit, more.is_some_and(|(more, _)| more.whole));
+    for line in lines.iter().take(shown) {
         block = block.child(div().whitespace_nowrap().child(if line.is_empty() { " ".to_string() } else { line.replace('\t', "    ") }));
     }
-    if lines.len() > limit {
-        block = block.child(div().text_color(palette.tertiary()).child(format!("… {} more lines", lines.len() - limit)));
+    match (said, more) {
+        (Some(said), Some((more, part))) => block = block.child(more.link(palette, part, said)),
+        (Some(_), None) => block = block.child(div().text_color(palette.tertiary()).child(format!("… {} more lines", lines.len() - limit))),
+        _ => {}
     }
     block
 }
 
-fn diff_lines(palette: &Palette, lines: &[Line], truncated: bool) -> Div {
+fn diff_lines(palette: &Palette, lines: &[Line], truncated: bool, more: &More, part: &str) -> Div {
     let mut block =
         div().flex().flex_col().w_full().font_family(crate::terminal::FONT).text_size(pt(11.5)).rounded(pt(6.0)).overflow_hidden();
-    for line in lines.iter().take(120) {
+    let (shown, said) = lines_shown(lines.len(), 120, more.whole);
+    for line in lines.iter().take(shown) {
         let mark = match line.kind {
             LineKind::Added => "+",
             LineKind::Removed => "−",
@@ -620,7 +768,10 @@ fn diff_lines(palette: &Palette, lines: &[Line], truncated: bool) -> Div {
                 .child(div().flex_1().min_w_0().whitespace_nowrap().child(line.text.replace('\t', "    "))),
         );
     }
-    if truncated || lines.len() > 120 {
+    if let Some(said) = said {
+        block = block.child(div().px(pt(8.0)).child(more.link(palette, part, said)));
+    }
+    if truncated || lines.len() > shown {
         block =
             block.child(div().px(pt(8.0)).py(pt(3.0)).text_color(palette.tertiary()).child("The rest of the change is not shown here."));
     }
@@ -632,24 +783,26 @@ fn label(palette: &Palette, text: &str) -> Div {
 }
 
 /// What an opened step shows under its line.
-fn step_detail(palette: &Palette, step: &Step) -> Div {
+fn step_detail(palette: &Palette, step: &Step, more: &More) -> Div {
     let mut detail =
         div().flex().flex_col().w_full().gap(pt(7.0)).px(pt(12.0)).py(pt(9.0)).border_t_1().border_color(palette.primary(0.08));
     let output = step.result.as_ref().map(|result| result.text.trim_end()).filter(|text| !text.is_empty());
     let mut show_output = true;
     match step.detail() {
-        Some(ToolDetail::Command { command, .. }) => detail = detail.child(mono(palette, command, 40).text_color(palette.text())),
-        Some(ToolDetail::Script { code, .. }) => detail = detail.child(mono(palette, code, 60)),
+        Some(ToolDetail::Command { command, .. }) => {
+            detail = detail.child(mono(palette, command, 40, Some((more, "command"))).text_color(palette.text()))
+        }
+        Some(ToolDetail::Script { code, .. }) => detail = detail.child(mono(palette, code, 60, Some((more, "script")))),
         Some(ToolDetail::Edit { diff, truncated, .. }) => {
-            detail = detail.child(diff_lines(palette, diff, *truncated));
+            detail = detail.child(diff_lines(palette, diff, *truncated, more, "edit"));
             show_output = step.status == StepStatus::Failed;
         }
         Some(ToolDetail::Write { lines, truncated, .. }) => {
-            detail = detail.child(diff_lines(palette, lines, *truncated));
+            detail = detail.child(diff_lines(palette, lines, *truncated, more, "write"));
             show_output = step.status == StepStatus::Failed;
         }
         Some(ToolDetail::Patch(files)) => {
-            for file in files {
+            for (index, file) in files.iter().enumerate() {
                 let change = match file.change {
                     PatchChange::Add => "Added",
                     PatchChange::Update => "Changed",
@@ -659,7 +812,7 @@ fn step_detail(palette: &Palette, step: &Step) -> Div {
                 detail =
                     detail.child(div().text_size(pt(12.0)).text_color(palette.secondary()).child(format!("{change} {}{moved}", file.path)));
                 let lines: Vec<Line> = file.diff.hunks.iter().flat_map(|hunk| hunk.lines.iter().cloned()).collect();
-                detail = detail.child(diff_lines(palette, &lines, false));
+                detail = detail.child(diff_lines(palette, &lines, false, more, &format!("patch-{index}")));
             }
             show_output = step.status == StepStatus::Failed;
         }
@@ -696,21 +849,25 @@ fn step_detail(palette: &Palette, step: &Step) -> Div {
         Some(ToolDetail::Search { pattern, path, glob }) => {
             let place = [path.clone(), glob.clone()].into_iter().flatten().collect::<Vec<_>>().join(" · ");
             detail = detail
-                .child(mono(palette, pattern, 4))
+                .child(mono(palette, pattern, 4, None))
                 .when(!place.is_empty(), |this| this.child(div().text_size(pt(12.0)).text_color(palette.secondary()).child(place)));
         }
         Some(ToolDetail::Web(what)) => detail = detail.child(div().text_size(pt(12.0)).text_color(palette.secondary()).child(what.clone())),
         None => {
             let summary = step.summary();
             if !summary.is_empty() {
-                detail = detail.child(mono(palette, summary, 12));
+                detail = detail.child(mono(palette, summary, 12, None));
             }
         }
     }
     match (output, step.status) {
         (Some(output), _) if show_output => {
             detail = detail.child(label(palette, if step.status == StepStatus::Failed { "Error" } else { "Output" })).child(
-                mono(palette, output, 80).text_color(if step.status == StepStatus::Failed { palette.red() } else { palette.secondary() }),
+                mono(palette, output, 80, Some((more, "output"))).text_color(if step.status == StepStatus::Failed {
+                    palette.red()
+                } else {
+                    palette.secondary()
+                }),
             );
             if step.result.as_ref().is_some_and(|result| result.truncated) {
                 detail = detail
@@ -728,7 +885,8 @@ fn step_detail(palette: &Palette, step: &Step) -> Div {
     detail
 }
 
-fn step_row(palette: &Palette, session: &str, step: &Step, live: bool, opened: bool, run: Run) -> AnyElement {
+fn step_row(palette: &Palette, session: &str, step: &Step, live: bool, opened: bool, whole: bool, run: Run) -> AnyElement {
+    let detail = opened.then(|| step_detail(palette, step, &More { whole, session, step: &step.id, run: &run }));
     let running = step.status == StepStatus::Running && live;
     let (status, tint) = match step.status {
         StepStatus::Running if live => ("chevron-right", palette.accent),
@@ -794,26 +952,27 @@ fn step_row(palette: &Palette, session: &str, step: &Step, live: bool, opened: b
                 .border_color(if step.status == StepStatus::Failed { palette.red().opacity(0.4) } else { palette.primary(0.09) })
                 .overflow_hidden()
                 .child(line)
-                .when(opened, |this| this.child(step_detail(palette, step))),
+                .children(detail),
         )
         .into_any_element()
 }
 
-fn turn_head(palette: &Palette, session: &str, turn: &Turn, live: bool, folded: bool, all_open: bool, run: Run) -> AnyElement {
+/// How a block's first line stands: under way, folded, every step open, the one selected.
+#[derive(Clone, Copy)]
+struct HeadState {
+    live: bool,
+    folded: bool,
+    all_open: bool,
+    selected: bool,
+}
+
+fn turn_head(palette: &Palette, session: &str, turn: &Turn, state: HeadState, run: Run) -> AnyElement {
+    let HeadState { live, folded, all_open, selected } = state;
     let running = turn.open && live;
     let failed = turn.tally.failures > 0;
     let stripe = if failed { Some(palette.red()) } else { running.then_some(palette.accent) };
     let prompt = turn.prompt.as_ref().map(|prompt| prompt.text.clone()).unwrap_or_else(|| "Before the first prompt".into());
-    let mut meta: Vec<String> = Vec::new();
-    match (turn.duration(), running) {
-        (_, true) => meta.push("working".into()),
-        (Some(seconds), _) => meta.push(duration(seconds)),
-        _ => {}
-    }
-    meta.extend(turn.tally.summary());
-    if failed {
-        meta.push(format!("{} failed", turn.tally.failures));
-    }
+    let meta = head_meta(turn, running, baboon_core::time::now_seconds());
     let (at, id) = (session.to_string(), turn.id.clone());
     let (steps_at, steps_id, steps_run) = (at.clone(), id.clone(), run.clone());
     div()
@@ -831,6 +990,8 @@ fn turn_head(palette: &Palette, session: &str, turn: &Turn, live: bool, folded: 
                 .border_t_1()
                 .border_color(palette.primary(0.1))
                 .when_some(stripe, |this, tint| this.border_l_2().border_color(tint))
+                // The block the keys have walked to.
+                .when(selected, |this| this.bg(palette.accent.opacity(0.1)).border_l_2().border_color(palette.accent))
                 .cursor_pointer()
                 .hover(|style| style.bg(palette.primary(0.04)))
                 .child(
@@ -1056,6 +1217,18 @@ pub fn page(shell: &Shell, id: &str, worktrees: &[Worktree], cx: &mut Context<Sh
     } else {
         let (read, rows, palette, at) = (talk.read.clone(), talk.rows.clone(), palette.clone(), id.to_string());
         let (opened, closed, folded) = (Arc::new(talk.opened.clone()), Arc::new(talk.closed.clone()), Arc::new(talk.folded.clone()));
+        let (selected, whole) = (talk.selected.clone(), Arc::new(talk.whole.clone()));
+        // A turn under way counts its seconds: one more look in a second, asked for once.
+        if live && talk.read.turns.last().is_some_and(|turn| turn.open) && !shell.talk_ticking.replace(true) {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                let _ = this.update(cx, |shell, cx| {
+                    shell.talk_ticking.set(false);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         let run: Run = Arc::new(move |act, window, cx| {
             let _ = weak.update(cx, |shell, cx| shell.run(act, window, cx));
         });
@@ -1069,13 +1242,16 @@ pub fn page(shell: &Shell, id: &str, worktrees: &[Worktree], cx: &mut Context<Sh
                         let turn = &read.turns[turn];
                         let all_open =
                             turn.tally.steps > 0 && turn.steps().iter().all(|step| step_open(&opened, &closed, turn, step, live));
-                        turn_head(&palette, &at, turn, live, folded.contains(&turn.id), all_open, run.clone())
+                        let state =
+                            HeadState { live, folded: folded.contains(&turn.id), all_open, selected: selected.as_ref() == Some(&turn.id) };
+                        turn_head(&palette, &at, turn, state, run.clone())
                     }
                     Row::Item(turn, item) => {
                         let turn = &read.turns[turn];
                         match &turn.items[item] {
                             Item::Step(step) => {
-                                step_row(&palette, &at, step, turn.open && live, step_open(&opened, &closed, turn, step, live), run.clone())
+                                let open = step_open(&opened, &closed, turn, step, live);
+                                step_row(&palette, &at, step, turn.open && live, open, whole.contains(&step.id), run.clone())
                             }
                             Item::Reply(entry) => {
                                 reply(&palette, &entry.id, read.replies.get(&entry.id).map(Vec::as_slice).unwrap_or(&[]), run.clone())
@@ -1208,5 +1384,40 @@ mod tests {
         assert_eq!(duration(125.0), "2m 5s");
         assert_eq!(duration(3725.0), "1h 2m");
         assert_eq!(duration(-3.0), "0.0s");
+    }
+
+    #[test]
+    fn the_block_keys_walk_the_blocks_and_let_go_past_the_last() {
+        let blocks = ["a", "b", "c"];
+        // Nothing selected: up takes the block in view (the last), down the first.
+        assert_eq!(moved(&blocks, None, -1), Moved::To("c".into()));
+        assert_eq!(moved(&blocks, None, 1), Moved::To("a".into()));
+        assert_eq!(moved(&blocks, Some("b"), -1), Moved::To("a".into()));
+        assert_eq!(moved(&blocks, Some("b"), 1), Moved::To("c".into()));
+        assert_eq!(moved(&blocks, Some("a"), -1), Moved::Stays);
+        assert_eq!(moved(&blocks, Some("c"), 1), Moved::Released);
+        // A selection the find has since folded away counts as none; no blocks, nothing moves.
+        assert_eq!(moved(&blocks, Some("gone"), 1), Moved::To("a".into()));
+        assert_eq!(moved(&[], None, 1), Moved::Stays);
+    }
+
+    #[test]
+    fn long_text_is_cut_until_all_of_it_is_asked_for() {
+        assert_eq!(lines_shown(80, 80, false), (80, None));
+        assert_eq!(lines_shown(340, 80, false), (80, Some("Show all 340 lines".into())));
+        assert_eq!(lines_shown(340, 80, true), (340, Some("Show fewer lines".into())));
+        assert_eq!(lines_shown(9_000, 80, true).0, WHOLE_LINES);
+        assert_eq!(lines_shown(3, 80, true), (3, None));
+    }
+
+    #[test]
+    fn a_block_under_way_counts_its_seconds() {
+        let mut turn = Turn { id: "t".into(), started_at: Some(100.0), ..Default::default() };
+        assert_eq!(head_meta(&turn, true, 168.0), ["1m 8s"]);
+        assert_eq!(head_meta(&turn, false, 168.0), Vec::<String>::new());
+        turn.ended_at = Some(104.5);
+        assert_eq!(head_meta(&turn, false, 500.0), ["4.5s"]);
+        turn.started_at = None;
+        assert_eq!(head_meta(&turn, true, 500.0), ["working"]);
     }
 }

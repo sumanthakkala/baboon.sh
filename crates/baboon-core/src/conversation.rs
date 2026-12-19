@@ -698,7 +698,7 @@ impl Tally {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Turn {
     /// The prompt's entry id; the first turn of a log that opens without a prompt is `HEAD`.
     pub id: String,

@@ -1832,6 +1832,48 @@ fn a_conversation_reads_as_turns_with_steps_that_open_and_goes_on_as_the_log_gro
     assert_eq!(shape(&mut window).1, 8);
     window.picture("conversation");
 
+    // ⌘↑ and ⌘↓ walk the blocks: up from nothing is the last one, on past the last lets go.
+    let selected = |window: &mut Driven| {
+        let at = id.clone();
+        window.update(move |shell, _| shell.talks[&at].selected.clone())
+    };
+    let at = id.clone();
+    let turns: Vec<String> = window.update(move |shell, _| shell.talks[&at].read.turns.iter().map(|turn| turn.id.clone()).collect());
+    let focus = window.update(|shell, cx| gpui::Focusable::focus_handle(shell, cx));
+    window.focus(&focus);
+    assert_eq!(selected(&mut window), None);
+    window.keys("cmd-up");
+    assert_eq!(selected(&mut window), Some(turns[1].clone()));
+    window.keys("cmd-up cmd-up");
+    assert_eq!(selected(&mut window), Some(turns[0].clone()), "up from the first stays there");
+    window.picture("conversation-block-selected");
+    // ⇧⌘C copies the block as Markdown: what was asked, and what was answered.
+    window.keys("cmd-shift-c");
+    let at = id.clone();
+    let asked = window.update(move |shell, _| shell.talks[&at].read.turns[0].prompt.as_ref().unwrap().text.clone());
+    let copied = window.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text())).unwrap();
+    assert!(copied.contains(&asked), "{copied}");
+    window.keys("cmd-down");
+    assert_eq!(selected(&mut window), Some(turns[1].clone()));
+    window.keys("cmd-down");
+    assert_eq!(selected(&mut window), None, "past the last: the list follows the log again");
+    // Escape lets a selection go.
+    window.keys("cmd-down");
+    assert_eq!(selected(&mut window), Some(turns[0].clone()));
+    window.keys("escape");
+    assert_eq!(selected(&mut window), None);
+    // A step's long text is shown whole when asked, and cut again when asked again.
+    let at = id.clone();
+    let step = window.update(move |shell, _| shell.talks[&at].read.turns[0].steps()[0].id.clone());
+    window.run(baboon_app::Act::ToggleLines { session: id.clone(), step: step.clone() });
+    let at = id.clone();
+    assert!(window.update(move |shell, _| shell.talks[&at].whole.contains(&step)));
+    let at = id.clone();
+    let step = window.update(move |shell, _| shell.talks[&at].read.turns[0].steps()[0].id.clone());
+    window.run(baboon_app::Act::ToggleLines { session: id.clone(), step });
+    let at = id.clone();
+    assert!(window.update(move |shell, _| shell.talks[&at].whole.is_empty()));
+
     // A look with nothing new publishes nothing: the same turns are still the ones shown.
     let at = id.clone();
     let before = window.update(move |shell, _| std::sync::Arc::as_ptr(&shell.talks[&at].read) as usize);

@@ -28,6 +28,9 @@ actions!(
         ZoomReset,
         Find,
         FindInTalk,
+        BlockUp,
+        BlockDown,
+        CopyBlock,
         Reload,
         Jump,
         NextTab,
@@ -62,6 +65,9 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-0", ZoomReset, Some(CONTEXT)),
         KeyBinding::new("cmd-f", Find, Some(CONTEXT)),
         KeyBinding::new("alt-cmd-f", FindInTalk, Some(CONTEXT)),
+        KeyBinding::new("cmd-up", BlockUp, Some(CONTEXT)),
+        KeyBinding::new("cmd-down", BlockDown, Some(CONTEXT)),
+        KeyBinding::new("cmd-shift-c", CopyBlock, Some(CONTEXT)),
         KeyBinding::new("cmd-,", ShowSettings, Some(CONTEXT)),
         KeyBinding::new("cmd-r", Reload, Some(CONTEXT)),
         KeyBinding::new("cmd-p", Jump, Some(CONTEXT)),
@@ -376,6 +382,15 @@ pub enum Act {
         session: String,
         turn: String,
     },
+    /// A step's long output or change shown whole, or cut again.
+    ToggleLines {
+        session: String,
+        step: String,
+    },
+    /// ⌘↑ and ⌘↓ in a conversation: the block selected, one up or one down.
+    MoveBlock(isize),
+    /// ⇧⌘C: the selected block, copied as Markdown.
+    CopySelectedBlock,
     /// The few-second look at what changes on its own.
     Tick,
 }
@@ -482,6 +497,9 @@ pub struct Shell {
     pub divider_drag: Option<DividerDrag>,
     /// A sidebar's divider, while it is held.
     pub split_drag: Option<crate::splits::SplitDrag>,
+    /// A conversation with a turn under way is counting its seconds: one look a second is
+    /// asked for, and only one.
+    pub talk_ticking: std::cell::Cell<bool>,
     /// A divider between two of the window's columns, held.
     pub column_drag: Option<crate::columns::ColumnDrag>,
     /// A pod being named again.
@@ -554,6 +572,7 @@ impl Shell {
             focus_terminal: None,
             divider_drag: None,
             split_drag: None,
+            talk_ticking: std::cell::Cell::new(false),
             column_drag: None,
             rename: None,
             page_width: std::cell::Cell::new(None),
@@ -1295,6 +1314,16 @@ impl Shell {
             Act::ToggleTurn { session, turn } => self.toggle_turn(&session, &turn),
             Act::ToggleStep { session, step } => self.toggle_step(&session, &step),
             Act::ToggleSteps { session, turn } => self.toggle_steps(&session, &turn),
+            Act::ToggleLines { session, step } => self.toggle_lines(&session, &step),
+            Act::MoveBlock(by) => {
+                self.move_block(by);
+            }
+            Act::CopySelectedBlock => {
+                if let Some(text) = self.selected_block_markdown() {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                }
+                return;
+            }
             Act::ToggleThinking => self.toggle_thinking(),
             Act::TurnMenu { session, turn } => self.turn_menu(&session, &turn, window, cx),
             Act::StepMenu { session, step } => self.step_menu(&session, &step, window, cx),
@@ -1598,6 +1627,19 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &ZoomReset, window, cx| this.run(Act::SetZoom(1.0), window, cx)))
             .on_action(cx.listener(|this, _: &Find, window, cx| this.run(Act::FocusFilter, window, cx)))
             .on_action(cx.listener(|this, _: &FindInTalk, window, cx| this.find_in_talk(window, cx)))
+            // The block keys are a conversation's; anywhere else they are whoever's they were.
+            .on_action(cx.listener(|this, _: &BlockUp, window, cx| match this.focused_talk() {
+                Some(_) => this.run(Act::MoveBlock(-1), window, cx),
+                None => cx.propagate(),
+            }))
+            .on_action(cx.listener(|this, _: &BlockDown, window, cx| match this.focused_talk() {
+                Some(_) => this.run(Act::MoveBlock(1), window, cx),
+                None => cx.propagate(),
+            }))
+            .on_action(cx.listener(|this, _: &CopyBlock, window, cx| match this.selected_block_markdown() {
+                Some(_) => this.run(Act::CopySelectedBlock, window, cx),
+                None => cx.propagate(),
+            }))
             .on_action(cx.listener(|this, _: &Reload, window, cx| this.run(Act::Refresh, window, cx)))
             .on_action(cx.listener(|this, _: &Jump, window, cx| this.run(Act::Jump(crate::jump::JumpAct::Toggle), window, cx)))
             .on_action(
@@ -1630,6 +1672,10 @@ impl Render for Shell {
                     return;
                 }
                 if this.sheet.is_none() {
+                    // Escape lets a selected block of the conversation go.
+                    if event.keystroke.key == "escape" && this.release_block() {
+                        cx.notify();
+                    }
                     return;
                 }
                 match event.keystroke.key.as_str() {
