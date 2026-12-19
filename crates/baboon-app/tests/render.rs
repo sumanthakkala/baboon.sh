@@ -3201,6 +3201,33 @@ fn git_ops_reads_a_repositorys_deploys_and_ships_one_after_asking() {
     assert!(dispatched.load(std::sync::atomic::Ordering::SeqCst));
     assert_eq!(window.read(|shell| shell.gitops.problem.clone()), None);
     window.picture("gitops-starting");
+    // The panel, open while the window is not in use, reads the deploys again at the page's
+    // pace; closed, its beat reads nothing.
+    let before = server.asked().len();
+    window.update(|shell, cx| {
+        shell.gitops.asked.insert("acme/api".into(), 0.0);
+        shell.panel_tick(cx);
+    });
+    window.settle();
+    assert_eq!(server.asked().len(), before, "the panel is not open");
+    window.update(|shell, cx| {
+        shell.menu_bar.alone = true;
+        shell.menu_bar.section = MainView::GitOps;
+        shell.panel_tick(cx);
+    });
+    window.until("the panel's read", move |shell| shell.gitops.loading.is_empty());
+    let after = server.asked().len();
+    assert!(after > before, "read again from the panel");
+    // Pinned from the panel, the tab says so; nothing comes forward in the window for it.
+    window.run(baboon_app::Act::GitOps(GitOpsAct::Pin { repo: "api".into(), pinned: true }));
+    window.until("pinned", |shell| shell.repo_is_pinned("api"));
+    window.picture("menubar-gitops-pinned");
+    window.run(baboon_app::Act::GitOps(GitOpsAct::Pin { repo: "api".into(), pinned: false }));
+    window.until("unpinned", |shell| !shell.repo_is_pinned("api"));
+    window.update(|shell, cx| {
+        shell.menu_bar.alone = false;
+        cx.notify();
+    });
     // The next read finds the run GitHub now lists.
     window.run(baboon_app::Act::GitOps(GitOpsAct::Refresh));
     window.until("the run to be listed", |shell| {
@@ -4413,6 +4440,33 @@ fn a_file_held_over_a_terminal_outlines_it() {
     window.picture("terminal-drop-taken");
     terminal.terminate();
     let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// The menu bar's item follows its setting at once: taken out when it is turned off, put back
+/// when it is turned on, with the setting written either way.
+#[test]
+fn the_menu_bar_item_comes_and_goes_with_its_setting() {
+    use baboon_app::settings::SettingsAct;
+    let (api, base) = live_project("status-item");
+    let mut window = Driven::open_live(1000.0, 700.0, api);
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let heard = asked.clone();
+    window.update(move |shell, _| {
+        shell.status_item = Some(std::rc::Rc::new(move |on, shell: gpui::Entity<Shell>, cx: &mut gpui::App| {
+            heard.borrow_mut().push(on);
+            shell.update(cx, |shell, _| shell.menu_bar.installed = on);
+        }))
+    });
+    let set = |window: &mut Driven, on: bool| {
+        window.run(baboon_app::Act::Settings(SettingsAct::Set { path: vec!["showInMenuBar".into()], value: json!(on) }));
+    };
+    let kept = |shell: &Shell| shell.settings.values.get("showInMenuBar").and_then(|value| value.as_bool());
+    set(&mut window, false);
+    window.until("the item out", |shell| !shell.menu_bar.installed && kept(shell) == Some(false));
+    set(&mut window, true);
+    window.until("the item back", |shell| shell.menu_bar.installed && kept(shell) == Some(true));
+    assert_eq!(*asked.borrow(), [false, true]);
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 #[test]

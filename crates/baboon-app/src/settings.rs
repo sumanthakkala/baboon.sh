@@ -350,6 +350,17 @@ impl Shell {
                     self.sync_agents_pane(cx);
                 }
             }
+            // The menu bar's item comes and goes with its setting, at once.
+            SettingsAct::Set { path, value } if path == ["showInMenuBar"] && self.status_item.is_some() => {
+                let on = value.as_bool().unwrap_or(true);
+                let item = self.status_item.take();
+                self.settings_act(SettingsAct::Set { path, value }, window, cx);
+                self.status_item = item.clone();
+                if let Some(item) = item {
+                    let shell = cx.entity();
+                    cx.defer(move |cx| item(on, shell, cx));
+                }
+            }
             SettingsAct::Set { path, value } if path == ["launchAtLogin"] && self.login_item.is_some() => {
                 // The system first: the setting says what the system holds, so it is kept only
                 // once the login item was registered (or taken off).

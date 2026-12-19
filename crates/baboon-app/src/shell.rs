@@ -452,6 +452,10 @@ pub struct DividerDrag {
 /// Registers the app as a login item (true) or takes it off (false).
 pub type LoginItem = std::sync::Arc<dyn Fn(bool) -> Result<(), String> + Send + Sync>;
 
+/// Puts the item in the menu bar (true) or takes it out (false), when the setting changes:
+/// `menubar_native` in the app, a stand-in under test, nothing otherwise.
+pub type StatusItem = std::rc::Rc<dyn Fn(bool, gpui::Entity<Shell>, &mut gpui::App)>;
+
 pub struct Shell {
     pub snapshot: Arc<Snapshot>,
     /// The tab strip, the main page and the panes: what is showing.
@@ -549,6 +553,7 @@ pub struct Shell {
     /// window's thread and keeps the setting only once it has worked. `None` (under test, a
     /// bare binary) only keeps the setting.
     pub login_item: Option<LoginItem>,
+    pub status_item: Option<StatusItem>,
     /// The alerts taken, the latest last: what a test reads back.
     pub heard: Vec<baboon_core::attention::Alert>,
     pub(crate) looking: crate::alerts::Looking,
@@ -695,6 +700,7 @@ impl Shell {
             accessibility_reset: None,
             resetting_accessibility: false,
             login_item: None,
+            status_item: None,
             heard: Vec::new(),
             looking: Default::default(),
             settings: crate::settings::SettingsView::default(),

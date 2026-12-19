@@ -207,6 +207,10 @@ fn main() {
                     if this.update(cx, |shell, cx| shell.pulls_tick(cx)).is_err() {
                         return;
                     }
+                    // The menu bar's panel, open with the window not in use, keeps its deploys fresh.
+                    if this.update(cx, |shell, cx| shell.panel_tick(cx)).is_err() {
+                        return;
+                    }
                     if active && this.update_in(cx, |shell, window, cx| shell.run(baboon_app::Act::Tick, window, cx)).is_err() {
                         return;
                     }
@@ -217,13 +221,23 @@ fn main() {
         });
         cx.spawn(async move |cx| match opened.await {
             Ok(window) => {
-                if in_menu_bar {
-                    cx.update(|cx| {
-                        if let Ok(shell) = window.entity(cx) {
-                            baboon_app::menubar_native::install(shell, window.into(), menu_bar_icon(), cx);
-                        }
+                cx.update(|cx| {
+                    let Ok(shell) = window.entity(cx) else { return };
+                    if in_menu_bar {
+                        baboon_app::menubar_native::install(shell.clone(), window.into(), menu_bar_icon(), cx);
+                    }
+                    // The setting, changed later, puts the item in or takes it out at once.
+                    let main: gpui::AnyWindowHandle = window.into();
+                    shell.update(cx, |shell, _| {
+                        shell.status_item = Some(std::rc::Rc::new(move |on, shell, cx| {
+                            if on {
+                                baboon_app::menubar_native::install(shell, main, menu_bar_icon(), cx);
+                            } else {
+                                baboon_app::menubar_native::uninstall(shell, cx);
+                            }
+                        }));
                     });
-                }
+                });
             }
             Err(error) => eprintln!("Baboon.sh: {error}"),
         })

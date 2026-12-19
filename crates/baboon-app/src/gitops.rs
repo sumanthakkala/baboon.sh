@@ -55,7 +55,7 @@ pub struct GitOpsView {
     /// Slugs being read now.
     pub loading: HashSet<String>,
     /// When each slug was last asked for.
-    asked: HashMap<String, f64>,
+    pub asked: HashMap<String, f64>,
     /// A deploy GitHub refused, in its words.
     pub problem: Option<String>,
     /// The sidebar's groups folded shut, by key.
@@ -987,6 +987,7 @@ pub(crate) fn menu_bar_section(shell: &Shell, cx: &mut Context<Shell>) -> AnyEle
             .rounded(pt(8.0))
             .text_size(pt(12.5))
             .cursor_pointer()
+            .children(shell.repo_is_pinned(repo).then(|| icon("pin").size(pt(8.0)).text_color(palette.secondary())))
             .child(repo.clone());
         tab = if selected {
             tab.bg(palette.accent.opacity(0.18)).font_weight(FontWeight::SEMIBOLD)
@@ -1017,7 +1018,15 @@ pub(crate) fn menu_bar_section(shell: &Shell, cx: &mut Context<Shell>) -> AnyEle
             .on_click(click(Act::GitOps(GitOpsAct::Refresh), cx))
             .into_any_element()
     };
-    let head = div().flex().items_center().gap(pt(6.0)).px(pt(10.0)).py(pt(6.0)).child(tabs).child(reload);
+    let pin = {
+        let pinned = shell.repo_is_pinned(&name);
+        let repo = name.to_string();
+        icon_button(palette, "bar-gitops-pin", "pin", 12.0)
+            .when(pinned, |this| this.text_color(palette.accent))
+            .tip(palette, if pinned { format!("Unpin {name}") } else { format!("Pin {name} to the front of the tabs") })
+            .on_click(click(Act::GitOps(GitOpsAct::Pin { repo, pinned: !pinned }), cx))
+    };
+    let head = div().flex().items_center().gap(pt(6.0)).px(pt(10.0)).py(pt(6.0)).child(tabs).child(pin).child(reload);
 
     let body = match state {
         Some(state) if !state.targets.is_empty() => {

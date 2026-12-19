@@ -64,6 +64,24 @@ struct Installed {
     closed: Option<Instant>,
 }
 
+thread_local! {
+    /// The item while it is in the menu bar: one at most.
+    static INSTALLED: RefCell<Option<Rc<RefCell<Installed>>>> = const { RefCell::new(None) };
+}
+
+/// Takes the item out of the menu bar, its panel with it: the setting was turned off. Closing
+/// the window ends the app again, as it does with no item.
+pub fn uninstall(shell: Entity<Shell>, cx: &mut App) {
+    let Some(installed) = INSTALLED.with(|kept| kept.borrow_mut().take()) else { return };
+    close(&installed, cx);
+    NSStatusBar::systemStatusBar().removeStatusItem(&installed.borrow().item);
+    shell.update(cx, |shell, cx| {
+        shell.menu_bar.installed = false;
+        shell.menu_bar.dismiss = None;
+        cx.notify();
+    });
+}
+
 /// Where the panel goes: under the item, centred on it, kept inside its screen. In the
 /// coordinates GPUI places a window in — points from the top left of the item's own screen —
 /// with that screen's size, to find GPUI's display by.
@@ -83,6 +101,9 @@ fn place(item: &NSStatusItem, mtm: MainThreadMarker) -> Option<(Bounds<gpui::Pix
 /// with; without one the item is the app's initial.
 pub fn install(shell: Entity<Shell>, main: gpui::AnyWindowHandle, icon: Option<std::path::PathBuf>, cx: &mut App) {
     let Some(mtm) = MainThreadMarker::new() else { return };
+    if INSTALLED.with(|kept| kept.borrow().is_some()) {
+        return;
+    }
     let (clicks, mut clicked) = unbounded();
     let target = Target::new(clicks, mtm);
     let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
@@ -102,6 +123,7 @@ pub fn install(shell: Entity<Shell>, main: gpui::AnyWindowHandle, icon: Option<s
         }
     }
     let installed = Rc::new(RefCell::new(Installed { item, _target: target, panel: None, closed: None }));
+    INSTALLED.with(|kept| *kept.borrow_mut() = Some(installed.clone()));
 
     // What the panel asks for happens in the app's window, and the panel is put away for it.
     let dismiss: crate::menubar::Dismiss = {

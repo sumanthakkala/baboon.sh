@@ -111,7 +111,9 @@ pub fn is_quiet(act: &Act) -> bool {
             // What these change is on the panel's own page.
             | Act::Burn(crate::burn::BurnAct::Rescan)
             | Act::Grotto(crate::grotto::GrottoAct::Keep(_) | crate::grotto::GrottoAct::StashClipboard)
-            | Act::GitOps(GitOpsAct::Show(_) | GitOpsAct::Refresh | GitOpsAct::Deploy { .. } | GitOpsAct::DismissProblem)
+            | Act::GitOps(
+                GitOpsAct::Show(_) | GitOpsAct::Refresh | GitOpsAct::Deploy { .. } | GitOpsAct::DismissProblem | GitOpsAct::Pin { .. }
+            )
     )
 }
 
@@ -123,6 +125,16 @@ impl MenuBar {
 }
 
 impl Shell {
+    /// The clock's beat while the panel is open: the window's own tick runs only while the
+    /// window is the one in use, which it is not while the panel is. Git Ops in the panel reads
+    /// its deploys again at the page's pace (every few seconds while one starts, fifteen while
+    /// one runs, a minute otherwise).
+    pub fn panel_tick(&mut self, cx: &mut Context<Self>) {
+        if self.menu_bar.on_screen() && self.menu_bar.section == MainView::GitOps {
+            self.refresh_gitops(false, cx);
+        }
+    }
+
     /// The panel asked for something: it happens in the app's window. True when the act was
     /// handed over and the caller has nothing left to do.
     pub(crate) fn hand_to_window(&mut self, act: &Act, window: &mut Window, cx: &mut Context<Self>) -> bool {
