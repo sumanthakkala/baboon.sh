@@ -191,6 +191,7 @@ impl Driven {
                         while let Some(update) = updates.next().await {
                             let applied = this.update(cx, |shell: &mut Shell, cx| {
                                 shell.apply(update.snapshot, cx);
+                                shell.follow_sessions(update.followed, cx);
                                 shell.take_alerts(update.alerts, cx);
                             });
                             if applied.is_err() {
@@ -5416,4 +5417,37 @@ fn pets_live_on_the_stage_take_their_own_clicks_and_have_a_room() {
     window.run(baboon_app::Act::Settings(baboon_app::settings::SettingsAct::Open(Some(baboon_core::settings_catalog::Tab::Pets))));
     window.settle();
     window.picture("pets-settings");
+}
+
+/// A hosted agent is listed under its pid until its log exists; when the scan finds it under the
+/// log's id, a conversation page on the old id — showing, or in a tab's memory — is on the new one.
+#[test]
+fn a_conversation_page_follows_its_session_to_the_id_its_log_gives_it() {
+    let snapshot = busy("cursor-dark");
+    let target = pod_target(&snapshot);
+    let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+    window.run(baboon_app::Act::Open { page: Page::Agent { id: "codex:pid-4242".into() }, beside: false });
+    window.run(baboon_app::Act::Open { page: Page::Agent { id: "claude:bystander".into() }, beside: true });
+    let agents = |shell: &Shell| {
+        let mut ids: Vec<String> = shell
+            .selection
+            .layout
+            .panes()
+            .into_iter()
+            .flat_map(|pane| pane.tabs.iter())
+            .filter_map(|page| match page {
+                Page::Agent { id } => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    };
+    assert_eq!(window.read(agents), ["claude:bystander", "codex:pid-4242"]);
+    window.update(|shell, cx| shell.follow_sessions(vec![("codex:pid-4242".into(), "codex:019a-thread".into())], cx));
+    assert_eq!(window.read(agents), ["claude:bystander", "codex:019a-thread"]);
+    // Nothing moved is nothing done.
+    window.update(|shell, cx| shell.follow_sessions(Vec::new(), cx));
+    assert_eq!(window.read(agents), ["claude:bystander", "codex:019a-thread"]);
 }

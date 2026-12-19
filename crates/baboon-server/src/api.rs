@@ -54,6 +54,9 @@ pub struct Api {
     pub watching: std::collections::HashSet<String>,
     /// What was recorded since the window last took them: a bell to sound, a row to unfold.
     pub alerts: Vec<baboon_core::attention::Alert>,
+    /// Sessions a scan found under another id since the window last took these: each old id
+    /// and the id its process goes by now.
+    pub followed: Vec<(String, String)>,
     /// What the window shows: the tab strip, each tab's panes, the columns. Read from the state
     /// file the first time it is asked for and kept here after, since what runs (a conversation,
     /// a process) is not something the file brings back.
@@ -249,6 +252,7 @@ impl Api {
             attention: Default::default(),
             watching: Default::default(),
             alerts: Vec::new(),
+            followed: Vec::new(),
             window: None,
             spinoffs: SpinoffScanner::new(),
             secrets: Box::new(MemorySecrets::default()),
@@ -920,6 +924,21 @@ impl Api {
             |path| engine.scan_worktree(path),
         );
         self.alerts.extend(noticed.alerts);
+        // The process is the session: a page on an id that is listed no more follows the
+        // process to the id it goes by now — the page showing and every one a tab remembers.
+        let moved = baboon_core::sessions::followed(&before, &self.sessions);
+        if !moved.is_empty() {
+            let mut window = self.window();
+            window.replace_pages(|page| match page {
+                Page::Agent { id } => match moved.iter().find(|(old, _)| old == id) {
+                    Some((_, new)) => Page::Agent { id: new.clone() },
+                    None => page.clone(),
+                },
+                _ => page.clone(),
+            });
+            self.keep_window(window);
+            self.followed.extend(moved);
+        }
         self.activity = activity;
         self.hosting.adopt_sessions(self.sessions.clone());
         self.scanned = Some((Instant::now(), roots));

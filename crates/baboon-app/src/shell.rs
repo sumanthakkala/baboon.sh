@@ -888,6 +888,27 @@ impl Shell {
     }
 
     /// Pages the engine asks to have shown: a terminal it just opened, a session resumed.
+    /// Sessions a scan found under another id: a conversation open on the old one is the same
+    /// conversation, so its page — showing, or remembered by another tab — goes to the new id
+    /// rather than saying the session is not found.
+    pub fn follow_sessions(&mut self, moved: Vec<(String, String)>, cx: &mut Context<Self>) {
+        if moved.is_empty() {
+            return;
+        }
+        self.selection.replace_pages(|page| match page {
+            Page::Agent { id } => match moved.iter().find(|(old, _)| old == id) {
+                Some((_, new)) => Page::Agent { id: new.clone() },
+                None => page.clone(),
+            },
+            _ => page.clone(),
+        });
+        for (old, _) in &moved {
+            // What was read under the old id is read again under the new one, from its log.
+            self.talks.remove(old);
+        }
+        cx.notify();
+    }
+
     pub fn show_pages(&mut self, pages: Vec<Page>, cx: &mut Context<Self>) {
         if pages.is_empty() || self.selection.workbench.is_none() {
             return;

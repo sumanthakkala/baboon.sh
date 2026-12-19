@@ -66,6 +66,21 @@ pub enum Host {
     External { pid: i32 },
 }
 
+/// The sessions of `before` that `after` lists under another id: each old id with the id its
+/// process goes by now. A session still listed, and one whose process is gone, follow nothing.
+pub fn followed(before: &HashMap<String, Vec<Session>>, after: &HashMap<String, Vec<Session>>) -> Vec<(String, String)> {
+    let listed: std::collections::HashSet<String> = after.values().flatten().map(Session::id).collect();
+    let mut moved: Vec<(String, String)> = before
+        .values()
+        .flatten()
+        .filter(|old| !listed.contains(&old.id()))
+        .filter_map(|old| Some((old.id(), old.successor(after.values().flatten())?.id())))
+        .collect();
+    moved.sort();
+    moved.dedup();
+    moved
+}
+
 /// A terminal the app hosts: its id and the pid of the shell (or agent) it runs, so a session
 /// found under that pid is known to be typed-into from the app.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,6 +158,30 @@ impl Session {
             Some(Host::Baboon { pid, .. } | Host::External { pid }) => Some(*pid),
             None => None,
         }
+    }
+
+    /// The hosted terminal this session runs in, when it runs in one.
+    pub fn hosted_terminal(&self) -> Option<&str> {
+        match &self.host {
+            Some(Host::Baboon { terminal_id, .. }) => Some(terminal_id),
+            _ => None,
+        }
+    }
+
+    /// The session a later scan lists for the very process `self` was running in, when `self`
+    /// is listed no more: the same provider and pid (and, hosted, the same terminal) under
+    /// another id. A hosted Codex or Droid has no log until its first prompt, so the scan first
+    /// lists it under its pid and then, the log written and tied, under the log's id; the
+    /// process — and the session — is the same, and anything pointing at the old id follows it.
+    pub fn successor<'a>(&self, among: impl IntoIterator<Item = &'a Session>) -> Option<&'a Session> {
+        let pid = self.pid()?;
+        let (id, terminal) = (self.id(), self.hosted_terminal());
+        among.into_iter().find(|other| {
+            other.id() != id
+                && other.provider == self.provider
+                && other.pid() == Some(pid)
+                && (terminal.is_none() || other.hosted_terminal() == terminal)
+        })
     }
 
     /// What to type to pick the session up again.
@@ -1234,6 +1273,29 @@ fn host_for(process: &WorktreeProcess, processes: &[WorktreeProcess], hosted: &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_successor_is_the_same_process_under_another_id() {
+        let hosted = |provider, id: &str, terminal: &str, pid| {
+            let mut session = Session::bare(provider, id, "/w");
+            session.host = Some(Host::Baboon { terminal_id: terminal.to_string(), pid });
+            session
+        };
+        let placeholder = hosted(Provider::Codex, "pid-4242", "T1", 4242);
+        let real = hosted(Provider::Codex, "019a-thread", "T1", 4242);
+        let other = hosted(Provider::Codex, "other", "T2", 4343);
+        let claude = hosted(Provider::ClaudeCode, "c1", "T1", 4242);
+        assert_eq!(placeholder.successor([&other, &claude, &real]).map(Session::id), Some(real.id()));
+        assert!(placeholder.successor([&other, &claude]).is_none(), "another pid, or another provider, is another session");
+        assert!(placeholder.successor([&placeholder]).is_none(), "itself is no successor");
+        assert!(Session::bare(Provider::Codex, "ended", "/w").successor([&real]).is_none(), "a session with no process has no successor");
+        // Between two scans: only what is listed no more follows anything.
+        let before = HashMap::from([("/w".to_string(), vec![placeholder.clone(), claude.clone()])]);
+        let after = HashMap::from([("/w".to_string(), vec![real.clone(), claude.clone()])]);
+        assert_eq!(followed(&before, &after), vec![(placeholder.id(), real.id())]);
+        assert!(followed(&after, &after).is_empty());
+        assert!(followed(&before, &HashMap::new()).is_empty(), "a process that is gone was followed by nobody");
+    }
     use std::time::{Duration, SystemTime};
 
     /// A throwaway home with a worktree in it, removed when dropped.

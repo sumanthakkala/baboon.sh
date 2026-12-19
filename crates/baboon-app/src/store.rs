@@ -178,6 +178,8 @@ pub struct Update {
     pub terminals: Vec<Arc<Terminal>>,
     /// What was recorded about the agents since the last update: bells to sound, rows to unfold.
     pub alerts: Vec<baboon_core::attention::Alert>,
+    /// Sessions that go by another id now: the pages on the old one follow.
+    pub followed: Vec<(String, String)>,
 }
 
 type Job = Box<dyn FnOnce(&mut Api) -> Option<Page> + Send>;
@@ -196,7 +198,8 @@ impl Store {
             let take = |api: &Mutex<Api>, show: Vec<Page>| {
                 let mut api = api.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 let alerts = std::mem::take(&mut api.alerts);
-                Update { snapshot: Snapshot::of(&api), show, terminals: api.hosting.store.terminals().to_vec(), alerts }
+                let followed = std::mem::take(&mut api.followed);
+                Update { snapshot: Snapshot::of(&api), show, terminals: api.hosting.store.terminals().to_vec(), alerts, followed }
             };
             let _ = publish.unbounded_send(take(&api, Vec::new()));
             while let Ok(job) = queue.recv() {

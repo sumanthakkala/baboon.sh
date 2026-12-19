@@ -119,6 +119,7 @@ fn main() {
                         let applied = this.update(cx, |shell, cx| {
                             baboon_app::terminal::reconcile(&mut shell.screens, &update.terminals, shell.snapshot.prefs.scrollback, cx);
                             shell.apply(update.snapshot, cx);
+                            shell.follow_sessions(update.followed, cx);
                             shell.show_pages(update.show, cx);
                             shell.take_alerts(update.alerts, cx);
                         });
