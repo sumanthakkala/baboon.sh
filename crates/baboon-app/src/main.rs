@@ -76,6 +76,7 @@ fn main() {
                 });
                 shell.docked.desktop = Some(std::sync::Arc::new(std::sync::Mutex::new(Box::new(baboon_app::docked::Mac))));
                 shell.pulse.reader = Some(Box::new(|| Box::new(baboon_core::system::Reader::default())));
+                shell.pulse.battery_reader = Some(std::sync::Arc::new(baboon_core::bluetooth::system_profile));
                 shell.pulse.awake_driver = Some(Box::new(baboon_core::system::PowerAssertions::default()));
                 cx.spawn(async move |this, cx| {
                     while let Some(update) = updates.next().await {

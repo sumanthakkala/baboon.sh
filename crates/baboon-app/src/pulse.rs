@@ -36,7 +36,13 @@ pub enum PulseAct {
     ShowSeconds(bool),
     TwentyFour(bool),
     AutoCooling(bool),
+    /// Read the Bluetooth batteries again now rather than at the minute.
+    ReadBatteries,
 }
+
+/// What reads macOS's list of connected Bluetooth devices: a subprocess in the app, a list
+/// made up under test.
+pub type BatteryReader = std::sync::Arc<dyn Fn() -> Option<Vec<baboon_core::bluetooth::Entry>> + Send + Sync>;
 
 #[derive(Default)]
 pub struct PulseView {
@@ -53,6 +59,9 @@ pub struct PulseView {
     pub awake_driver: Option<Box<dyn AwakeDriving>>,
     pub speed: SpeedTest,
     pub thermals_open: bool,
+    /// The Bluetooth batteries the card and the top bar show.
+    pub bluetooth: baboon_core::bluetooth::Monitor,
+    pub battery_reader: Option<BatteryReader>,
     showing: bool,
     /// The top bar has readings to show, and the deck has been told so.
     bar_on: bool,
@@ -132,6 +141,7 @@ impl Shell {
             self.pulse.bar_on = wants;
             self.pulse_apply_visibility();
         }
+        self.pulse_batteries(cx);
         // The page's own loop takes the readings while it shows.
         if wants && !self.pulse.showing {
             if let Some(deck) = &self.pulse.deck {
@@ -189,8 +199,37 @@ impl Shell {
         }
     }
 
+    /// The Bluetooth batteries: read while the card or a chip of theirs is on screen, macOS's
+    /// list once a minute, off the main thread, the answer taken only if nothing hid meanwhile.
+    pub fn pulse_batteries(&mut self, cx: &mut Context<Self>) {
+        use baboon_core::bluetooth::Access;
+        let view = &mut self.pulse;
+        // Devices are not asked themselves here: only what macOS reports is shown.
+        if view.bluetooth.access == Access::NotAsked {
+            view.bluetooth.set_access(Access::Unavailable);
+        }
+        let in_bar = view.bar_on && view.settings.toolbar_stats.contains(&Stat::Bluetooth);
+        view.bluetooth.set_visible(view.showing, CONSUMER);
+        view.bluetooth.set_visible(in_bar, BAR);
+        let now = baboon_core::time::now_seconds();
+        if !view.bluetooth.due(now) {
+            return;
+        }
+        let Some(reader) = view.battery_reader.clone() else { return };
+        let ticket = view.bluetooth.begin(now);
+        cx.spawn(async move |this, cx| {
+            let profile = cx.background_executor().spawn(async move { reader() }).await;
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                shell.pulse.bluetooth.take(ticket, profile);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Takes what the deck has read since the last look.
     pub fn pulse_read(&mut self, cx: &mut Context<Self>) {
+        self.pulse_batteries(cx);
         let Some(deck) = &self.pulse.deck else { return };
         let state = deck.state();
         if state.revision != self.pulse.state.revision || state.monitoring != self.pulse.state.monitoring {
@@ -231,6 +270,10 @@ impl Shell {
     pub fn pulse_act(&mut self, act: PulseAct, window: &mut Window, cx: &mut Context<Self>) {
         let (now, load) = (self.pulse.now(), self.pulse.load());
         match act {
+            PulseAct::ReadBatteries => {
+                self.pulse.bluetooth.refresh();
+                self.pulse_batteries(cx);
+            }
             PulseAct::ToggleThermals => {
                 self.pulse.thermals_open = !self.pulse.thermals_open;
                 self.pulse_apply_visibility();
@@ -412,8 +455,36 @@ pub fn bar_readings(shell: &Shell, stats: &[Stat], shown: usize, cx: &mut Contex
     let snapshot = &shell.pulse.state.snapshot;
     let limits = &shell.pulse.limits;
     let mut strip = bar_capsule(palette, "bar-readings").gap(pt(8.0)).px(pt(8.0));
+    let batteries = shell.pulse.bluetooth.reporting();
+    let standing = |stat: Stat| if stat == Stat::Bluetooth { shell.pulse.bluetooth.worst_level() } else { snapshot.level(stat, limits) };
     for stat in stats.iter().take(shown) {
-        let level = snapshot.level(*stat, limits);
+        // A chip per device that reports a level; a dash while there is none.
+        if *stat == Stat::Bluetooth && !batteries.is_empty() {
+            for device in &batteries {
+                let level = device.level();
+                strip = strip.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(pt(3.0))
+                        .child(
+                            icon(device_glyph(device.kind))
+                                .size(pt(11.0))
+                                .text_color(level_colour(palette, level).unwrap_or(palette.secondary())),
+                        )
+                        .child(
+                            div()
+                                .text_size(pt(12.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(if level == Level::Alert { palette.red() } else { palette.text() })
+                                .child(format!("{}%", device.percent().unwrap_or(0))),
+                        ),
+                );
+            }
+            continue;
+        }
+        let level = standing(*stat);
         strip = strip.child(
             div()
                 .flex()
@@ -432,7 +503,7 @@ pub fn bar_readings(shell: &Shell, stats: &[Stat], shown: usize, cx: &mut Contex
     }
     let left = stats.len().saturating_sub(shown);
     if left > 0 {
-        let worst = stats.iter().skip(shown).map(|stat| snapshot.level(*stat, limits)).max().unwrap_or(Level::Unknown);
+        let worst = stats.iter().skip(shown).map(|stat| standing(*stat)).max().unwrap_or(Level::Unknown);
         strip = strip.child(
             div()
                 .flex_none()
@@ -450,6 +521,107 @@ pub fn bar_readings(shell: &Shell, stats: &[Stat], shown: usize, cx: &mut Contex
 }
 
 // MARK: Drawing
+
+fn device_glyph(kind: baboon_core::bluetooth::Kind) -> &'static str {
+    use baboon_core::bluetooth::Kind;
+    match kind {
+        Kind::Mouse | Kind::Trackpad => "mouse",
+        Kind::Keyboard => "keyboard",
+        Kind::Headphones | Kind::Speaker => "headphones",
+        Kind::Gamepad => "gamepad",
+        Kind::Pencil | Kind::Other => "waves",
+    }
+}
+
+/// "Juice left": every connected Bluetooth device, with its level as a figure and a bar, the
+/// parts of a pair on a line of their own, and a device that reports nothing said to.
+fn batteries_card(shell: &Shell, cx: &mut Context<Shell>) -> Div {
+    use baboon_core::bluetooth::Access;
+    let palette = &shell.palette;
+    let monitor = &shell.pulse.bluetooth;
+    let mut body = deck_card(palette, "Juice left", "Bluetooth batteries", "battery");
+    if monitor.devices.is_empty() {
+        body = body.child(div().text_size(pt(13.0)).text_color(palette.secondary()).child(if monitor.has_read {
+            "No Bluetooth device is connected."
+        } else {
+            "Looking for Bluetooth devices…"
+        }));
+    }
+    for device in &monitor.devices {
+        let level = device.level();
+        let colour = level_colour(palette, level).unwrap_or(palette.secondary());
+        let mut detail = div().flex().flex_col().flex_1().min_w_0().gap(pt(5.0)).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(pt(6.0))
+                .text_size(pt(13.0))
+                .child(div().flex_1().min_w_0().truncate().child(device.name.clone()))
+                .child(match device.percent() {
+                    Some(percent) => div()
+                        .flex_none()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(if level >= Level::Warn { colour } else { palette.text() })
+                        .child(format!("{percent}%")),
+                    None => div().flex_none().text_size(pt(11.5)).text_color(palette.secondary()).child("No battery reading"),
+                }),
+        );
+        if let Some(percent) = device.percent() {
+            detail = detail.child(
+                div()
+                    .w_full()
+                    .h(pt(6.0))
+                    .rounded_full()
+                    .bg(palette.primary(0.1))
+                    .child(div().h_full().rounded_full().bg(colour).w(gpui::relative(percent.clamp(0, 100) as f32 / 100.0))),
+            );
+        }
+        if let Some(parts) = device.parts_line() {
+            detail = detail.child(note(palette, parts));
+        }
+        body = body.child(
+            div()
+                .flex()
+                .items_start()
+                .gap(pt(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(pt(30.0))
+                        .rounded(pt(8.0))
+                        .bg(colour.opacity(0.12))
+                        .child(icon(device_glyph(device.kind)).size(pt(15.0)).text_color(colour)),
+                )
+                .child(detail),
+        );
+    }
+    body = body.child(div().flex_1());
+    if monitor.access == Access::Off {
+        body = body.child(note(palette, "Bluetooth is off."));
+    }
+    let failed = monitor.error.is_some();
+    body.child(
+        div()
+            .flex()
+            .items_center()
+            .gap(pt(6.0))
+            .child(
+                div().flex_1().min_w_0().text_size(pt(11.5)).text_color(if failed { palette.orange() } else { palette.secondary() }).child(
+                    monitor
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| "Read every minute while it is on screen, as macOS reports each device.".into()),
+                ),
+            )
+            .child(
+                crate::controls::icon_button(palette, "pulse-batteries-read", "refresh", 13.0)
+                    .on_click(cx.listener(|this, _, window, cx| this.run(Act::Pulse(PulseAct::ReadBatteries), window, cx))),
+            ),
+    )
+}
 
 fn level_colour(palette: &Palette, level: Level) -> Option<Hsla> {
     match level {
@@ -1006,7 +1178,8 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             .child(fans_card(shell, cx))
             .child(awake_card(shell, cx))
             .child(network_card(shell, cx))
-            .child(vitals_card(shell)),
+            .child(vitals_card(shell))
+            .child(batteries_card(shell, cx)),
     );
     body =
         body.child(div().flex().items_center().gap(pt(6.0)).child(icon("pulse").size(pt(11.0)).text_color(palette.secondary())).child(

@@ -2900,6 +2900,26 @@ fn the_pulse_deck_reads_while_it_shows_and_pauses_when_it_does_not() {
     window.update(move |shell, _| {
         shell.pulse.reader = Some(Box::new(move || Box::new(MadeUpMac { reads: counter.clone() })));
         shell.pulse.now = Some(baboon_core::time::parse_iso("2026-12-18T09:41:07Z").unwrap());
+        // The Bluetooth devices are made up too: a mouse running low, a pair of buds in
+        // their case, a keyboard that says nothing of its battery.
+        use baboon_core::bluetooth::{Entry, Part};
+        shell.pulse.battery_reader = Some(std::sync::Arc::new(|| {
+            Some(vec![
+                Entry {
+                    name: "Desk Mouse".into(),
+                    address: Some("AA:01".into()),
+                    minor_type: Some("Mouse".into()),
+                    parts: vec![Part::new(None, 9)],
+                },
+                Entry {
+                    name: "Some Buds".into(),
+                    address: Some("AA:02".into()),
+                    minor_type: Some("Headphones".into()),
+                    parts: vec![Part::new(Some("Left"), 90), Part::new(Some("Right"), 85), Part::new(Some("Case"), 48)],
+                },
+                Entry { name: "Old Keyboard".into(), address: Some("AA:03".into()), minor_type: Some("Keyboard".into()), parts: vec![] },
+            ])
+        }));
     });
     // Nothing is read, and no reader exists, until the page is shown.
     assert!(window.read(|shell| shell.pulse.deck.is_none()));
@@ -2912,6 +2932,15 @@ fn the_pulse_deck_reads_while_it_shows_and_pauses_when_it_does_not() {
     assert!(state.monitoring && state.has_sample);
     assert_eq!((state.snapshot.chip.as_str(), state.snapshot.thermals.is_some()), ("Apple M9 Max", false));
     assert_eq!(window.read(|shell| shell.pulse.settings.refresh_seconds), 1);
+
+    // The Bluetooth batteries are read once the card is on screen: the buds by their lower
+    // bud, the mouse in red, the keyboard listed with no figure.
+    window.until("the batteries", |shell| shell.pulse.bluetooth.has_read);
+    let juice =
+        window.read(|shell| shell.pulse.bluetooth.devices.iter().map(|device| (device.name.clone(), device.percent())).collect::<Vec<_>>());
+    assert_eq!(juice.len(), 3);
+    assert!(juice.contains(&("Some Buds".to_string(), Some(85))) && juice.contains(&("Old Keyboard".to_string(), None)));
+    assert_eq!(window.read(|shell| shell.pulse.bluetooth.worst_level()), baboon_core::pulse::Level::Alert);
 
     // Thermal details are read only once asked for.
     window.run(baboon_app::Act::Pulse(PulseAct::ToggleThermals));
@@ -2934,7 +2963,7 @@ fn the_pulse_deck_reads_while_it_shows_and_pauses_when_it_does_not() {
         path: vec!["pulseDeck".into(), "worldTimeZoneIDs".into()],
         value: json!(["Asia/Tokyo"]),
     }));
-    assert_eq!(window.read(|shell| baboon_app::pulse::bar_stats(shell)), vec![Stat::Cpu, Stat::Memory, Stat::Temperature]);
+    assert_eq!(window.read(baboon_app::pulse::bar_stats), vec![Stat::Cpu, Stat::Memory, Stat::Temperature]);
     assert_eq!(window.read(|shell| baboon_app::pulse::bar_faces(shell).len()), 2, "the main clock and the pinned city");
     window.run(baboon_app::Act::ShowMainView(MainView::Pods));
     window.run(baboon_app::Act::Tick);

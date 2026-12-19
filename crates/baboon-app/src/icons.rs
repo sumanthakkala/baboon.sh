@@ -66,6 +66,15 @@ fn drawing(name: &str) -> Option<&'static str> {
         "sparkle-search" => {
             r#"<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M11 8l.9 2.1L14 11l-2.1.9L11 14l-.9-2.1L8 11l2.1-.9z"/>"#
         }
+        "mouse" => r#"<rect x="6" y="2" width="12" height="20" rx="6"/><path d="M12 6v4"/>"#,
+        "keyboard" => r#"<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/>"#,
+        "headphones" => {
+            r#"<path d="M3 14v-2a9 9 0 0 1 18 0v2"/><rect x="3" y="14" width="4" height="7" rx="1.500"/><rect x="17" y="14" width="4" height="7" rx="1.500"/>"#
+        }
+        "gamepad" => r#"<rect x="2" y="7" width="20" height="10" rx="5"/><path d="M7 10v4M5 12h4M15.500 12h.01M18 12h.01"/>"#,
+        "waves" => {
+            r#"<circle cx="12" cy="12" r="2"/><path d="M7.800 7.800a6 6 0 0 0 0 8.400M16.200 7.800a6 6 0 0 1 0 8.400M4.900 4.900a10 10 0 0 0 0 14.200M19.100 4.900a10 10 0 0 1 0 14.200"/>"#
+        }
         "cpu" => {
             r#"<rect x="6" y="6" width="12" height="12" rx="2"/><rect x="10" y="10" width="4" height="4"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>"#
         }
