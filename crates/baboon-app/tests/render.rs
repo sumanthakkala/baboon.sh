@@ -8903,3 +8903,26 @@ fn a_dense_eight_megabyte_diff_is_shown_whole() {
     window.picture("dense-diff");
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// The four summary cards go four across, two and two, or one above another: never three with
+/// the fourth alone on a second row.
+#[test]
+fn the_deck_never_leaves_a_lone_summary_card_on_a_second_row() {
+    for (width, rows) in [(1400.0, vec![4]), (640.0, vec![2, 2]), (330.0, vec![1, 1, 1, 1])] {
+        let (mut api, base) = live_project(&format!("pulse-rows-{}", width as i32));
+        api.engine.update_pulse_deck_settings(|settings| settings.enabled = true);
+        let mut window = Driven::open_live(width, 1100.0, api);
+        window.update(|shell, _| {
+            let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            shell.pulse.reader = Some(Box::new(move || Box::new(MadeUpMac { reads: reads.clone() })));
+            shell.pulse.battery_reader = Some(std::sync::Arc::new(|| Some(Vec::new())));
+        });
+        window.run(baboon_app::Act::ShowMainView(MainView::PulseDeck));
+        window.update(|shell, cx| shell.pulse_read(cx));
+        window.until("a reading", |shell| shell.pulse.deck.as_ref().is_some_and(|deck| !deck.state().history.is_empty()));
+        window.settle();
+        assert_eq!(window.read(|shell| shell.pulse.summary_rows()), rows, "at {width} points");
+        window.picture(&format!("pulse-rows-{}", width as i32));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

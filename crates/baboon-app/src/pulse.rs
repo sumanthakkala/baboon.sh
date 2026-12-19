@@ -110,6 +110,25 @@ pub struct PulseView {
     pub zones: Option<crate::pulse_clock::ZonePicker>,
     /// The Fans card's own state, and the fans' owner thread when there is one.
     pub fan_card: crate::pulse_fans::FanCard,
+    /// Where the four summary cards were laid out last, by pair: what a test reads to see them
+    /// go four across, two and two, or one above the other.
+    pub summary_cards: [std::rc::Rc<std::cell::RefCell<Vec<gpui::Bounds<gpui::Pixels>>>>; 2],
+}
+
+impl PulseView {
+    /// How many summary cards share each row, top to bottom, as last drawn.
+    pub fn summary_rows(&self) -> Vec<usize> {
+        let mut tops: Vec<(i32, usize)> = Vec::new();
+        for bounds in self.summary_cards.iter().flat_map(|pair| pair.borrow().clone()) {
+            let top = f32::from(bounds.origin.y).round() as i32;
+            match tops.iter_mut().find(|(at, _)| (*at - top).abs() <= 1) {
+                Some((_, count)) => *count += 1,
+                None => tops.push((top, 1)),
+            }
+        }
+        tops.sort();
+        tops.into_iter().map(|(_, count)| count).collect()
+    }
 }
 
 impl PulseView {
@@ -878,6 +897,9 @@ fn sparkline(values: Vec<Option<f64>>, tint: Hsla) -> impl IntoElement {
     .h(pt(24.0))
 }
 
+/// The narrowest a summary card goes.
+const METRIC_LEAST: f32 = 160.0;
+
 #[allow(clippy::too_many_arguments)]
 fn metric(
     palette: &Palette,
@@ -896,7 +918,7 @@ fn metric(
         .flex()
         .flex_col()
         .flex_1()
-        .min_w(pt(160.0))
+        .min_w(pt(METRIC_LEAST))
         .gap(pt(10.0))
         .px(pt(14.0))
         .py(pt(12.0))
@@ -1497,61 +1519,74 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         ),
         None => "Waiting for a memory reading".to_string(),
     };
-    body = body.child(
+    // Four across, or two and two, or one above another; never three with the fourth alone on
+    // a row of its own. The cards go in pairs that wrap whole, each pair as wide as two cards.
+    let processor = metric(
+        palette,
+        "PROCESSOR",
+        "pulse",
+        snapshot.cpu,
+        "%",
+        "of processing capacity in use".into(),
+        palette.accent,
+        history.iter().map(|sample| sample.cpu).collect(),
+        snapshot.level(Stat::Cpu, &view.limits),
+    );
+    let memory = metric(
+        palette,
+        "MEMORY",
+        "grid",
+        snapshot.memory_percent(),
+        "%",
+        memory_detail,
+        palette.purple(),
+        history.iter().map(|sample| sample.memory).collect(),
+        snapshot.level(Stat::Memory, &view.limits),
+    );
+    let graphics = metric(
+        palette,
+        "GRAPHICS",
+        "box",
+        snapshot.gpu,
+        "%",
+        if snapshot.gpu.is_none() { "This Mac doesn’t share this reading".into() } else { "of graphics capacity in use".into() },
+        palette.blue(),
+        Vec::new(),
+        snapshot.level(Stat::Gpu, &view.limits),
+    );
+    let temperature = metric(
+        palette,
+        "TEMPERATURE",
+        "flame",
+        snapshot.temperature,
+        "°C",
+        if snapshot.temperature.is_none() {
+            "No processor temperature available".into()
+        } else {
+            format!("Processor · {}", snapshot.cooling_description())
+        },
+        palette.orange(),
+        Vec::new(),
+        snapshot.level(Stat::Temperature, &view.limits),
+    );
+    let pair = |slot: &std::rc::Rc<std::cell::RefCell<Vec<gpui::Bounds<gpui::Pixels>>>>, first: Div, second: Div| {
+        let slot = slot.clone();
         div()
             .flex()
             .flex_wrap()
             .gap(pt(14.0))
-            .w_full()
-            .child(metric(
-                palette,
-                "PROCESSOR",
-                "pulse",
-                snapshot.cpu,
-                "%",
-                "of processing capacity in use".into(),
-                palette.accent,
-                history.iter().map(|sample| sample.cpu).collect(),
-                snapshot.level(Stat::Cpu, &view.limits),
-            ))
-            .child(metric(
-                palette,
-                "MEMORY",
-                "grid",
-                snapshot.memory_percent(),
-                "%",
-                memory_detail,
-                palette.purple(),
-                history.iter().map(|sample| sample.memory).collect(),
-                snapshot.level(Stat::Memory, &view.limits),
-            ))
-            .child(metric(
-                palette,
-                "GRAPHICS",
-                "box",
-                snapshot.gpu,
-                "%",
-                if snapshot.gpu.is_none() { "This Mac doesn’t share this reading".into() } else { "of graphics capacity in use".into() },
-                palette.blue(),
-                Vec::new(),
-                snapshot.level(Stat::Gpu, &view.limits),
-            ))
-            .child(metric(
-                palette,
-                "TEMPERATURE",
-                "flame",
-                snapshot.temperature,
-                "°C",
-                if snapshot.temperature.is_none() {
-                    "No processor temperature available".into()
-                } else {
-                    format!("Processor · {}", snapshot.cooling_description())
-                },
-                palette.orange(),
-                Vec::new(),
-                snapshot.level(Stat::Temperature, &view.limits),
-            )),
-    );
+            .flex_grow(1.0)
+            .flex_basis(pt(2.0 * METRIC_LEAST + 14.0))
+            .min_w(pt(METRIC_LEAST))
+            .child(first)
+            .child(second)
+            .on_children_prepainted(move |bounds, _, _| *slot.borrow_mut() = bounds)
+    };
+    body = body.child(div().flex().flex_wrap().gap(pt(14.0)).w_full().child(pair(&view.summary_cards[0], processor, memory)).child(pair(
+        &view.summary_cards[1],
+        graphics,
+        temperature,
+    )));
     body = body.child(thermals(shell, cx));
     body = body.child(
         div()

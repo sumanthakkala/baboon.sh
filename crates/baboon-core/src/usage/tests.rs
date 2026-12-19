@@ -678,3 +678,32 @@ fn a_refresh_reads_when_stale_and_keeps_the_limits_a_scan_did_not_bring() {
     assert!(burn.refresh(&settings, Scanner { now: NOW + 400.0, ..home.scanner() }, true, 90.0));
     assert_eq!(burn.snapshot, Snapshot { providers: Vec::new(), generated_at: NOW + 400.0 });
 }
+
+#[test]
+fn the_token_ladder_reads_in_one_unit_at_a_time() {
+    use super::format::{detailed, short};
+    let cases = [
+        (0, "0"),
+        (842, "842"),
+        (1_000, "1.0k"),
+        (1_200, "1.2k"),
+        (10_000, "10k"),
+        (319_340, "319k"),
+        (1_500_000, "1.5M"),
+        (104_600_000, "105M"),
+        (900_000_000, "900M"),
+        (1_463_815_676, "1.5B"),
+        (84_216_964, "84M"),
+        (2_500_000_000_000, "2.5T"),
+        // A count that would print as four digits of the smaller unit takes the larger rung.
+        (999_500_000, "1.0B"),
+        (999_499_999, "999M"),
+        (999_950, "1.0M"),
+    ];
+    for (tokens, read) in cases {
+        assert_eq!(short(tokens), read, "{tokens}");
+    }
+    // The detail: the rung, then the exact count, for the places that are read not glanced at.
+    assert_eq!(detailed(1_463_815_676), "1.5B (1,463,815,676)");
+    assert_eq!(detailed(842), "842", "a count that is already exact is not repeated");
+}
