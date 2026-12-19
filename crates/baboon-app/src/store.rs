@@ -61,6 +61,8 @@ pub struct Snapshot {
     pub pulls: HashMap<String, Vec<baboon_core::github::PullRequest>>,
     /// Whether the desktop's windows can be read at all.
     pub windows_readable: bool,
+    /// What the last scans could not read.
+    pub scan_errors: Vec<String>,
     /// What agents did that has not been seen yet, newest first.
     pub attention: Vec<baboon_core::attention::Event>,
     /// When the picture was taken, to the minute: "5m ago" is worked out against it, and a
@@ -140,6 +142,7 @@ impl Snapshot {
             locks,
             pulls: engine.reviews.pull_request_lists.clone(),
             windows_readable: engine.accessibility_trusted,
+            scan_errors: engine.scan_errors(),
             attention: api.attention.events(),
             minute: (baboon_core::time::now_seconds() / 60.0) as i64,
         }

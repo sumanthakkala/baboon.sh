@@ -402,11 +402,19 @@ impl Shell {
                 }
                 // A pod chosen itself is not also "spun off".
                 all.nested.retain(|(slug, _)| !every.iter().any(|each| each.slug == *slug));
-                all
+                // What the last delete chose is what this one starts with.
+                let kept = |key: &str| api.engine.setting_at(&[key]).and_then(|value| value.as_bool()).unwrap_or(false);
+                let any_branch = every.iter().any(|each| each.branch().is_some());
+                (all, any_branch && kept("deleteBranchOnPodDelete"), kept("deleteSessionsOnPodDelete"))
             },
-            move |shell, preview, cx| {
+            move |shell, (preview, branches, sessions), cx| {
                 if let Some(Sheet::DeletePod(sheet)) = &mut shell.sheet {
                     if (sheet.pod.project_id, sheet.pod.slug.clone()) == asked {
+                        // Only while the answer is still the first: a choice made meanwhile stands.
+                        if sheet.preview.is_none() {
+                            sheet.branches |= branches;
+                            sheet.sessions |= sessions;
+                        }
                         sheet.preview = Some(preview);
                         cx.notify();
                     }
@@ -538,8 +546,13 @@ impl Shell {
             true,
             true,
         );
+        // What was chosen is what the next delete starts with; the spun-off pods are not
+        // remembered, so opting into those stays a decision taken each time.
+        let (branches, sessions) = (sheet.branches, sheet.sessions);
         self.sheet = Some(Sheet::Operation);
         self.ask(move |api| {
+            api.engine.set_setting(&["deleteBranchOnPodDelete"], branches.into());
+            api.engine.set_setting(&["deleteSessionsOnPodDelete"], sessions.into());
             for (step, args) in calls.iter().enumerate() {
                 // Abort between pods keeps what was done and leaves the rest.
                 if log.is_cancelled() {

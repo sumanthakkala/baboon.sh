@@ -138,14 +138,26 @@ fn bar(shell: &Shell, dirty: usize, summary: Option<String>, cx: &mut Context<Sh
         )
 }
 
-fn worktree_row(shell: &Shell, worktree: &Worktree, cx: &mut Context<Shell>) -> AnyElement {
+/// A worktree's row; with `show_repo`, named after its repository too (a list across repositories).
+pub(crate) fn worktree_row(shell: &Shell, worktree: &Worktree, show_repo: bool, cx: &mut Context<Shell>) -> AnyElement {
     let palette = &shell.palette;
     let snapshot = &shell.snapshot;
     let path = worktree.path.clone();
     let pod =
         snapshot.groups.iter().flat_map(|group| &group.pods).find(|pod| pod.members.iter().any(|member| member.worktree.path == path));
-    let title = if worktree.is_main { "main checkout".to_string() } else { worktree.folder_name() };
-    let branch = worktree.branch.clone().unwrap_or_else(|| format!("detached @ {}", worktree.head.chars().take(8).collect::<String>()));
+    let title = match (show_repo, worktree.is_main) {
+        (false, true) => "main checkout".to_string(),
+        (true, true) => format!("{} · main checkout", worktree.repo_name),
+        (false, false) => worktree.folder_name(),
+        (true, false) if worktree.folder_name() == worktree.repo_name => worktree.repo_name.clone(),
+        (true, false) => format!("{} · {}", worktree.repo_name, worktree.folder_name()),
+    };
+    let branch = match &worktree.branch {
+        Some(branch) => branch.clone(),
+        // A folder no scan lists has no head to name.
+        None if worktree.head.is_empty() => String::new(),
+        None => format!("detached @ {}", worktree.head.chars().take(8).collect::<String>()),
+    };
     let mut name = div().flex().items_center().gap(pt(8.0)).min_w_0().child(div().truncate().font_weight(FontWeight::MEDIUM).child(title));
     if let Some(pod) = pod {
         name = name.child(
@@ -191,7 +203,7 @@ fn worktree_row(shell: &Shell, worktree: &Worktree, cx: &mut Context<Shell>) -> 
     // A fixed trailing group, so the buttons line up on every row: the main checkout keeps
     // the slot its delete button would have.
     trailing = trailing
-        .child(div().flex().flex_none().justify_center().w(pt(26.0)).when(!worktree.is_main, |this| {
+        .child(div().flex().flex_none().justify_center().w(pt(26.0)).when(!worktree.is_main && worktree.is_repository, |this| {
             this.child(
                 icon_button(palette, SharedString::from(format!("delete-{path}")), "x", 12.0)
                     .tip(palette, "Delete this worktree…")
@@ -301,7 +313,7 @@ fn card(shell: &Shell, group: &RepoGroup, entry: &Entry, cx: &mut Context<Shell>
         if index > 0 {
             body = body.child(div().ml(pt(42.0)).h(gpui::px(1.0)).bg(palette.primary(0.07)));
         }
-        body = body.child(worktree_row(shell, worktree, cx));
+        body = body.child(worktree_row(shell, worktree, false, cx));
     }
     body
 }

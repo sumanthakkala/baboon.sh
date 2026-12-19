@@ -192,6 +192,13 @@ pub struct PodDeletion {
 }
 
 impl Engine {
+    /// What the last scans could not read, a line a repository: shown on the Pods page.
+    pub fn scan_errors(&self) -> Vec<String> {
+        let mut errors: Vec<String> = self.scans.values().flat_map(|scan| scan.errors.iter().cloned()).collect();
+        errors.sort();
+        errors
+    }
+
     /// Opens the data folder. A state file that cannot be read is an error, never a fresh start.
     pub fn open(dir: &Path) -> Result<Engine, String> {
         // A restore left for this launch goes into place before anything is read.

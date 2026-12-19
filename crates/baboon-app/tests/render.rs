@@ -5567,6 +5567,22 @@ fn several_pods_chosen_on_the_page_are_deleted_as_one() {
     window.until("only the one kept", |shell| {
         baboon_app::pods::selectable(shell).iter().map(|pod| pod.slug.as_str()).collect::<Vec<_>>() == ["two"]
     });
+    window.run(baboon_app::Act::Sheet(SheetAct::Clear(gone.id)));
+
+    // What a delete chose is what the next one starts with: the branches, kept in the settings.
+    let kept = |key: &str| {
+        let state: serde_json::Value = serde_json::from_slice(&std::fs::read(base.join("home/state.json")).unwrap()).unwrap();
+        state["settings"][key].as_bool()
+    };
+    assert_eq!(kept("deleteBranchOnPodDelete"), Some(false));
+    window.run(baboon_app::Act::Sheet(SheetAct::DeletePod { project, slug: "two".into() }));
+    window.until("what runs in it", |shell| matches!(&shell.sheet, Some(Sheet::DeletePod(sheet)) if sheet.preview.is_some()));
+    assert!(window.read(|shell| matches!(&shell.sheet, Some(Sheet::DeletePod(sheet)) if !sheet.branches && !sheet.sessions)));
+    window.run(baboon_app::Act::Sheet(SheetAct::Toggle(baboon_app::sheets::DeleteChoice::Branches)));
+    window.run(baboon_app::Act::Sheet(SheetAct::Submit));
+    window.until("the last pod to go", |shell| shell.operations.shown().is_some_and(|progress| progress.is_finished));
+    assert_eq!(git(&root.join("api"), &["branch", "--list", "two"]).trim(), "");
+    assert_eq!((kept("deleteBranchOnPodDelete"), kept("deleteSessionsOnPodDelete")), (Some(true), Some(false)));
     drop(window);
     let _ = std::fs::remove_dir_all(&base);
 }
@@ -5609,4 +5625,41 @@ fn a_narrow_top_bar_folds_its_buttons_into_a_menu_that_names_them_all() {
     // Narrower still, the filter is a glyph and the clocks are gone.
     let tight = window.read(|shell| baboon_app::topbar::layout(shell, 560.0));
     assert_eq!((tight.density, tight.clock_limit(), tight.filter_width()), (Density::Tight, 0, None));
+}
+
+/// Before its pods the Pods page says what is open outside them — a worktree with a tab or a
+/// Cursor window that belongs to no pod — and what the last scan could not read.
+#[test]
+fn the_pods_page_lists_worktrees_open_outside_any_pod_and_what_a_scan_could_not_read() {
+    let mut window = Driven::open(1280.0, 820.0, fixture("cursor-dark", ProjectScope::Current), |_| {});
+    assert!(window.read(|shell| baboon_app::pods::also_open(shell).is_empty()), "nothing is open outside the pods yet");
+    // A main checkout opened as a tab, and a folder no scan lists.
+    let main = "/tmp/demo/api".to_string();
+    window.update({
+        let main = main.clone();
+        move |shell, cx| {
+            std::sync::Arc::make_mut(&mut shell.snapshot).worktrees.insert(
+                main.clone(),
+                baboon_core::models::Worktree {
+                    repo_name: "api".into(),
+                    path: main.clone(),
+                    head: "0123456789abcdef".into(),
+                    branch: Some("main".into()),
+                    is_main: true,
+                    is_locked: false,
+                    is_prunable: false,
+                    is_repository: true,
+                },
+            );
+            shell.selection.open.push(Target::Worktree { path: main });
+            shell.selection.open.push(Target::Worktree { path: "/tmp/elsewhere/scratch".into() });
+            std::sync::Arc::make_mut(&mut shell.snapshot).scan_errors = vec!["billing: not a git repository".into()];
+            cx.notify();
+        }
+    });
+    let listed = window.read(|shell| baboon_app::pods::also_open(shell).into_iter().map(|worktree| worktree.path).collect::<Vec<_>>());
+    assert!(listed.contains(&main) && listed.contains(&"/tmp/elsewhere/scratch".to_string()), "{listed:?}");
+    assert_eq!(listed.len(), 2, "a pod's own worktrees are not listed: {listed:?}");
+    window.settle();
+    window.picture("pods-also-open");
 }

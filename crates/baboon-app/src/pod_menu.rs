@@ -30,6 +30,10 @@ pub enum PodAct {
         repo: String,
     },
     /// Folders named with the bare slug are moved to `<repo>.<slug>`.
+    /// The old folder naming of several pods, put right one pod after another.
+    RenameAllFolders(Vec<(Uuid, String)>),
+    /// Asks first: their windows are closed, since their paths change.
+    AskRenameAllFolders(Vec<(Uuid, String)>),
     RenameFolders {
         project: Uuid,
         slug: String,
@@ -232,6 +236,22 @@ impl Shell {
                     api.refresh_activity(true);
                 });
                 self.watch_operations(cx);
+            }
+            PodAct::AskRenameAllFolders(pods) => {
+                let count = pods.len();
+                let items = vec![
+                    MenuItem::Header(format!(
+                        "Rename the worktree folders of {count} pod{}? Cursor and terminal windows on them are closed first, since their paths change. Nothing is lost: git moves the folders.",
+                        if count == 1 { "" } else { "s" }
+                    )),
+                    MenuItem::action("Close Their Windows and Rename", Act::Pod(PodAct::RenameAllFolders(pods))),
+                ];
+                self.open_menu(window.mouse_position(), items, cx);
+            }
+            PodAct::RenameAllFolders(pods) => {
+                for (project, slug) in pods {
+                    self.run(Act::Pod(PodAct::RenameFolders { project, slug }), window, cx);
+                }
             }
             PodAct::RenameFolders { project, slug } => {
                 let Some(pod) = self.pod(project, &slug) else { return };

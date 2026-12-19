@@ -487,6 +487,9 @@ pub struct Shell {
     pub quits: bool,
     /// Whether an alert is heard; only the app itself turns this on.
     pub sounds: bool,
+    /// Whether the Pods page asks for Accessibility access while it is missing: only the app
+    /// itself can be granted it.
+    pub asks_accessibility: bool,
     /// The alerts taken, the latest last: what a test reads back.
     pub heard: Vec<baboon_core::attention::Alert>,
     pub(crate) looking: crate::alerts::Looking,
@@ -610,6 +613,7 @@ impl Shell {
             quit_allowed: false,
             quits: false,
             sounds: false,
+            asks_accessibility: false,
             heard: Vec::new(),
             looking: Default::default(),
             settings: crate::settings::SettingsView::default(),

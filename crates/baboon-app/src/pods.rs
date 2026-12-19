@@ -9,7 +9,7 @@ use crate::menu::MenuItem;
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
 use crate::tip::Tipped;
-use baboon_core::models::{Pod, PodMember, Project, WorktreeStatus};
+use baboon_core::models::{Pod, PodMember, Project, Worktree, WorktreeStatus};
 use baboon_core::pods_page::{self, Arrangement, PodKind, PodSort, ProjectScope};
 use gpui::{div, prelude::*, AnyElement, Context, Div, FontWeight, MouseButton, SharedString, Window};
 use uuid::Uuid;
@@ -32,6 +32,9 @@ pub fn page(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div 
     let columns = pods_page::columns(room, TILE_MINIMUM, TILE_SPACING);
 
     let mut content = div().flex().flex_col().gap(pt(14.0)).p(pt(PAGE_PADDING)).w_full();
+    if kind != PodKind::Routines && !snapshot.projects.is_empty() {
+        content = content.children(notices(shell, cx));
+    }
     if kind == PodKind::Routines {
         content = content.child(crate::routines::content(shell, cx));
     } else if snapshot.projects.is_empty() {
@@ -109,6 +112,204 @@ pub fn page(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div 
         .when(shell.pod_selection.active() && kind != PodKind::Routines, |this| this.child(selection_bar(shell, cx)))
         .child(divider(palette))
         .child(div().id("pods-scroll").flex_1().min_h_0().w_full().overflow_y_scroll().child(content))
+}
+
+/// Worktrees that are open and belong to no pod — main checkouts and ad-hoc worktrees — where
+/// open means a Workbench tab in the strip or a Cursor window. The Pods page lists them under
+/// "Also open", so a repository being worked in sits beside the pods, a click away like them.
+pub fn also_open(shell: &Shell) -> Vec<Worktree> {
+    use baboon_core::panes::Target;
+    let snapshot = &shell.snapshot;
+    let members: std::collections::HashSet<&str> = snapshot
+        .groups
+        .iter()
+        .flat_map(|group| &group.pods)
+        .flat_map(|pod| pod.members.iter().map(|member| member.worktree.path.as_str()))
+        .collect();
+    let tabbed: Vec<&str> = shell
+        .selection
+        .open
+        .iter()
+        .filter_map(|target| match target {
+            Target::Worktree { path } => Some(path.as_str()),
+            _ => None,
+        })
+        .collect();
+    let mut out: Vec<Worktree> = snapshot
+        .worktrees
+        .values()
+        .filter(|worktree| !members.contains(worktree.path.as_str()))
+        .filter(|worktree| {
+            snapshot.windows.get(&worktree.path).is_some_and(|state| state.is_open()) || tabbed.contains(&worktree.path.as_str())
+        })
+        .cloned()
+        .collect();
+    // A tab on a folder no scan lists (opened by path from the command line): still a place
+    // being worked in, named by its folder.
+    for path in tabbed {
+        if !members.contains(path) && !out.iter().any(|worktree| worktree.path == path) {
+            let name = path.rsplit('/').next().unwrap_or(path).to_string();
+            out.push(Worktree {
+                repo_name: name,
+                path: path.to_string(),
+                head: String::new(),
+                branch: None,
+                is_main: false,
+                is_locked: false,
+                is_prunable: false,
+                // Nothing of git is known about it: no delete is offered.
+                is_repository: false,
+            });
+        }
+    }
+    out.sort_by(|a, b| (a.repo_name.as_str(), a.folder_name()).cmp(&(b.repo_name.as_str(), b.folder_name())));
+    out
+}
+
+/// A banner across the page: a glyph, a title over a line of explanation, buttons at the end.
+fn banner(palette: &Palette, glyph: &'static str, tint: gpui::Hsla, title: String, detail: &'static str, buttons: Vec<AnyElement>) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(pt(12.0))
+        .w_full()
+        .p(pt(12.0))
+        .rounded(pt(10.0))
+        .bg(tint.opacity(0.08))
+        .child(icon(glyph).size(pt(16.0)).text_color(tint))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap(pt(2.0))
+                .child(div().text_size(pt(13.0)).font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(div().text_size(pt(11.5)).text_color(palette.secondary()).child(detail)),
+        )
+        .children(buttons)
+}
+
+/// What the page says before its pods: Accessibility not granted, pods on the old folder
+/// naming, worktrees open outside any pod, repositories a scan could not read.
+fn notices(shell: &Shell, cx: &mut Context<Shell>) -> Vec<AnyElement> {
+    let palette = &shell.palette;
+    let snapshot = &shell.snapshot;
+    let mut out: Vec<AnyElement> = Vec::new();
+    if shell.asks_accessibility && !snapshot.windows_readable {
+        let settings = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+        out.push(
+            banner(
+                palette,
+                "lock",
+                palette.accent,
+                "Allow Accessibility access to toggle Cursor windows".to_string(),
+                "Click Grant…, switch on Baboon.sh in System Settings, then Re-check.",
+                vec![
+                    pill_button(palette, "accessibility-grant", None, "Grant…", true)
+                        .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenUrl(settings.into()), window, cx)))
+                        .into_any_element(),
+                    pill_button(palette, "accessibility-recheck", None, "Re-check", false)
+                        .on_click(cx.listener(|this, _, window, cx| this.run(Act::Refresh, window, cx)))
+                        .into_any_element(),
+                ],
+            )
+            .into_any_element(),
+        );
+    }
+    let legacy: Vec<(Uuid, String)> = snapshot
+        .groups
+        .iter()
+        .flat_map(|group| &group.pods)
+        .filter(|pod| !pod.legacy_members().is_empty())
+        .map(|pod| (pod.project_id, pod.slug.clone()))
+        .collect();
+    if !legacy.is_empty() {
+        let title = format!("{} pod{} the old folder naming", legacy.len(), if legacy.len() == 1 { " uses" } else { "s use" });
+        out.push(
+            banner(
+                palette,
+                "folder",
+                palette.orange(),
+                title,
+                "Their worktree folders are named after the slug alone (api.worktrees/eng-12), so a window on one repository looks open for every repository of the pod. Renaming to api.worktrees/api.eng-12 fixes that; branches, changes and locks move with the folder.",
+                vec![pill_button(palette, "legacy-rename", None, "Rename Folders…", true)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.run(Act::Pod(crate::pod_menu::PodAct::AskRenameAllFolders(legacy.clone())), window, cx)
+                    }))
+                    .into_any_element()],
+            )
+            .into_any_element(),
+        );
+    }
+    let outside = also_open(shell);
+    if !outside.is_empty() {
+        let count = outside.len();
+        let mut rows = div().flex().flex_col();
+        for (index, worktree) in outside.iter().enumerate() {
+            if index > 0 {
+                rows = rows.child(div().ml(pt(42.0)).h(gpui::px(1.0)).bg(palette.primary(0.07)));
+            }
+            rows = rows.child(crate::repos::worktree_row(shell, worktree, true, cx));
+        }
+        out.push(
+            card(palette, 12.0)
+                .flex()
+                .flex_col()
+                .w_full()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(pt(8.0))
+                        .w_full()
+                        .px(pt(14.0))
+                        .py(pt(10.0))
+                        .bg(palette.accent.opacity(0.14))
+                        .border_b_1()
+                        .border_color(palette.primary(0.09))
+                        .child(icon("window").size(pt(14.0)).text_color(palette.accent))
+                        .child(div().text_size(pt(13.0)).font_weight(FontWeight::SEMIBOLD).child("Also open"))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(pt(11.0))
+                                .text_color(palette.tertiary())
+                                .child("worktrees outside any pod: as a tab or in Cursor"),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(pt(11.0))
+                                .text_color(palette.secondary())
+                                .child(format!("{count} worktree{}", if count == 1 { "" } else { "s" })),
+                        ),
+                )
+                .child(rows)
+                .into_any_element(),
+        );
+    }
+    if !snapshot.scan_errors.is_empty() {
+        out.push(
+            div()
+                .flex()
+                .items_start()
+                .gap(pt(8.0))
+                .w_full()
+                .p(pt(10.0))
+                .rounded(pt(8.0))
+                .bg(palette.orange().opacity(0.08))
+                .text_size(pt(12.5))
+                .text_color(palette.orange())
+                .child(icon("warning").size(pt(13.0)).mt(pt(2.0)).text_color(palette.orange()))
+                .child(div().flex().flex_col().children(snapshot.scan_errors.iter().map(|line| div().child(line.clone()))))
+                .into_any_element(),
+        );
+    }
+    out
 }
 
 /// What choosing pods on the page can ask.
