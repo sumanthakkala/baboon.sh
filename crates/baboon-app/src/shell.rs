@@ -206,6 +206,7 @@ pub enum Act {
     },
     RevealInFinder(String),
     CopyText(String),
+    Sheet(crate::sheets::SheetAct),
     StopProcess {
         pid: i32,
         force: bool,
@@ -276,6 +277,11 @@ pub struct Shell {
     pub screens: std::collections::HashMap<String, gpui::Entity<crate::terminal::TerminalView>>,
     /// The terminal whose page should take the keys at the next draw.
     pub focus_terminal: Option<String>,
+    /// The sheet over the window, when there is one.
+    pub sheet: Option<crate::sheets::Sheet>,
+    /// The slow operations under way and finished: written by the engine's worker, read here.
+    pub operations: baboon_core::operations::Operations,
+    pub(crate) watching_operations: bool,
     /// A divider between panes being dragged: the split's shares as they are under the pointer.
     pub divider_drag: Option<DividerDrag>,
     /// What the window holds about each worktree's changes, by the worktree's path.
@@ -335,6 +341,9 @@ impl Shell {
             screens: Default::default(),
             focus_terminal: None,
             divider_drag: None,
+            sheet: None,
+            operations: Default::default(),
+            watching_operations: false,
             changes: Default::default(),
             files: Default::default(),
             talks: Default::default(),
@@ -711,6 +720,10 @@ impl Shell {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                 return;
             }
+            Act::Sheet(act) => {
+                self.sheet_act(act, window, cx);
+                return;
+            }
             Act::StopProcess { pid, force } => {
                 self.stop_process(pid, force, cx);
                 return;
@@ -999,6 +1012,20 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &Page5, window, cx| this.run(Act::ShowPage(4), window, cx)))
             .on_action(cx.listener(|this, _: &Page6, window, cx| this.run(Act::ShowPage(5), window, cx)))
             .on_action(cx.listener(|this, _: &Page7, window, cx| this.run(Act::ShowPage(6), window, cx)))
+            // With a sheet up and no field holding the keys, Escape closes it and Return agrees.
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if this.sheet.is_none() {
+                    return;
+                }
+                match event.keystroke.key.as_str() {
+                    "escape" => this.run(Act::Sheet(crate::sheets::SheetAct::Dismiss), window, cx),
+                    "enter" if matches!(this.sheet, Some(crate::sheets::Sheet::DeletePod(_))) => {}
+                    "enter" if matches!(this.sheet, Some(crate::sheets::Sheet::NewPod(_))) => {
+                        this.run(Act::Sheet(crate::sheets::SheetAct::Submit), window, cx)
+                    }
+                    _ => {}
+                }
+            }))
             .relative()
             .size_full()
             .flex()
@@ -1009,6 +1036,7 @@ impl Render for Shell {
             .child(topbar::bar(self, window, cx))
             .child(tabstrip::strip(self, cx))
             .child(div().relative().flex_1().min_h_0().w_full().child(content))
+            .children(crate::sheets::overlay(self, cx))
             .children(self.menu.as_ref().map(|menu| crate::menu::overlay(menu, &palette, cx)))
     }
 }

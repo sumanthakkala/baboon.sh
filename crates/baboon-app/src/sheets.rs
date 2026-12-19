@@ -1,0 +1,1206 @@
+//! The window's sheets: New Pod, Delete Pod, and the progress of a slow operation.
+//!
+//! A sheet is a card over the dimmed window. What it asks for runs on the engine's worker; an
+//! operation writes its steps into `Operations` as they happen, and the window looks at that
+//! record — never at the engine — while one is under way, so Hide, Abort and the bar answer
+//! at once whatever git is doing.
+
+use crate::controls::pill_button;
+use crate::icons::icon;
+use crate::input::{InputEvent, TextInput};
+use crate::menu::MenuItem;
+use crate::shell::{Act, Shell};
+use crate::theme::{pt, Palette};
+use baboon_core::engine::{PodRequest, StepStatus};
+use baboon_core::models::{IssueRef, Pod, Project};
+use baboon_core::naming;
+use baboon_core::operations::Progress;
+use baboon_server::api::DeletePreview;
+use gpui::{div, prelude::*, AnyElement, Context, Div, Entity, Focusable, FontWeight, SharedString, Subscription, Window};
+use std::collections::BTreeSet;
+use std::time::Duration;
+use uuid::Uuid;
+
+/// What a sheet's controls ask for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SheetAct {
+    /// In the project given, else the one selected.
+    NewPod(Option<Uuid>),
+    DeletePod {
+        project: Uuid,
+        slug: String,
+    },
+    Dismiss,
+    Submit,
+    ToggleRepo(String),
+    Repos(RepoChoice),
+    Tracker(usize),
+    PickIssue(usize),
+    DropIssue(usize),
+    Toggle(DeleteChoice),
+    /// The operations under way and finished, as a menu.
+    Activity,
+    ShowOperation(Uuid),
+    HideOperation,
+    Abort(Uuid),
+    Clear(Uuid),
+    ClearFinished,
+    /// Opens the pod the operation on show has made, and closes the sheet.
+    OpenMade,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RepoChoice {
+    Defaults,
+    All,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeleteChoice {
+    StopRunning,
+    Branches,
+    Sessions,
+    Nested,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Field {
+    Name,
+    Slug,
+    Branch,
+    Base,
+    Query,
+}
+
+pub enum Sheet {
+    NewPod(NewPod),
+    DeletePod(DeletePod),
+    /// The operation `Operations` has on show.
+    Operation,
+}
+
+pub struct NewPod {
+    pub project: Project,
+    pub name: Entity<TextInput>,
+    pub slug: Entity<TextInput>,
+    pub branch: Entity<TextInput>,
+    pub base: Entity<TextInput>,
+    pub query: Entity<TextInput>,
+    /// Typed by hand: the name no longer writes it.
+    pub slug_edited: bool,
+    pub branch_edited: bool,
+    pub repos: BTreeSet<String>,
+    /// The trackers that are connected; `None` until the engine has said.
+    pub trackers: Option<Vec<&'static str>>,
+    pub tracker: usize,
+    pub found: Vec<IssueRef>,
+    pub searching: bool,
+    search: u64,
+    pub issues: Vec<IssueRef>,
+    pub error: Option<String>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl NewPod {
+    /// The folder's name as it will be: what was typed, made safe.
+    pub fn final_slug(&self, cx: &gpui::App) -> String {
+        naming::slug(self.slug.read(cx).text())
+    }
+
+    pub fn request(&self, cx: &gpui::App) -> Result<PodRequest, String> {
+        let slug = self.final_slug(cx);
+        if slug.is_empty() {
+            return Err("Give the pod a name: its folders are named after it.".into());
+        }
+        let repos: Vec<_> = self.project.repos.iter().filter(|repo| self.repos.contains(&repo.name)).cloned().collect();
+        if repos.is_empty() {
+            return Err("Pick at least one repository.".into());
+        }
+        let name = self.name.read(cx).text().trim().to_string();
+        let branch = self.branch.read(cx).text().trim().to_string();
+        Ok(PodRequest {
+            name: if name.is_empty() { slug.clone() } else { name },
+            branch: if branch.is_empty() { slug.clone() } else { branch },
+            slug,
+            issues: self.issues.clone(),
+            repos,
+            base_branch: self.base.read(cx).text().trim().to_string(),
+        })
+    }
+}
+
+pub struct DeletePod {
+    pub pod: Pod,
+    pub name: String,
+    /// What would stop and what would go with it; `None` while the process table is read.
+    pub preview: Option<DeletePreview>,
+    pub stop_running: bool,
+    pub branches: bool,
+    pub sessions: bool,
+    pub nested: bool,
+}
+
+/// "1.2 GB", for the size of what a delete would take.
+pub fn bytes(count: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if count < 1000 {
+        return format!("{count} bytes");
+    }
+    let mut value = count as f64 / 1000.0;
+    let mut unit = 0;
+    while value >= 1000.0 && unit + 1 < UNITS.len() {
+        value /= 1000.0;
+        unit += 1;
+    }
+    if value >= 100.0 {
+        format!("{value:.0} {}", UNITS[unit])
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+impl Shell {
+    fn sheet_field(
+        &self,
+        placeholder: &str,
+        field: Field,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<TextInput>, Subscription) {
+        let (hint, caret, selection) = (self.palette.tertiary(), self.palette.accent, self.palette.accent.opacity(0.3));
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new(placeholder.to_string(), cx);
+            input.colors(hint, caret, selection);
+            input
+        });
+        let subscription = cx.subscribe_in(&input, window, move |this: &mut Shell, _, event: &InputEvent, window, cx| {
+            this.sheet_typed(field, event, window, cx)
+        });
+        (input, subscription)
+    }
+
+    /// Runs a job on the engine's worker and hands what it answers back to the window.
+    pub(crate) fn ask_then<T: Send + 'static>(
+        &self,
+        cx: &mut Context<Self>,
+        job: impl FnOnce(&mut baboon_server::api::Api) -> T + Send + 'static,
+        then: impl FnOnce(&mut Shell, T, &mut Context<Shell>) + 'static,
+    ) {
+        let (answer, answered) = futures::channel::oneshot::channel::<T>();
+        self.ask(move |api| {
+            let _ = answer.send(job(api));
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(value) = answered.await {
+                let _ = this.update(cx, |shell, cx| then(shell, value, cx));
+            }
+        })
+        .detach();
+    }
+
+    pub fn open_new_pod(&mut self, project: Option<Uuid>, window: &mut Window, cx: &mut Context<Self>) {
+        let found = match project {
+            Some(id) => self.snapshot.project(id),
+            None => self.snapshot.selected(),
+        };
+        let Some(project) = found.cloned() else { return };
+        let (name, on_name) = self.sheet_field("What is this pod for?", Field::Name, window, cx);
+        let (slug, on_slug) = self.sheet_field("slug", Field::Slug, window, cx);
+        let (branch, on_branch) = self.sheet_field("branch name", Field::Branch, window, cx);
+        let (base, on_base) = self.sheet_field("auto (origin/HEAD, main, master)", Field::Base, window, cx);
+        let (query, on_query) = self.sheet_field("Search tickets or type an identifier like DEMO-123", Field::Query, window, cx);
+        let repos = project.default_repos().into_iter().map(|repo| repo.name).collect();
+        window.focus(&name.focus_handle(cx), cx);
+        self.sheet = Some(Sheet::NewPod(NewPod {
+            project,
+            name,
+            slug,
+            branch,
+            base,
+            query,
+            slug_edited: false,
+            branch_edited: false,
+            repos,
+            trackers: None,
+            tracker: 0,
+            found: Vec::new(),
+            searching: false,
+            search: 0,
+            issues: Vec::new(),
+            error: None,
+            _subscriptions: vec![on_name, on_slug, on_branch, on_base, on_query],
+        }));
+        self.ask_then(
+            cx,
+            |api| api.trackers(),
+            |shell, trackers, cx| {
+                if let Some(Sheet::NewPod(sheet)) = &mut shell.sheet {
+                    sheet.trackers = Some(trackers);
+                    cx.notify();
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    fn sheet_typed(&mut self, field: Field, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            InputEvent::Cancelled => self.run(Act::Sheet(SheetAct::Dismiss), window, cx),
+            InputEvent::Submitted(_) if field == Field::Query => self.search_tickets(cx),
+            InputEvent::Submitted(_) => self.run(Act::Sheet(SheetAct::Submit), window, cx),
+            InputEvent::Changed(text) => {
+                let Some(Sheet::NewPod(sheet)) = &mut self.sheet else { return };
+                sheet.error = None;
+                match field {
+                    // The name writes the folder and the branch until either is typed by hand.
+                    Field::Name if sheet.issues.is_empty() => {
+                        let derived = naming::slug(text);
+                        if !sheet.slug_edited {
+                            sheet.slug.update(cx, |input, cx| input.set_text(&derived, cx));
+                        }
+                        if !sheet.branch_edited {
+                            sheet.branch.update(cx, |input, cx| input.set_text(&derived, cx));
+                        }
+                    }
+                    Field::Slug => sheet.slug_edited = !text.is_empty(),
+                    Field::Branch => sheet.branch_edited = !text.is_empty(),
+                    Field::Query => {
+                        // Searched once the typing has stopped for a moment.
+                        sheet.search += 1;
+                        let asked = sheet.search;
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(Duration::from_millis(300)).await;
+                            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                                if matches!(&shell.sheet, Some(Sheet::NewPod(sheet)) if sheet.search == asked) {
+                                    shell.search_tickets(cx);
+                                }
+                            });
+                        })
+                        .detach();
+                    }
+                    _ => {}
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    fn search_tickets(&mut self, cx: &mut Context<Self>) {
+        let Some(Sheet::NewPod(sheet)) = &mut self.sheet else { return };
+        let query = sheet.query.read(cx).text().trim().to_string();
+        let Some(tracker) = sheet.trackers.as_ref().and_then(|trackers| trackers.get(sheet.tracker).copied()) else { return };
+        sheet.search += 1;
+        let asked = sheet.search;
+        if query.is_empty() {
+            sheet.found.clear();
+            sheet.searching = false;
+            cx.notify();
+            return;
+        }
+        sheet.searching = true;
+        cx.notify();
+        self.ask_then(
+            cx,
+            move |api| api.tickets(tracker, &query),
+            move |shell, found, cx| {
+                let Some(Sheet::NewPod(sheet)) = &mut shell.sheet else { return };
+                if sheet.search != asked {
+                    return;
+                }
+                sheet.searching = false;
+                match found {
+                    Ok(found) => sheet.found = found,
+                    Err(problem) => {
+                        sheet.found.clear();
+                        sheet.error = Some(problem);
+                    }
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    pub fn open_delete_pod(&mut self, project: Uuid, slug: &str, cx: &mut Context<Self>) {
+        let Some(pod) = self.pod(project, slug).cloned() else { return };
+        let name = pod.name();
+        self.sheet = Some(Sheet::DeletePod(DeletePod {
+            name,
+            pod: pod.clone(),
+            preview: None,
+            stop_running: true,
+            branches: false,
+            sessions: false,
+            nested: false,
+        }));
+        let asked = (project, slug.to_string());
+        self.ask_then(
+            cx,
+            move |api| api.delete_preview(&pod),
+            move |shell, preview, cx| {
+                if let Some(Sheet::DeletePod(sheet)) = &mut shell.sheet {
+                    if (sheet.pod.project_id, sheet.pod.slug.clone()) == asked {
+                        sheet.preview = Some(preview);
+                        cx.notify();
+                    }
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    /// Redraws while an operation is under way: the record is looked at, never the engine.
+    fn watch_operations(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.watching_operations, true) {
+            return;
+        }
+        let operations = self.operations.clone();
+        cx.spawn(async move |this, cx| {
+            let mut seen = operations.revision();
+            loop {
+                cx.background_executor().timer(Duration::from_millis(120)).await;
+                let now = operations.revision();
+                let running = operations.running();
+                let told = this.update(cx, |shell: &mut Shell, cx| {
+                    if now != seen {
+                        cx.notify();
+                    }
+                    if running == 0 {
+                        shell.watching_operations = false;
+                    }
+                });
+                seen = now;
+                if told.is_err() || running == 0 {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn create_pod(&mut self, cx: &mut Context<Self>) {
+        let Some(Sheet::NewPod(sheet)) = &mut self.sheet else { return };
+        let request = match sheet.request(cx) {
+            Ok(request) => request,
+            Err(problem) => {
+                sheet.error = Some(problem);
+                cx.notify();
+                return;
+            }
+        };
+        let project = sheet.project.id;
+        let titles: Vec<&str> = request.repos.iter().map(|repo| repo.name.as_str()).collect();
+        let log = self.operations.begin(Progress::titled("Creating pod", "Pod created", &request.name, &titles), true, true);
+        self.sheet = Some(Sheet::Operation);
+        self.ask(move |api| {
+            let steps = api.engine.create_pod_logged(project, &request, &log);
+            if steps.iter().any(|step| step.status == StepStatus::Done) {
+                log.set_pod(project, &request.slug);
+            }
+            log.finish();
+            api.refresh_activity(true);
+        });
+        self.watch_operations(cx);
+        cx.notify();
+    }
+
+    fn delete_pod(&mut self, cx: &mut Context<Self>) {
+        let Some(Sheet::DeletePod(sheet)) = &self.sheet else { return };
+        let mut args = serde_json::Map::new();
+        args.insert("project".into(), sheet.pod.project_id.hyphenated().to_string().into());
+        args.insert("pod".into(), sheet.pod.slug.clone().into());
+        // The sheet has named who holds the folders; deleting is the answer to that.
+        args.insert("force".into(), true.into());
+        args.insert("stop_running".into(), sheet.stop_running.into());
+        args.insert("delete_branches".into(), sheet.branches.into());
+        args.insert("delete_sessions".into(), sheet.sessions.into());
+        args.insert("delete_nested_pods".into(), sheet.nested.into());
+        let log = self.operations.begin(
+            Progress::titled("Deleting pod", "Pod deleted", &sheet.name, &["Remove the pod and its worktrees"]),
+            true,
+            true,
+        );
+        self.sheet = Some(Sheet::Operation);
+        self.ask(move |api| {
+            log.step(0, StepStatus::Running);
+            match api.call_tool("delete_pod", &args) {
+                Ok(_) => log.step(0, StepStatus::Done),
+                Err(problem) => log.step(0, StepStatus::Failed(problem)),
+            }
+            log.finish();
+        });
+        self.watch_operations(cx);
+        cx.notify();
+    }
+
+    pub fn sheet_act(&mut self, act: SheetAct, window: &mut Window, cx: &mut Context<Self>) {
+        match act {
+            SheetAct::NewPod(project) => self.open_new_pod(project, window, cx),
+            SheetAct::DeletePod { project, slug } => self.open_delete_pod(project, &slug, cx),
+            SheetAct::Dismiss => {
+                if matches!(self.sheet, Some(Sheet::Operation)) {
+                    self.operations.hide();
+                }
+                self.sheet = None;
+                window.focus(&self.focus_handle(cx), cx);
+            }
+            SheetAct::Submit => match &self.sheet {
+                Some(Sheet::NewPod(_)) => self.create_pod(cx),
+                Some(Sheet::DeletePod(_)) => self.delete_pod(cx),
+                _ => {}
+            },
+            SheetAct::ToggleRepo(name) => {
+                if let Some(Sheet::NewPod(sheet)) = &mut self.sheet {
+                    if !sheet.repos.remove(&name) {
+                        sheet.repos.insert(name);
+                    }
+                    sheet.error = None;
+                }
+            }
+            SheetAct::Repos(choice) => {
+                if let Some(Sheet::NewPod(sheet)) = &mut self.sheet {
+                    sheet.repos = match choice {
+                        RepoChoice::Defaults => sheet.project.default_repos().into_iter().map(|repo| repo.name).collect(),
+                        RepoChoice::All => sheet.project.repos.iter().map(|repo| repo.name.clone()).collect(),
+                        RepoChoice::None => BTreeSet::new(),
+                    };
+                }
+            }
+            SheetAct::Tracker(index) => {
+                if let Some(Sheet::NewPod(sheet)) = &mut self.sheet {
+                    sheet.tracker = index;
+                    sheet.found.clear();
+                }
+                self.search_tickets(cx);
+            }
+            SheetAct::PickIssue(index) => {
+                if let Some(Sheet::NewPod(sheet)) = &mut self.sheet {
+                    let Some(issue) = sheet.found.get(index).cloned() else { return };
+                    if !sheet.issues.iter().any(|each| each.identifier == issue.identifier) {
+                        // The first ticket names the pod: its title, its identifier as the
+                        // folder, the branch its tracker suggests.
+                        if sheet.issues.is_empty() {
+                            let (slug, branch) = (issue.identifier.to_lowercase(), issue.branch_name.clone());
+                            sheet.name.update(cx, |input, cx| input.set_text(&issue.title, cx));
+                            if !sheet.slug_edited {
+                                sheet.slug.update(cx, |input, cx| input.set_text(&slug, cx));
+                            }
+                            if !sheet.branch_edited {
+                                let branch = if branch.is_empty() { slug.clone() } else { branch };
+                                sheet.branch.update(cx, |input, cx| input.set_text(&branch, cx));
+                            }
+                        }
+                        sheet.issues.push(issue);
+                    }
+                    sheet.found.clear();
+                    sheet.query.update(cx, |input, cx| input.set_text("", cx));
+                }
+            }
+            SheetAct::DropIssue(index) => {
+                if let Some(Sheet::NewPod(sheet)) = &mut self.sheet {
+                    if index < sheet.issues.len() {
+                        sheet.issues.remove(index);
+                    }
+                }
+            }
+            SheetAct::Toggle(choice) => {
+                if let Some(Sheet::DeletePod(sheet)) = &mut self.sheet {
+                    let flag = match choice {
+                        DeleteChoice::StopRunning => &mut sheet.stop_running,
+                        DeleteChoice::Branches => &mut sheet.branches,
+                        DeleteChoice::Sessions => &mut sheet.sessions,
+                        DeleteChoice::Nested => &mut sheet.nested,
+                    };
+                    *flag = !*flag;
+                }
+            }
+            SheetAct::Activity => {
+                let mut items = vec![MenuItem::Header("Activity".into())];
+                let list = self.operations.list();
+                if list.is_empty() {
+                    items.push(MenuItem::Header("Nothing under way".into()));
+                }
+                for progress in &list {
+                    items.push(MenuItem::action(
+                        format!("{} — {}", progress.headline(), progress.subject),
+                        Act::Sheet(SheetAct::ShowOperation(progress.id)),
+                    ));
+                }
+                if list.iter().any(|progress| progress.is_finished) {
+                    items.push(MenuItem::Separator);
+                    items.push(MenuItem::action("Clear Finished", Act::Sheet(SheetAct::ClearFinished)));
+                }
+                self.open_menu(window.mouse_position(), items, cx);
+                return;
+            }
+            SheetAct::ShowOperation(id) => {
+                if self.operations.show(id) {
+                    self.sheet = Some(Sheet::Operation);
+                }
+            }
+            SheetAct::HideOperation => {
+                self.operations.hide();
+                self.sheet = None;
+            }
+            SheetAct::Abort(id) => self.operations.cancel(id),
+            SheetAct::Clear(id) => {
+                self.operations.dismiss(id);
+                if self.operations.shown_id().is_none() && matches!(self.sheet, Some(Sheet::Operation)) {
+                    self.sheet = None;
+                }
+            }
+            SheetAct::ClearFinished => self.operations.dismiss_finished(),
+            SheetAct::OpenMade => {
+                let Some(progress) = self.operations.shown() else { return };
+                self.operations.dismiss(progress.id);
+                self.sheet = None;
+                if let Some((project, slug)) = progress.pod {
+                    self.run(Act::OpenPod { project, slug }, window, cx);
+                    return;
+                }
+            }
+        }
+        cx.notify();
+    }
+}
+
+// MARK: Drawing
+
+type Clicked = Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App)>;
+
+fn act(cx: &mut Context<Shell>, act: SheetAct) -> Clicked {
+    Box::new(cx.listener(move |this, _, window, cx| this.run(Act::Sheet(act.clone()), window, cx)))
+}
+
+fn label(palette: &Palette, text: &str) -> Div {
+    div().text_size(pt(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(palette.secondary()).child(text.to_uppercase())
+}
+
+fn boxed(palette: &Palette, input: &Entity<TextInput>) -> Div {
+    div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .h(pt(26.0))
+        .px(pt(8.0))
+        .rounded(pt(6.0))
+        .bg(palette.primary(0.05))
+        .border_1()
+        .border_color(palette.primary(0.13))
+        .child(div().flex().flex_1().min_w_0().text_size(pt(12.5)).line_height(pt(18.0)).child(input.clone()))
+}
+
+fn row(palette: &Palette, name: &str, field: Div) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(pt(10.0))
+        .w_full()
+        .child(div().flex_none().w(pt(56.0)).text_size(pt(12.5)).text_color(palette.secondary()).child(name.to_string()))
+        .child(field)
+}
+
+fn tick(palette: &Palette, on: bool) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(pt(15.0))
+        .rounded(pt(4.0))
+        .border_1()
+        .map(|this| {
+            if on {
+                this.bg(palette.accent).border_color(palette.accent)
+            } else {
+                this.bg(palette.primary(0.04)).border_color(palette.primary(0.25))
+            }
+        })
+        .when(on, |this| this.child(icon("check").size(pt(10.0)).text_color(palette.on_accent())))
+}
+
+/// A choice with a sentence under it; the whole row toggles it.
+fn choice(palette: &Palette, id: &str, on: bool, enabled: bool, title: &str, detail: &str) -> gpui::Stateful<Div> {
+    div()
+        .id(SharedString::from(id.to_string()))
+        .flex()
+        .items_start()
+        .gap(pt(9.0))
+        .w_full()
+        .when(enabled, |this| this.cursor_pointer())
+        .when(!enabled, |this| this.opacity(0.5))
+        .child(div().pt(pt(2.0)).child(tick(palette, on && enabled)))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap(pt(2.0))
+                .child(div().text_size(pt(13.0)).font_weight(FontWeight::MEDIUM).child(title.to_string()))
+                .child(div().text_size(pt(11.5)).text_color(palette.secondary()).child(detail.to_string())),
+        )
+}
+
+fn card(palette: &Palette, id: &'static str, width: f32) -> gpui::Stateful<Div> {
+    let ground = if palette.dark { crate::theme::hex(0x232326) } else { crate::theme::hex(0xFBFBFB) };
+    div()
+        .id(id)
+        .occlude()
+        .flex()
+        .flex_col()
+        .w(pt(width))
+        .max_h(gpui::relative(0.9))
+        .rounded(pt(12.0))
+        .bg(ground)
+        .border_1()
+        .border_color(palette.primary(0.16))
+        .shadow_lg()
+        .text_size(pt(13.0))
+        .text_color(palette.text())
+}
+
+fn foot(palette: &Palette) -> Div {
+    div().flex().flex_none().items_center().gap(pt(8.0)).w_full().px(pt(20.0)).py(pt(14.0)).border_t_1().border_color(palette.primary(0.09))
+}
+
+fn new_pod(shell: &Shell, sheet: &NewPod, cx: &mut Context<Shell>) -> AnyElement {
+    let palette = &shell.palette;
+    let slug = sheet.final_slug(cx);
+    let mut body =
+        div().id("new-pod-body").flex().flex_col().gap(pt(16.0)).w_full().min_h_0().overflow_y_scroll().px(pt(20.0)).py(pt(16.0));
+
+    // Tickets.
+    let mut tickets = div().flex().flex_col().gap(pt(7.0)).w_full().child(label(palette, "Tickets"));
+    match &sheet.trackers {
+        None => {}
+        Some(trackers) if trackers.is_empty() => {
+            tickets = tickets.child(
+                div()
+                    .text_size(pt(12.5))
+                    .text_color(palette.secondary())
+                    .child("No ticket tracker is connected. Connect Linear or Jira in Settings."),
+            );
+        }
+        Some(trackers) => {
+            let mut line = div().flex().items_center().gap(pt(8.0)).w_full();
+            if trackers.len() > 1 {
+                for (index, tracker) in trackers.iter().enumerate() {
+                    let title = if *tracker == "jira" { "Jira" } else { "Linear" };
+                    line = line.child(
+                        pill_button(palette, SharedString::from(format!("tracker-{tracker}")), None, title, index == sheet.tracker)
+                            .on_click(act(cx, SheetAct::Tracker(index))),
+                    );
+                }
+            }
+            tickets = tickets.child(line.child(boxed(palette, &sheet.query)));
+            if sheet.searching {
+                tickets = tickets.child(div().text_size(pt(11.5)).text_color(palette.tertiary()).child("Searching…"));
+            }
+            for (index, issue) in sheet.found.iter().take(6).enumerate() {
+                tickets = tickets.child(
+                    div()
+                        .id(SharedString::from(format!("found-issue-{index}")))
+                        .flex()
+                        .items_center()
+                        .gap(pt(8.0))
+                        .w_full()
+                        .h(pt(26.0))
+                        .px(pt(8.0))
+                        .rounded(pt(6.0))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(palette.primary(0.07)))
+                        .child(
+                            div()
+                                .flex_none()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(pt(12.0))
+                                .text_color(palette.accent)
+                                .child(issue.identifier.clone()),
+                        )
+                        .child(div().flex_1().min_w_0().truncate().text_size(pt(12.5)).child(issue.title.clone()))
+                        .child(div().flex_none().text_size(pt(11.0)).text_color(palette.tertiary()).child(issue.state_name.clone()))
+                        .on_click(act(cx, SheetAct::PickIssue(index))),
+                );
+            }
+        }
+    }
+    if !sheet.issues.is_empty() {
+        let mut chips = div().flex().flex_wrap().gap(pt(6.0));
+        for (index, issue) in sheet.issues.iter().enumerate() {
+            chips = chips.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(pt(5.0))
+                    .h(pt(22.0))
+                    .px(pt(8.0))
+                    .rounded_full()
+                    .bg(palette.accent.opacity(0.14))
+                    .border_1()
+                    .border_color(palette.accent.opacity(0.35))
+                    .text_size(pt(12.0))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(palette.accent).child(issue.identifier.clone()))
+                    .child(div().max_w(pt(220.0)).truncate().child(issue.title.clone()))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("drop-issue-{index}")))
+                            .cursor_pointer()
+                            .child(icon("x").size(pt(8.0)).text_color(palette.secondary()))
+                            .on_click(act(cx, SheetAct::DropIssue(index))),
+                    ),
+            );
+        }
+        tickets = tickets.child(chips);
+    }
+    body = body.child(tickets);
+
+    // What it is called and where it goes.
+    let suffix = &sheet.project.worktrees_suffix;
+    let place = format!("<repo>{suffix}/<repo>.{}", if slug.is_empty() { "…" } else { &slug });
+    body = body.child(
+        div()
+            .flex()
+            .flex_col()
+            .gap(pt(8.0))
+            .w_full()
+            .child(row(palette, "Name", boxed(palette, &sheet.name)))
+            .child(row(
+                palette,
+                "Folder",
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap(pt(8.0))
+                    .child(boxed(palette, &sheet.slug).flex_none().w(pt(150.0)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(crate::terminal::FONT)
+                            .text_size(pt(11.0))
+                            .text_color(palette.tertiary())
+                            .child(place),
+                    ),
+            ))
+            .child(row(palette, "Branch", boxed(palette, &sheet.branch)))
+            .child(row(palette, "Base", boxed(palette, &sheet.base))),
+    );
+
+    // Which repositories get a worktree.
+    let mut repos = div().flex().flex_col().gap(pt(4.0)).w_full().child(
+        div()
+            .flex()
+            .items_center()
+            .gap(pt(6.0))
+            .w_full()
+            .pb(pt(3.0))
+            .child(label(palette, "Repositories"))
+            .child(div().flex_1())
+            .child(
+                pill_button(palette, "repos-defaults", None, "Defaults", false)
+                    .h(pt(21.0))
+                    .text_size(pt(11.5))
+                    .on_click(act(cx, SheetAct::Repos(RepoChoice::Defaults))),
+            )
+            .child(
+                pill_button(palette, "repos-all", None, "All", false)
+                    .h(pt(21.0))
+                    .text_size(pt(11.5))
+                    .on_click(act(cx, SheetAct::Repos(RepoChoice::All))),
+            )
+            .child(
+                pill_button(palette, "repos-none", None, "None", false)
+                    .h(pt(21.0))
+                    .text_size(pt(11.5))
+                    .on_click(act(cx, SheetAct::Repos(RepoChoice::None))),
+            ),
+    );
+    if sheet.project.repos.is_empty() {
+        repos = repos.child(div().text_size(pt(12.5)).text_color(palette.secondary()).child("This project has no repositories yet."));
+    }
+    for repo in &sheet.project.repos {
+        let on = sheet.repos.contains(&repo.name);
+        repos = repos.child(
+            div()
+                .id(SharedString::from(format!("repo-{}", repo.name)))
+                .flex()
+                .items_center()
+                .gap(pt(9.0))
+                .w_full()
+                .h(pt(26.0))
+                .px(pt(6.0))
+                .rounded(pt(6.0))
+                .cursor_pointer()
+                .hover(|style| style.bg(palette.primary(0.06)))
+                .child(tick(palette, on))
+                .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(repo.name.clone()))
+                .when(!repo.setup_command.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(crate::terminal::FONT)
+                            .text_size(pt(11.0))
+                            .text_color(palette.tertiary())
+                            .child(format!("runs: {}", repo.setup_command)),
+                    )
+                })
+                .on_click(act(cx, SheetAct::ToggleRepo(repo.name.clone()))),
+        );
+    }
+    body = body.child(repos);
+    if let Some(problem) = &sheet.error {
+        body = body.child(div().text_size(pt(12.0)).text_color(palette.red()).child(problem.clone()));
+    }
+
+    card(palette, "sheet-new-pod", 560.0)
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(pt(10.0))
+                .w_full()
+                .px(pt(20.0))
+                .pt(pt(18.0))
+                .pb(pt(4.0))
+                .child(div().text_size(pt(18.0)).font_weight(FontWeight::SEMIBOLD).child("New Pod"))
+                .child(div().flex_1())
+                .child(icon("folder").size(pt(12.0)).text_color(palette.secondary()))
+                .child(div().text_size(pt(12.5)).text_color(palette.secondary()).child(sheet.project.name.clone())),
+        )
+        .child(body)
+        .child(
+            foot(palette)
+                .child(div().flex_1())
+                .child(pill_button(palette, "sheet-cancel", None, "Cancel", false).on_click(act(cx, SheetAct::Dismiss)))
+                .child(pill_button(palette, "sheet-submit", Some("plus"), "Create Pod", true).on_click(act(cx, SheetAct::Submit))),
+        )
+        .into_any_element()
+}
+
+fn delete_pod(shell: &Shell, sheet: &DeletePod, cx: &mut Context<Shell>) -> AnyElement {
+    let palette = &shell.palette;
+    let members = sheet.pod.members.len();
+    let lost = match members {
+        1 => "Its worktree folder is removed. Uncommitted work in it is gone.".to_string(),
+        count => format!("Its {count} worktree folders are removed. Uncommitted work in them is gone."),
+    };
+    let mut body = div().id("delete-pod-body").flex().flex_col().gap(pt(18.0)).w_full().min_h_0().overflow_y_scroll().p(pt(20.0));
+
+    let mut worktrees = div().flex().flex_col().gap(pt(7.0)).w_full().child(label(palette, "Worktrees"));
+    for member in &sheet.pod.members {
+        let changed = shell.snapshot.statuses.get(&member.worktree.path).map_or(0, |status| status.changed_files);
+        let detail = if changed > 0 {
+            format!("{changed} uncommitted change{} would be lost", if changed == 1 { "" } else { "s" })
+        } else {
+            member.worktree.folder_name()
+        };
+        worktrees = worktrees.child(
+            div()
+                .flex()
+                .items_start()
+                .gap(pt(8.0))
+                .child(div().pt(pt(3.0)).child(icon("folder").size(pt(12.0)).text_color(palette.secondary())))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(pt(1.0))
+                        .child(div().font_weight(FontWeight::MEDIUM).child(member.repo_name.clone()))
+                        .child(
+                            div()
+                                .text_size(pt(11.5))
+                                .text_color(if changed > 0 { palette.red() } else { palette.secondary() })
+                                .child(detail),
+                        ),
+                ),
+        );
+    }
+    body = body.child(worktrees);
+
+    // What is running there, read fresh.
+    let mut running = div().flex().flex_col().gap(pt(7.0)).w_full().child(label(palette, "Running here"));
+    match &sheet.preview {
+        None => running = running.child(div().text_size(pt(11.5)).text_color(palette.secondary()).child("Reading the process table…")),
+        Some(preview) if preview.running.is_empty() => {
+            running =
+                running.child(div().text_size(pt(11.5)).text_color(palette.secondary()).child("Nothing is running in these folders."));
+        }
+        Some(preview) => {
+            for thing in &preview.running {
+                running = running.child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(pt(8.0))
+                        .child(div().pt(pt(3.0)).child(icon("terminal").size(pt(12.0)).text_color(palette.secondary())))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .min_w_0()
+                                .gap(pt(1.0))
+                                .child(div().truncate().font_weight(FontWeight::MEDIUM).child(thing.title.clone()))
+                                .child(div().truncate().text_size(pt(11.5)).text_color(palette.secondary()).child(thing.detail.clone())),
+                        ),
+                );
+            }
+            running = running.child(
+                choice(
+                    palette,
+                    "delete-stop-running",
+                    sheet.stop_running,
+                    true,
+                    "Stop everything running here",
+                    "Closes the terminals and ends what runs in them; asks the rest to stop, and stops them itself after four seconds.",
+                )
+                .pt(pt(4.0))
+                .on_click(act(cx, SheetAct::Toggle(DeleteChoice::StopRunning))),
+            );
+            if !sheet.stop_running {
+                let summary = baboon_core::stopping::summary(&preview.running);
+                let mut words = format!("{summary} will keep running in folders that no longer exist");
+                words[..1].make_ascii_uppercase();
+                if preview.held.is_empty() {
+                    words.push('.');
+                } else {
+                    words.push_str(&format!("; a running agent has locked {}.", preview.held.join(", ")));
+                }
+                running = running.child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(pt(6.0))
+                        .text_size(pt(11.5))
+                        .text_color(palette.orange())
+                        .child(div().pt(pt(2.0)).child(icon("warning").size(pt(11.0)).text_color(palette.orange())))
+                        .child(div().flex_1().child(words)),
+                );
+            }
+        }
+    }
+    body = body.child(running);
+
+    // What goes with it.
+    let branch = sheet.pod.branch();
+    let mut extras = div().flex().flex_col().gap(pt(12.0)).w_full().child(label(palette, "Take with it"));
+    if let Some(branch) = &branch {
+        extras = extras.child(
+            choice(
+                palette,
+                "delete-branches",
+                sheet.branches,
+                true,
+                if members == 1 { "The branch" } else { "The branches" },
+                &format!("git branch -D {branch} in each repository, once its worktree is gone."),
+            )
+            .on_click(act(cx, SheetAct::Toggle(DeleteChoice::Branches))),
+        );
+    }
+    let sessions = match &sheet.preview {
+        None => "Counting what the agents wrote in these folders…".to_string(),
+        Some(preview) if preview.logs == 0 => "No agent has written a session in these folders.".to_string(),
+        Some(preview) => {
+            format!(
+                "{} session{}, {} on disk. Never a CLI's memory, settings, credentials or command history.",
+                preview.logs,
+                if preview.logs == 1 { "" } else { "s" },
+                bytes(preview.log_bytes)
+            )
+        }
+    };
+    extras = extras.child(
+        choice(palette, "delete-sessions", sheet.sessions, true, "The agents' session transcripts", &sessions)
+            .on_click(act(cx, SheetAct::Toggle(DeleteChoice::Sessions))),
+    );
+    let nested: &[(String, String)] = sheet.preview.as_ref().map_or(&[], |preview| &preview.nested);
+    let nested_detail = match (&sheet.preview, nested.len()) {
+        (None, _) => "Looking for worktrees its agents made…".to_string(),
+        (_, 0) => "Its agents made no worktrees of their own.".to_string(),
+        (_, 1) => "1 pod its agents made with git worktree add. Off by default: it is often work of its own by now.".to_string(),
+        (_, count) => {
+            format!("{count} pods its agents made with git worktree add. Off by default: they are often work of their own by now.")
+        }
+    };
+    extras = extras.child(
+        choice(palette, "delete-nested", sheet.nested, !nested.is_empty(), "The pods this one spun off", &nested_detail)
+            .when(!nested.is_empty(), |this| this.on_click(act(cx, SheetAct::Toggle(DeleteChoice::Nested)))),
+    );
+    if sheet.nested {
+        for (_, name) in nested {
+            extras = extras.child(div().pl(pt(24.0)).text_size(pt(11.5)).font_weight(FontWeight::MEDIUM).child(format!("↳ {name}")));
+        }
+    }
+    body = body.child(extras);
+
+    card(palette, "sheet-delete-pod", 560.0)
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_start()
+                .gap(pt(12.0))
+                .w_full()
+                .p(pt(20.0))
+                .border_b_1()
+                .border_color(palette.primary(0.09))
+                .child(div().pt(pt(3.0)).child(icon("warning").size(pt(18.0)).text_color(palette.red())))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(pt(3.0))
+                        .child(div().text_size(pt(16.0)).font_weight(FontWeight::SEMIBOLD).child(format!("Delete pod “{}”?", sheet.name)))
+                        .child(div().text_size(pt(12.5)).text_color(palette.secondary()).child(lost)),
+                ),
+        )
+        .child(body)
+        .child(
+            foot(palette)
+                .child(div().flex_1())
+                .child(pill_button(palette, "sheet-cancel", None, "Cancel", false).on_click(act(cx, SheetAct::Dismiss)))
+                .child(
+                    pill_button(palette, "sheet-submit", None, "Delete", false)
+                        .bg(palette.red())
+                        .border_color(palette.red())
+                        .text_color(gpui::white())
+                        .on_click(act(cx, SheetAct::Submit)),
+                ),
+        )
+        .into_any_element()
+}
+
+fn operation(shell: &Shell, progress: &Progress, cx: &mut Context<Shell>) -> AnyElement {
+    let palette = &shell.palette;
+    let id = progress.id;
+    let tint = if !progress.is_finished {
+        palette.accent
+    } else if progress.cancel_requested || progress.has_failures() {
+        palette.orange()
+    } else {
+        palette.green()
+    };
+    let mut steps =
+        div().id("operation-steps").flex().flex_col().gap(pt(9.0)).w_full().min_h_0().overflow_y_scroll().px(pt(20.0)).py(pt(14.0));
+    for step in &progress.steps {
+        let (glyph, ink) = match &step.status {
+            StepStatus::Pending => ("circle", palette.tertiary()),
+            StepStatus::Running => ("refresh", palette.accent),
+            StepStatus::Done => ("check", palette.green()),
+            StepStatus::Failed(_) => ("x", palette.red()),
+        };
+        let mut words = div().flex().flex_col().flex_1().min_w_0().gap(pt(2.0)).child(
+            div()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if step.status == StepStatus::Pending { palette.secondary() } else { palette.text() })
+                .child(step.title.clone()),
+        );
+        if let StepStatus::Failed(problem) = &step.status {
+            words = words.child(div().text_size(pt(11.5)).text_color(palette.red()).child(problem.clone()));
+        }
+        // The last few lines the step said, as a command prints them.
+        let tail = step.log.len().saturating_sub(4);
+        for line in &step.log[tail..] {
+            words = words.child(
+                div().truncate().font_family(crate::terminal::FONT).text_size(pt(11.0)).text_color(palette.tertiary()).child(line.clone()),
+            );
+        }
+        steps = steps.child(
+            div()
+                .flex()
+                .items_start()
+                .gap(pt(9.0))
+                .w_full()
+                .child(div().pt(pt(3.0)).child(icon(glyph).size(pt(11.0)).text_color(ink)))
+                .child(words),
+        );
+    }
+    let mut buttons = foot(palette).child(div().flex_1());
+    if progress.is_finished {
+        let made = progress.pod.is_some();
+        buttons = buttons.child(pill_button(palette, "operation-done", None, "Done", !made).on_click(act(cx, SheetAct::Clear(id))));
+        if made {
+            buttons =
+                buttons.child(pill_button(palette, "operation-open", Some("box"), "Open Pod", true).on_click(act(cx, SheetAct::OpenMade)));
+        }
+    } else {
+        buttons = buttons
+            .child(
+                pill_button(palette, "operation-abort", None, if progress.cancel_requested { "Aborting…" } else { "Abort" }, false)
+                    .text_color(palette.red())
+                    .on_click(act(cx, SheetAct::Abort(id))),
+            )
+            .child(pill_button(palette, "operation-hide", None, "Hide", true).on_click(act(cx, SheetAct::HideOperation)));
+    }
+    card(palette, "sheet-operation", 500.0)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap(pt(4.0))
+                .w_full()
+                .px(pt(20.0))
+                .pt(pt(18.0))
+                .child(div().text_size(pt(16.0)).font_weight(FontWeight::SEMIBOLD).child(progress.headline()))
+                .child(div().truncate().text_size(pt(12.5)).text_color(palette.secondary()).child(progress.subject.clone()))
+                .child(
+                    div()
+                        .mt(pt(8.0))
+                        .w_full()
+                        .h(pt(4.0))
+                        .rounded_full()
+                        .bg(palette.primary(0.1))
+                        .child(div().h_full().rounded_full().bg(tint).w(gpui::relative(progress.fraction() as f32))),
+                ),
+        )
+        .child(steps)
+        .child(buttons)
+        .into_any_element()
+}
+
+/// The sheet on show, over the dimmed window.
+pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
+    let content = match shell.sheet.as_ref()? {
+        Sheet::NewPod(sheet) => new_pod(shell, sheet, cx),
+        Sheet::DeletePod(sheet) => delete_pod(shell, sheet, cx),
+        Sheet::Operation => operation(shell, &shell.operations.shown()?, cx),
+    };
+    Some(
+        div()
+            .id("sheet-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(gpui::black().opacity(if shell.palette.dark { 0.45 } else { 0.25 }))
+            .child(content)
+            .into_any_element(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_are_said_in_the_unit_that_fits() {
+        assert_eq!(bytes(512), "512 bytes");
+        assert_eq!(bytes(1_500), "1.5 KB");
+        assert_eq!(bytes(250_000_000), "250 MB");
+        assert_eq!(bytes(1_230_000_000), "1.2 GB");
+    }
+}

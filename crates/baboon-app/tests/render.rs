@@ -161,6 +161,39 @@ impl Driven {
         driven
     }
 
+    /// A window over a real engine: jobs run on its worker and its snapshots are applied, as
+    /// the app itself does. The engine is the test's own, over a disposable folder.
+    fn open_live(width: f32, height: f32, api: baboon_server::api::Api) -> Driven {
+        use futures::StreamExt;
+        let (store, mut updates) = baboon_app::store::Store::start(Arc::new(std::sync::Mutex::new(api)));
+        let first = futures::executor::block_on(updates.next()).unwrap();
+        let mut cx = context();
+        cx.update(baboon_app::shell::bind);
+        let window = cx
+            .open_window(size(px(width), px(height)), move |window, cx| {
+                cx.new(|cx| {
+                    let selection = Selection::new(first.snapshot.available.clone());
+                    let shell = Shell::new(first.snapshot, selection, Some(store), window, cx);
+                    cx.spawn(async move |this, cx| {
+                        while let Some(update) = updates.next().await {
+                            if this.update(cx, |shell: &mut Shell, cx| shell.apply(update.snapshot, cx)).is_err() {
+                                return;
+                            }
+                        }
+                    })
+                    .detach();
+                    let handle = shell.focus_handle(cx);
+                    window.focus(&handle, cx);
+                    shell
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let mut driven = Driven { cx, window };
+        driven.settle();
+        driven
+    }
+
     /// Changes the window's view with the app at hand, for what a test sets up after opening.
     fn update<T>(&mut self, change: impl FnOnce(&mut Shell, &mut gpui::Context<Shell>) -> T) -> T {
         let result = self.window.update(&mut self.cx, |shell, _, cx| change(shell, cx)).unwrap();
@@ -1185,6 +1218,101 @@ fn a_divider_dragged_shares_the_room_anew_and_the_layout_changes_on_release() {
     window.drag((290.0 + moved as f32, 400.0), &[(310.0, 400.0)]);
     assert_eq!(window.read(widths).0[0], 180);
     window.picture("panes-divider-dragged");
+}
+
+/// An engine over a disposable project "Demo" with repositories `api` and `web`, its agents'
+/// logs read from a disposable home.
+fn live_project(label: &str) -> (baboon_server::api::Api, std::path::PathBuf) {
+    let base = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("baboon-app-{label}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (root, home) = (base.join("proj"), base.join("home"));
+    std::fs::create_dir_all(&home).unwrap();
+    for name in ["api", "web"] {
+        let folder = root.join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        git(&folder, &["init", "-q", "-b", "main"]);
+        git(&folder, &["config", "user.email", "test@example.com"]);
+        git(&folder, &["config", "user.name", "Test"]);
+        std::fs::write(folder.join("README.md"), format!("# {name}\n")).unwrap();
+        git(&folder, &["add", "-A"]);
+        git(&folder, &["commit", "-q", "-m", "first"]);
+    }
+    let state = json!({
+        "settings": { "themeID": "cursor-dark", "headroom": { "minimumFreeDiskGB": 0 } },
+        "selectedProjectID": "11111111-1111-1111-1111-111111111111",
+        "projects": [{
+            "id": "11111111-1111-1111-1111-111111111111", "name": "Demo", "rootPath": root, "createdAt": "2026-12-18T00:00:00Z",
+            "copyEnvFiles": true, "fetchBeforeCreate": false, "worktreesSuffix": ".worktrees",
+            "repos": [{ "name": "api", "includeByDefault": true, "setupCommand": "true" }, { "name": "web", "includeByDefault": false }]
+        }],
+        "pods": []
+    });
+    std::fs::write(home.join("state.json"), serde_json::to_vec(&state).unwrap()).unwrap();
+    let mut engine = baboon_core::Engine::open(&home).unwrap();
+    engine.refresh();
+    let mut scanner = baboon_core::sessions::Scanner::new(home.clone(), Some(home.join("session-ties.json")));
+    scanner.claude_config = None;
+    scanner.codex_home = None;
+    scanner.crush_global = home.join(".local/share/crush");
+    (baboon_server::api::Api::with_scanner(engine, scanner), base)
+}
+
+#[test]
+fn a_pod_is_made_from_the_sheet_opened_and_deleted_again() {
+    use baboon_app::sheets::{DeleteChoice, Sheet, SheetAct};
+    let (api, base) = live_project("sheets");
+    let root = base.join("proj");
+    let project = Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap();
+    let mut window = Driven::open_live(1280.0, 860.0, api);
+    let act = |act: SheetAct| baboon_app::Act::Sheet(act);
+    window.run(act(SheetAct::NewPod(None)));
+    window.until("the trackers", |shell| matches!(&shell.sheet, Some(Sheet::NewPod(sheet)) if sheet.trackers.is_some()));
+    // The name writes the folder and the branch as it is typed.
+    window.type_text("fix login");
+    let fields = |shell: &Shell, cx: &gpui::App| match &shell.sheet {
+        Some(Sheet::NewPod(sheet)) => (sheet.slug.read(cx).text().to_string(), sheet.branch.read(cx).text().to_string(), sheet.repos.len()),
+        _ => Default::default(),
+    };
+    assert_eq!(window.update(move |shell, cx| fields(shell, cx)), ("fix-login".to_string(), "fix-login".to_string(), 1));
+    // The other repository too.
+    window.run(act(SheetAct::ToggleRepo("web".into())));
+    window.picture("sheet-new-pod");
+    window.run(act(SheetAct::Submit));
+    assert!(window.read(|shell| matches!(shell.sheet, Some(Sheet::Operation))));
+    window.until("the pod", |shell| shell.operations.shown().is_some_and(|progress| progress.is_finished));
+    let made = window.read(|shell| shell.operations.shown().unwrap());
+    assert_eq!(made.headline(), "Pod created", "{:?}", made.steps);
+    assert_eq!(made.steps.iter().map(|step| step.title.as_str()).collect::<Vec<_>>(), ["api", "web"]);
+    assert_eq!(made.pod, Some((project, "fix-login".to_string())));
+    for repo in ["api", "web"] {
+        assert!(root.join(format!("{repo}.worktrees/{repo}.fix-login/README.md")).exists(), "{repo}'s worktree");
+    }
+    window.until("the pod in the picture", move |shell| shell.pod(project, "fix-login").is_some());
+    window.picture("sheet-operation-done");
+    // Open Pod is what the finished sheet offers first.
+    window.run(act(SheetAct::OpenMade));
+    assert!(window.read(|shell| shell.sheet.is_none()));
+    assert_eq!(window.read(|shell| shell.selection.workbench.clone()), Some(Target::Pod { project_id: project, slug: "fix-login".into() }));
+    assert!(window.read(|shell| shell.operations.list().is_empty()));
+
+    // Deleting: what would go is listed first, then it goes — its branches with it when asked.
+    std::fs::write(root.join("api.worktrees/api.fix-login/notes.txt"), "unsaved\n").unwrap();
+    window.run(baboon_app::Act::Refresh);
+    window.run(act(SheetAct::DeletePod { project, slug: "fix-login".into() }));
+    window.until("what runs there", |shell| matches!(&shell.sheet, Some(Sheet::DeletePod(sheet)) if sheet.preview.is_some()));
+    window.run(act(SheetAct::Toggle(DeleteChoice::Branches)));
+    window.picture("sheet-delete-pod");
+    window.run(act(SheetAct::Submit));
+    window.until("the pod to go", |shell| shell.operations.shown().is_some_and(|progress| progress.is_finished));
+    let gone = window.read(|shell| shell.operations.shown().unwrap());
+    assert_eq!(gone.headline(), "Pod deleted", "{:?}", gone.steps);
+    assert!(!root.join("api.worktrees/api.fix-login").exists());
+    assert_eq!(git(&root.join("api"), &["branch", "--list", "fix-login"]).trim(), "");
+    window.run(act(SheetAct::Clear(gone.id)));
+    assert!(window.read(|shell| shell.sheet.is_none()));
+    window.until("the pod out of the picture", move |shell| shell.pod(project, "fix-login").is_none());
+    drop(window);
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 fn render(name: &str, width: f32, height: f32, snapshot: Snapshot, prepare: impl FnOnce(&mut Shell) + 'static) {

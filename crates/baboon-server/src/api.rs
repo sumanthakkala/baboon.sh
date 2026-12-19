@@ -71,6 +71,19 @@ pub struct Api {
 
 type Args = Map<String, Value>;
 
+/// What the delete sheet lists before anything goes.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DeletePreview {
+    pub running: Vec<baboon_core::stopping::RunningThing>,
+    /// The session logs written in the pod's own worktrees, and their size.
+    pub logs: usize,
+    pub log_bytes: u64,
+    /// The pods spun off from this one: slug and name.
+    pub nested: Vec<(String, String)>,
+    /// The worktrees another agent holds a lock on, each with the tool holding it.
+    pub held: Vec<String>,
+}
+
 fn text<'a>(args: &'a Args, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty())
 }
@@ -342,7 +355,7 @@ impl Api {
 
     /// A tracker's tickets: the caller's open ones for an empty query, else a search (an
     /// identifier finds that one ticket).
-    fn tickets(&mut self, tracker: &str, query: &str) -> Result<Vec<IssueRef>, String> {
+    pub fn tickets(&mut self, tracker: &str, query: &str) -> Result<Vec<IssueRef>, String> {
         let query = query.trim();
         let found = if tracker == "jira" {
             let jira = self.jira();
@@ -389,6 +402,38 @@ impl Api {
     }
 
     /// The agents whose logs are read: every one, unless switched off in Settings.
+    /// The ticket trackers that are connected, by the name `tickets` takes.
+    pub fn trackers(&mut self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.linear().is_configured() {
+            out.push("linear");
+        }
+        if self.jira().is_configured() {
+            out.push("jira");
+        }
+        out
+    }
+
+    /// What deleting a pod would end and take, read fresh: the process table, the agents
+    /// holding its folders, the pods spun off from it and the session logs written in it.
+    pub fn delete_preview(&mut self, pod: &Pod) -> DeletePreview {
+        let nested = self.nested_pods(pod);
+        let mut paths = pod.member_paths();
+        let own = paths.len();
+        paths.extend(nested.iter().flat_map(|each| each.member_paths()));
+        let running = baboon_core::stopping::running_things(&paths, &baboon_core::process::scan(&paths));
+        let providers = self.enabled_providers();
+        let logs = self.scanner.session_logs(&paths[..own], &providers);
+        let held = self.locked_members(pod);
+        DeletePreview {
+            running,
+            logs: logs.count(),
+            log_bytes: logs.bytes(),
+            nested: nested.iter().map(|each| (each.slug.clone(), each.name())).collect(),
+            held,
+        }
+    }
+
     fn enabled_providers(&self) -> Vec<Provider> {
         let off: Vec<&str> = self
             .engine
@@ -850,6 +895,12 @@ impl Api {
     // MARK: Tools
 
     fn create_pod(&mut self, args: &Args) -> Result<Value, String> {
+        self.create_pod_logged(args, &baboon_core::operations::Log::silent())
+    }
+
+    /// `create_pod` as an operation the window shows: each repository's step is written to
+    /// `log` as it happens, and the pod it makes is named there for the sheet's Open Pod.
+    pub fn create_pod_logged(&mut self, args: &Args, log: &baboon_core::operations::Log) -> Result<Value, String> {
         self.engine.select_project_if_needed(text(args, "project"))?;
         let project = self.engine.selected_project().cloned().ok_or("no project configured in Baboon.sh")?;
         let mut warnings: Vec<String> = Vec::new();
@@ -916,8 +967,9 @@ impl Api {
 
         let request =
             PodRequest { slug: slug.clone(), name, branch, issues, repos, base_branch: text(args, "base").unwrap_or("").to_string() };
-        let steps = self.engine.create_pod(project.id, &request);
+        let steps = self.engine.create_pod_logged(project.id, &request, log);
         let paths = self.engine.pod(&slug).ok_or_else(|| Self::not_created(&steps))?.member_paths();
+        log.set_pod(project.id, &slug);
         if flag(args, "open", false) {
             warnings.extend(self.open_when_asked(&paths));
         }

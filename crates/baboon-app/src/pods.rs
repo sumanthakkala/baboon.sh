@@ -51,7 +51,11 @@ pub fn page(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div 
             "grid",
             "No pods yet",
             "A pod is a set of worktrees, one per repository, for a single task or ticket. Existing worktrees under <repo>.worktrees/ show up here on their own.",
-            Some(pill_button(palette, "empty-new-pod", Some("plus"), "New Pod…", true).into_any_element()),
+            Some(
+                pill_button(palette, "empty-new-pod", Some("plus"), "New Pod…", true)
+                    .on_click(cx.listener(|this, _, window, cx| this.run(Act::Sheet(crate::sheets::SheetAct::NewPod(None)), window, cx)))
+                    .into_any_element(),
+            ),
         ));
     } else if groups.is_empty() {
         content = content.child(
@@ -181,7 +185,10 @@ fn scope_bar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         .child(div().text_size(pt(10.5)).text_color(palette.secondary()).child(caption))
         .child(div().flex_1())
         .when(snapshot.kind != PodKind::Routines, |this| this.child(sort))
-        .child(pill_button(palette, "new-pod", Some("plus"), "New Pod", true))
+        .child(
+            pill_button(palette, "new-pod", Some("plus"), "New Pod", true)
+                .on_click(cx.listener(|this, _, window, cx| this.run(Act::Sheet(crate::sheets::SheetAct::NewPod(None)), window, cx))),
+        )
 }
 
 /// One project's group when every project is showing: a faint rounded field with a hairline
@@ -272,7 +279,10 @@ fn project_section(shell: &Shell, project: &Project, detail: &str, current: bool
                 .cursor_pointer()
                 .hover(|style| style.bg(palette.primary(0.08)))
                 .child(icon("plus").size(pt(11.0)).text_color(palette.accent))
-                .child("New Pod"),
+                .child("New Pod")
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.run(Act::Sheet(crate::sheets::SheetAct::NewPod(Some(id))), window, cx)),
+                ),
         );
     div()
         .flex()
@@ -532,6 +542,8 @@ fn pod_menu(project: uuid::Uuid, slug: &str, pinned: bool) -> Vec<MenuItem> {
         MenuItem::action("Open Workbench", Act::OpenPod { project, slug: slug.to_string() }),
         MenuItem::Separator,
         MenuItem::action(if pinned { "Unpin" } else { "Pin to Top" }, Act::TogglePin { project, slug: slug.to_string() }),
+        MenuItem::Separator,
+        MenuItem::action("Delete Pod…", Act::Sheet(crate::sheets::SheetAct::DeletePod { project, slug: slug.to_string() })),
     ]
 }
 
