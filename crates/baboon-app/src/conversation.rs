@@ -681,6 +681,17 @@ fn head(shell: &Shell, session: &Session, cx: &mut Context<Shell>) -> Div {
         // How full the context is now, and what filling it has cost: each opens its account.
         .children(crate::indicators::context_button(shell, session, cx))
         .children(crate::indicators::spend_button(shell, session, cx))
+        // What else can be done with the session: moved out, continued here, deleted.
+        .child({
+            use crate::tip::Tipped;
+            let about = session.clone();
+            crate::controls::icon_button(palette, "session-more", "more", 14.0).tip(palette, "More").on_click(cx.listener(
+                move |this, _, window, cx| {
+                    let items = crate::session_acts::menu(&about);
+                    this.open_menu(window.mouse_position(), items, cx);
+                },
+            ))
+        })
 }
 
 /// The conversation of the session a page is about.

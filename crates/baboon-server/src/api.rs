@@ -30,6 +30,14 @@ static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
     list.as_array().cloned().expect("tools.json is a list")
 });
 
+/// A command handed to a terminal app: which app, and the command itself when the app could
+/// only be opened in the folder, for the clipboard.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Launched {
+    pub app: String,
+    pub copy: Option<String>,
+}
+
 pub struct Api {
     pub engine: Engine,
     /// Reads the agents' own logs; its caches live as long as the server.
@@ -67,6 +75,10 @@ pub struct Api {
     github_stored: Option<Option<String>>,
     /// The terminal apps to offer in place of the ones installed: a test's made-up list.
     pub terminals: Option<Vec<terminals::TerminalApp>>,
+    /// Whether a command is really handed to a terminal app; only the app itself says so.
+    pub launches_commands: bool,
+    /// What was handed to a terminal app, or would have been: the command, the folder, the app.
+    pub launched: Vec<(String, String, String)>,
     /// Cursor and its windows; `None` where the desktop is left alone.
     cursor: Option<Controller<Ax>>,
     windows_read: Option<Instant>,
@@ -232,6 +244,8 @@ impl Api {
             sessions: HashMap::new(),
             activity: HashMap::new(),
             scanned: None,
+            launches_commands: false,
+            launched: Vec::new(),
             attention: Default::default(),
             watching: Default::default(),
             alerts: Vec::new(),
@@ -536,6 +550,13 @@ impl Api {
             self.refresh_windows(true);
         }
         Ok(app.name)
+    }
+
+    /// Keeps a terminal app as the one to use from now on.
+    pub fn keep_default_terminal(&mut self, bundle_id: &str) {
+        if let Some(app) = self.installed_terminals().into_iter().find(|app| app.bundle_id == bundle_id) {
+            self.engine.set_default_terminal(Some(&app));
+        }
     }
 
     /// Whether each tracker has what it needs to be asked, and the Jira site as kept.
@@ -1216,8 +1237,189 @@ impl Api {
         notices
     }
 
+    /// The session with this key, wherever the last scan found it.
+    pub fn session(&self, key: &str) -> Option<Session> {
+        let mut paths: Vec<&String> = self.sessions.keys().collect();
+        paths.sort();
+        paths.into_iter().flat_map(|path| &self.sessions[path]).find(|session| session.id() == key).cloned()
+    }
+
+    /// The sessions running in a hosted terminal, by key.
+    fn sessions_in_terminal(&self, id: &str) -> Vec<String> {
+        let hosted =
+            |session: &&Session| matches!(&session.host, Some(Host::Baboon { terminal_id, .. }) if terminal_id.eq_ignore_ascii_case(id));
+        self.sessions.values().flatten().filter(hosted).map(Session::id).collect()
+    }
+
+    /// The user is ending these themselves: their stopping is not news, and a mark on one of
+    /// them has nothing left to say.
+    fn quiet(&mut self, sessions: &[String]) {
+        self.attention.suppress(sessions, baboon_core::time::now_seconds(), 25.0);
+        for id in sessions {
+            self.attention.clear(id);
+        }
+    }
+
+    /// What deleting one session would take, said before it is asked: a title and the detail.
+    /// Refused for a session still running — its CLI holds the log open and would go on
+    /// writing to a file with no name — and for one whose transcript has already gone.
+    pub fn session_deletion_offer(&self, key: &str) -> Result<(String, String), String> {
+        let session = self.session(key).ok_or("That session is no longer listed.")?;
+        let name = session.provider.title();
+        if session.state.is_live() {
+            return Err(format!(
+                "{name} is still running this session. Close its terminal, or let it finish, and its transcript can be deleted then."
+            ));
+        }
+        let title = if session.title.is_empty() { "Untitled session".to_string() } else { session.title.clone() };
+        let item = self.scanner.session_log(&session).ok_or_else(|| format!("There is no transcript on disk for “{title}” any more."))?;
+        let beside = item.paths.len().saturating_sub(1).max(item.crush_sessions.len().saturating_sub(1));
+        let size = baboon_core::sessions::short_byte_count(item.bytes);
+        let (verb, taken) = if beside == 0 { ("is", String::new()) } else { ("are", beside.to_string()) };
+        let detail = if session.provider == baboon_core::process::Provider::Crush {
+            let with = match beside {
+                0 => String::new(),
+                1 => " and the sub-agent session it ran".to_string(),
+                _ => format!(" and the {taken} sub-agent sessions it ran"),
+            };
+            format!(
+                "The session{with} — {size} of its project's Crush database — {verb} deleted with `crush session delete`. The session cannot be read or continued afterwards, and this cannot be undone. The project's other sessions, and Crush's settings and credentials, are not touched."
+            )
+        } else {
+            let with = match beside {
+                0 => String::new(),
+                1 => " and the folder beside it".to_string(),
+                _ => format!(" and the {taken} folders beside it"),
+            };
+            format!(
+                "Its {name} transcript{with} — {size} — {verb} removed from disk. The session cannot be read or continued afterwards, and this cannot be undone. Nothing else of {name}'s is touched: not its memory, its settings, its credentials or its command history."
+            )
+        };
+        Ok((format!("Delete “{title}”?"), detail))
+    }
+
+    /// Takes one session's files away and leaves nothing pointing at them: its mark, any pane
+    /// on its conversation, every cached read of the files. The scan that follows takes its
+    /// row away. Never for a session still running.
+    pub fn delete_session(&mut self, key: &str) -> Result<(), String> {
+        self.refresh_activity(true);
+        self.session_deletion_offer(key)?;
+        let session = self.session(key).ok_or("That session is no longer listed.")?;
+        let item = self.scanner.session_log(&session).ok_or("There is no transcript on disk for that session any more.")?;
+        self.quiet(&[key.to_string()]);
+        let done = self.scanner.delete_session_logs(&SessionLogSet { items: vec![item] });
+        let gone = Page::Agent { id: key.to_string() };
+        let mut window = self.window();
+        window.replace_pages(|page| if *page == gone { Page::Overview } else { page.clone() });
+        self.keep_window(window);
+        self.refresh_activity(true);
+        if done.failures.is_empty() {
+            Ok(())
+        } else {
+            Err(done.failures.join("\n"))
+        }
+    }
+
+    /// Ends a session where it runs (another window) and continues it in a terminal here.
+    /// Attaching to another window's terminal is not possible; stopping the CLI there — it
+    /// saves its conversation on the way out — and resuming that conversation here is. Only
+    /// that one process is signalled: TERM, eight seconds to go, then KILL.
+    pub fn continue_here(&mut self, key: &str) -> Result<Option<Page>, String> {
+        let mut session = self.session(key).ok_or("That session is no longer listed.")?;
+        self.quiet(&[key.to_string()]);
+        if let Some(Host::External { pid }) = session.host.clone() {
+            let alive = || unsafe { libc::kill(pid, 0) } == 0;
+            unsafe { libc::kill(pid, libc::SIGTERM) };
+            let deadline = Instant::now() + std::time::Duration::from_secs(8);
+            while alive() && Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            if alive() {
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+                std::thread::sleep(std::time::Duration::from_millis(400));
+            }
+            session.state = baboon_core::sessions::State::Ended;
+            session.host = None;
+        }
+        use baboon_core::hosting::Resume;
+        let terminal = match self.hosting.resume(&session) {
+            Resume::Showing(id) | Resume::Typed(id) | Resume::Opened(id) => id,
+            Resume::Refused(why) => return Err(why),
+        };
+        self.hosting.take_shown();
+        self.scanned = None;
+        self.refresh_activity(true);
+        Ok(Uuid::parse_str(&terminal).ok().map(|id| Page::Terminal { id }))
+    }
+
+    /// Hands `command` at `cwd` to the terminal app chosen. `Ok(None)` when there is no default
+    /// to hand it to: the window asks which. A terminal that cannot be handed a command has
+    /// its folder opened, and the command comes back to be put on the clipboard.
+    pub fn launch_in_terminal(&mut self, command: &str, cwd: &str, bundle_id: Option<&str>) -> Result<Option<Launched>, String> {
+        let installed = self.installed_terminals();
+        if installed.is_empty() {
+            return Err("No terminal application was found on this Mac.".into());
+        }
+        let app = match bundle_id {
+            Some(id) => installed.into_iter().find(|app| app.bundle_id == id).ok_or("That terminal is no longer installed.")?,
+            None => match self.engine.default_terminal(&installed) {
+                Some(app) => app,
+                None => return Ok(None),
+            },
+        };
+        self.launched.push((command.to_string(), cwd.to_string(), app.bundle_id.clone()));
+        let outcome = if self.launches_commands { terminals::launch(command, cwd, &app, |_| {})? } else { terminals::Outcome::Launched };
+        self.refresh_windows(true);
+        Ok(Some(Launched { app: app.name, copy: (outcome == terminals::Outcome::CopiedCommand).then(|| command.to_string()) }))
+    }
+
+    /// What moving a session to the user's terminal app runs there, and where. A session in a
+    /// terminal here is handed over — the CLI cannot run twice on one session — and its page
+    /// becomes the conversation; one running in another window already is refused.
+    pub fn pop_out_session(&mut self, key: &str) -> Result<(String, String), String> {
+        let session = self.session(key).ok_or("That session is no longer listed.")?;
+        let hosted = match &session.host {
+            Some(Host::Baboon { terminal_id, .. }) => Some(terminal_id.clone()),
+            _ => None,
+        };
+        if session.state.is_live() && hosted.is_none() {
+            return Err(format!("{} is running this session in another window already.", session.provider.title()));
+        }
+        if let Some(terminal) = hosted {
+            self.quiet(&[key.to_string()]);
+            self.hosting.close(&terminal);
+            self.scanned = None;
+            if let Ok(id) = Uuid::parse_str(&terminal) {
+                let (gone, instead) = (Page::Terminal { id }, Page::Agent { id: key.to_string() });
+                let mut window = self.window();
+                window.replace_pages(|page| if *page == gone { instead.clone() } else { page.clone() });
+                self.keep_window(window);
+            }
+        }
+        Ok((session.resume_command(), session.cwd.clone()))
+    }
+
+    /// Moves a hosted terminal's job to the terminal app: an agent's command to run there, or
+    /// none for a plain shell, whose folder is simply opened. The hosted one closes.
+    pub fn pop_out_terminal(&mut self, id: &str) -> Option<(Option<String>, String)> {
+        let sessions = self.sessions_in_terminal(id);
+        self.quiet(&sessions);
+        let out = self.hosting.pop_out(id)?;
+        self.scanned = None;
+        if let Ok(id) = Uuid::parse_str(id) {
+            let gone = Page::Terminal { id };
+            let mut window = self.window();
+            window.replace_pages(|page| if *page == gone { Page::Overview } else { page.clone() });
+            self.keep_window(window);
+        }
+        Some(out)
+    }
+
     /// Closes a hosted terminal: its page gives way to the Overview wherever it showed.
     pub fn close_terminal(&mut self, id: &str) {
+        // The user is ending it, so its agent stopping is not news.
+        let sessions = self.sessions_in_terminal(id);
+        self.quiet(&sessions);
         self.hosting.close(id);
         self.scanned = None;
         if let Ok(id) = Uuid::parse_str(id) {

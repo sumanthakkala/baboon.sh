@@ -39,6 +39,7 @@ fn main() {
         .with_desktop();
     // With no token pasted in Settings, GitHub's is the `gh` CLI's own sign-in.
     api.github_access.use_cli = true;
+    api.launches_commands = true;
     let selection = api.window();
     // An item in the menu bar, unless Settings says not: looked at when the app starts.
     let in_menu_bar = api.engine.setting_at(&["showInMenuBar"]).and_then(|value| value.as_bool()).unwrap_or(true);

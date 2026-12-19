@@ -25,6 +25,7 @@ fn main() {
         .with_desktop();
     // With no token pasted in Settings, GitHub's is the `gh` CLI's own sign-in.
     api.github_access.use_cli = true;
+    api.launches_commands = true;
     let server = match Server::bind(&baboon_ipc::socket_path(), api) {
         Ok(server) => server,
         Err(error) => {

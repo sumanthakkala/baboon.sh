@@ -137,6 +137,8 @@ fn fixture(theme: &str, scope: ProjectScope) -> Snapshot {
 struct Driven {
     cx: HeadlessAppContext,
     window: gpui::WindowHandle<Shell>,
+    /// The engine behind a live window; none for one opened on a made-up snapshot.
+    engine: Option<Arc<std::sync::Mutex<baboon_server::api::Api>>>,
 }
 
 impl Driven {
@@ -156,7 +158,7 @@ impl Driven {
             })
             .unwrap();
         cx.run_until_parked();
-        let mut driven = Driven { cx, window };
+        let mut driven = Driven { cx, window, engine: None };
         driven.settle();
         driven
     }
@@ -165,7 +167,8 @@ impl Driven {
     /// the app itself does. The engine is the test's own, over a disposable folder.
     fn open_live(width: f32, height: f32, api: baboon_server::api::Api) -> Driven {
         use futures::StreamExt;
-        let (store, mut updates) = baboon_app::store::Store::start(Arc::new(std::sync::Mutex::new(api)));
+        let engine = Arc::new(std::sync::Mutex::new(api));
+        let (store, mut updates) = baboon_app::store::Store::start(engine.clone());
         let first = futures::executor::block_on(updates.next()).unwrap();
         let mut cx = context();
         cx.update(baboon_app::shell::bind);
@@ -193,9 +196,17 @@ impl Driven {
             })
             .unwrap();
         cx.run_until_parked();
-        let mut driven = Driven { cx, window };
+        let mut driven = Driven { cx, window, engine: Some(engine) };
         driven.settle();
         driven
+    }
+
+    /// Reads the engine behind a live window, once the window has nothing left to do.
+    fn ask<R>(&mut self, read: impl FnOnce(&mut baboon_server::api::Api) -> R) -> R {
+        self.settle();
+        let engine = self.engine.clone().expect("a live window");
+        let mut api = engine.lock().unwrap();
+        read(&mut api)
     }
 
     /// Changes the window's view with the app at hand, for what a test sets up after opening.
@@ -4002,4 +4013,109 @@ fn the_pods_page_in_a_wild_theme_with_tabs_open_and_zoomed() {
 fn a_narrow_window_folds_the_switcher_to_glyphs() {
     let _ = Uuid::new_v4();
     render("pods-narrow", 760.0, 600.0, fixture("nord", ProjectScope::Current), |_| {});
+}
+
+/// A Claude Code log with one finished turn in a disposable home, written an hour ago.
+fn finished_claude_session(home: &std::path::Path, root: &str, id: &str, prompt: &str) -> std::path::PathBuf {
+    let folder = home.join(".claude/projects").join(baboon_core::sessions::claude_project_folder(root));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join(format!("{id}.jsonl"));
+    let lines = [
+        format!(r#"{{"type":"user","cwd":"{root}","timestamp":"2026-09-28T02:41:52Z","message":{{"content":"{prompt}"}}}}"#),
+        format!(
+            r#"{{"type":"assistant","timestamp":"2026-09-28T02:42:52.000Z","requestId":"req_{id}","message":{{"model":"claude-opus-5","stop_reason":"end_turn","content":[{{"type":"text","text":"Done, and a little padding so the log is past the size a real one always is."}}],"usage":{{"input_tokens":10,"cache_creation_input_tokens":0,"cache_read_input_tokens":1000,"output_tokens":50}}}}}}"#
+        ),
+    ];
+    std::fs::write(&file, lines.join("\n") + "\n").unwrap();
+    let at = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    std::fs::File::options().write(true).open(&file).unwrap().set_modified(at).unwrap();
+    file
+}
+
+#[test]
+fn a_session_is_deleted_after_a_question_and_moved_to_the_terminal_app_from_its_row() {
+    use baboon_app::session_acts::SessionAct;
+    use baboon_app::sheets::{Sheet, SheetAct};
+    let (mut api, base) = live_project("session-acts");
+    let (home, root) = (base.join("home"), base.join("proj/api").to_string_lossy().to_string());
+    let id = "0f0e0d0c-1111-4222-8333-444455556666";
+    let other = "0f0e0d0c-1111-4222-8333-777788889999";
+    let log = finished_claude_session(&home, &root, id, "Tidy the importer");
+    let kept = finished_claude_session(&home, &root, other, "Another piece of work");
+    // What the CLI wrote beside the transcript goes with it; its memory does not.
+    let folder = log.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(folder.join(id).join("subagents")).unwrap();
+    std::fs::write(folder.join(id).join("subagents/agent-1.jsonl"), "x".repeat(4000)).unwrap();
+    std::fs::create_dir_all(folder.join("memory")).unwrap();
+    std::fs::write(folder.join("memory/MEMORY.md"), "- kept\n").unwrap();
+    let app = |bundle: &str, name: &str| baboon_core::terminals::TerminalApp {
+        bundle_id: bundle.into(),
+        name: name.into(),
+        path: format!("/Applications/{name}.app"),
+        opens_as_tabs: false,
+    };
+    api.terminals = Some(vec![app("com.example.swift-term", "SwiftTerm"), app("com.example.plain", "Plain Terminal")]);
+    api.refresh_activity(true);
+    let key = api.session(&api.sessions_at(&root).iter().find(|one| one.session_id == id).unwrap().id()).unwrap().id();
+    // The question says what goes and how much it is; nothing has gone yet.
+    let (title, detail) = api.session_deletion_offer(&key).unwrap();
+    assert_eq!(title, "Delete “Tidy the importer”?");
+    assert!(detail.starts_with("Its Claude Code transcript and the folder beside it — "), "{detail}");
+    assert!(detail.contains("not its memory, its settings, its credentials or its command history"));
+    assert_eq!(api.session_deletion_offer("nobody"), Err("That session is no longer listed.".into()));
+
+    let mut window = Driven::open_live(1400.0, 900.0, api);
+    let wanted = key.clone();
+    window.until("the sessions are listed", move |shell| shell.session(&wanted).is_some());
+    // Its row's menu offers the terminal app and the delete.
+    let session = window.read(|shell| shell.session(&key).unwrap());
+    let titles: Vec<String> = baboon_app::session_acts::menu(&session).iter().map(|item| item.title().to_string()).collect();
+    assert_eq!(titles, ["Open in Terminal App", "Delete Session…"]);
+
+    // No default terminal yet: the chooser asks, and the command runs in the one picked.
+    window.run(baboon_app::Act::Session(SessionAct::PopOut(key.clone())));
+    window.until("the chooser is up", |shell| matches!(&shell.sheet, Some(Sheet::Terminal(chooser)) if chooser.command.is_some()));
+    window.picture("session-popout-chooser");
+    window.run(baboon_app::Act::Sheet(SheetAct::Submit));
+    window.until("the sheet is gone", |shell| shell.sheet.is_none());
+    let launched = window.ask(|api| api.launched.clone());
+    assert_eq!(launched.len(), 1);
+    // The folder is the session's own, as its log names it.
+    assert!(root.ends_with(launched[0].1.as_str()), "{}", launched[0].1);
+    assert_eq!(launched[0].2, "com.example.swift-term");
+    assert!(launched[0].0.contains(id), "{}", launched[0].0);
+    // The choice was kept: the next one goes straight there.
+    window.run(baboon_app::Act::Session(SessionAct::PopOut(key.clone())));
+    window.until("handed over again", |shell| shell.sheet.is_none());
+    let count = window.ask(|api| api.launched.len());
+    assert_eq!(count, 2);
+
+    // Deleting asks first, in a sheet; Cancel leaves everything.
+    window.run(baboon_app::Act::Open { page: baboon_core::panes::Page::Agent { id: key.clone() }, beside: false });
+    window.run(baboon_app::Act::Session(SessionAct::AskDelete(key.clone())));
+    window.until("the question is asked", |shell| matches!(&shell.sheet, Some(Sheet::Question(question)) if question.destructive));
+    window.picture("session-delete-question");
+    window.run(baboon_app::Act::Sheet(SheetAct::Dismiss));
+    assert!(log.exists() && window.read(|shell| shell.sheet.is_none()));
+    window.run(baboon_app::Act::Session(SessionAct::AskDelete(key.clone())));
+    window.until("the question is asked", |shell| matches!(&shell.sheet, Some(Sheet::Question(_))));
+    window.run(baboon_app::Act::Sheet(SheetAct::Submit));
+    let gone = key.clone();
+    window.until("the session is gone", move |shell| shell.session(&gone).is_none());
+    assert!(!log.exists() && !folder.join(id).exists(), "the transcript and its folder go");
+    assert!(kept.exists() && folder.join("memory/MEMORY.md").exists(), "another session and the memory stay");
+    // No pane is left on a conversation that is not there.
+    let pages = window.read(|shell| shell.selection.layout_for(None).focused_page());
+    assert_ne!(pages, baboon_core::panes::Page::Agent { id: key.clone() });
+    // Asking about one that has gone says so, as a message with one button.
+    window.run(baboon_app::Act::Session(SessionAct::AskDelete(key.clone())));
+    window.until("the refusal is said", |shell| matches!(&shell.sheet, Some(Sheet::Question(question)) if question.act.is_none()));
+    assert_eq!(
+        window.read(|shell| match &shell.sheet {
+            Some(Sheet::Question(question)) => question.title.clone(),
+            _ => String::new(),
+        }),
+        "That session is no longer listed."
+    );
+    let _ = std::fs::remove_dir_all(base);
 }

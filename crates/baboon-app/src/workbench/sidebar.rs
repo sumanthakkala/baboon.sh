@@ -924,6 +924,9 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                         MenuItem::action("Open to the Side", Act::Open { page: menu_page.clone(), beside: true }),
                         MenuItem::Separator,
                         MenuItem::action("Resume in a Terminal", Act::Resume { path: menu_path.clone(), session: menu_key.clone() }),
+                        MenuItem::action("Open in Terminal App", Act::Session(crate::session_acts::SessionAct::PopOut(menu_key.clone()))),
+                        MenuItem::Separator,
+                        MenuItem::action("Delete Session…", Act::Session(crate::session_acts::SessionAct::AskDelete(menu_key.clone()))),
                     ];
                     this.open_menu(window.mouse_position(), items, cx);
                 }),
@@ -1014,8 +1017,18 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                             items.push(MenuItem::action(format!("Open {} to the Side", face.title()), Act::Open { page, beside: true }));
                         }
                     }
-                    if let Some(id) = &terminal {
+                    if let Some(session) = &menu_item.session {
                         items.push(MenuItem::Separator);
+                        items.extend(crate::session_acts::menu(session));
+                    }
+                    if let Some(id) = &terminal {
+                        if menu_item.session.is_none() {
+                            items.push(MenuItem::Separator);
+                            items.push(MenuItem::action(
+                                "Move to Terminal App",
+                                Act::Session(crate::session_acts::SessionAct::PopOutTerminal(id.clone())),
+                            ));
+                        }
                         items.push(MenuItem::action("Close Terminal", Act::CloseTerminal(id.clone())));
                     }
                     if !items.is_empty() {

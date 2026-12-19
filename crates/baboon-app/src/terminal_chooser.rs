@@ -32,6 +32,8 @@ pub enum TerminalAct {
 }
 
 pub struct Chooser {
+    /// A command to run there, at the first folder; none opens the folders.
+    pub command: Option<String>,
     pub paths: Vec<String>,
     pub apps: Vec<TerminalApp>,
     pub default: Option<String>,
@@ -75,12 +77,24 @@ pub fn menu(shell: &Shell, root: &str) -> Vec<MenuItem> {
 
 impl Shell {
     fn show_chooser(&mut self, paths: Vec<String>, choices: TerminalChoices, cx: &mut Context<Self>) {
+        self.show_chooser_for(paths, None, choices, cx);
+    }
+
+    /// The chooser, for folders to open or for a command to run in the first of them.
+    pub(crate) fn show_chooser_for(
+        &mut self,
+        paths: Vec<String>,
+        command: Option<String>,
+        choices: TerminalChoices,
+        cx: &mut Context<Self>,
+    ) {
         let selected = choices
             .default
             .as_ref()
             .and_then(|default| choices.apps.iter().position(|app| &app.bundle_id == default))
             .or((!choices.apps.is_empty()).then_some(0));
-        self.sheet = Some(Sheet::Terminal(Chooser { paths, apps: choices.apps, default: choices.default, selected, make_default: true }));
+        self.sheet =
+            Some(Sheet::Terminal(Chooser { command, paths, apps: choices.apps, default: choices.default, selected, make_default: true }));
         cx.notify();
     }
 
@@ -143,8 +157,19 @@ impl Shell {
                 let Some(Sheet::Terminal(chooser)) = &self.sheet else { return };
                 let Some(app) = chooser.selected.and_then(|index| chooser.apps.get(index)) else { return };
                 let (paths, bundle_id, make_default) = (chooser.paths.clone(), app.bundle_id.clone(), chooser.make_default);
+                let command = chooser.command.clone();
                 self.sheet = None;
-                self.open_terminals(paths, bundle_id, make_default, cx);
+                match (command, paths.first().cloned()) {
+                    // A command was waiting on the choice: it runs there, and the choice is kept.
+                    (Some(command), Some(cwd)) => {
+                        if make_default {
+                            let chosen = bundle_id.clone();
+                            self.ask(move |api| api.keep_default_terminal(&chosen));
+                        }
+                        self.session_act(crate::session_acts::SessionAct::Launch { command, cwd, bundle_id: Some(bundle_id) }, cx);
+                    }
+                    _ => self.open_terminals(paths, bundle_id, make_default, cx),
+                }
             }
         }
         cx.notify();

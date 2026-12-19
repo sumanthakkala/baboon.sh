@@ -85,6 +85,18 @@ pub enum Sheet {
     Operation,
     /// Which terminal app to open folders in.
     Terminal(crate::terminal_chooser::Chooser),
+    /// A question before something is done, or a plain message with nothing to decide.
+    Question(Question),
+}
+
+/// What is asked, and what Return does about it. With no act it is a message: one button.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Question {
+    pub title: String,
+    pub detail: String,
+    pub confirm: String,
+    pub destructive: bool,
+    pub act: Option<Act>,
 }
 
 pub struct NewPod {
@@ -479,6 +491,14 @@ impl Shell {
                 Some(Sheet::NewPod(_)) => self.create_pod(cx),
                 Some(Sheet::DeletePod(_)) => self.delete_pod(cx),
                 Some(Sheet::Terminal(_)) => self.terminal_act(crate::terminal_chooser::TerminalAct::Open, cx),
+                Some(Sheet::Question(question)) => {
+                    let act = question.act.clone();
+                    self.sheet = None;
+                    window.focus(&self.focus_handle(cx), cx);
+                    if let Some(act) = act {
+                        self.run(act, window, cx);
+                    }
+                }
                 _ => {}
             },
             SheetAct::ToggleRepo(name) => {
@@ -1200,6 +1220,33 @@ fn operation(shell: &Shell, progress: &Progress, cx: &mut Context<Shell>) -> Any
         .into_any_element()
 }
 
+fn question_view(shell: &Shell, question: &Question, cx: &mut Context<Shell>) -> AnyElement {
+    let palette = &shell.palette;
+    let mut text = div().flex().flex_col().gap(pt(10.0)).w_full().p(pt(20.0));
+    // A message can carry a command on lines of its own: each line is kept.
+    for (index, line) in question.title.lines().enumerate() {
+        text = text.child(if index == 0 {
+            div().text_size(pt(15.0)).font_weight(FontWeight::SEMIBOLD).child(line.to_string())
+        } else {
+            div().text_size(pt(12.0)).font_family(crate::terminal::FONT).text_color(palette.secondary()).child(line.to_string())
+        });
+    }
+    if !question.detail.is_empty() {
+        text = text.child(div().text_size(pt(12.5)).text_color(palette.secondary()).child(question.detail.clone()));
+    }
+    let mut buttons = foot(palette).child(div().flex_1());
+    if question.act.is_some() {
+        buttons = buttons.child(
+            pill_button(palette, "sheet-cancel", None, "Cancel", false)
+                .on_click(cx.listener(|this, _, window, cx| this.run(Act::Sheet(SheetAct::Dismiss), window, cx))),
+        );
+    }
+    let confirm = pill_button(palette, "sheet-submit", None, question.confirm.clone(), true)
+        .when(question.destructive, |this| this.bg(palette.red().opacity(0.85)))
+        .on_click(cx.listener(|this, _, window, cx| this.run(Act::Sheet(SheetAct::Submit), window, cx)));
+    card(palette, "sheet-question", 460.0).child(text).child(buttons.child(confirm)).into_any_element()
+}
+
 /// The sheet on show, over the dimmed window.
 pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
     let content = match shell.sheet.as_ref()? {
@@ -1207,6 +1254,7 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
         Sheet::DeletePod(sheet) => delete_pod(shell, sheet, cx),
         Sheet::Operation => operation(shell, &shell.operations.shown()?, cx),
         Sheet::Terminal(chooser) => crate::terminal_chooser::view(shell, chooser, cx),
+        Sheet::Question(question) => question_view(shell, question, cx),
     };
     Some(
         div()

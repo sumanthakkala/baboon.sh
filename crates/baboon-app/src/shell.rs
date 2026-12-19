@@ -89,6 +89,7 @@ pub enum Act {
     },
     /// Goes to what an agent did: its tab, its conversation. Seeing it clears the mark.
     OpenAttention(String),
+    Session(crate::session_acts::SessionAct),
     SelectTab(Target),
     CloseTab(Target),
     SelectProject(Uuid),
@@ -1216,6 +1217,7 @@ impl Shell {
                 self.keep_selection();
             }
             Act::OpenAttention(session) => self.open_attention(session, cx),
+            Act::Session(act) => self.session_act(act, cx),
             Act::SelectTab(target) => {
                 self.selection.activate_workbench(&target);
                 self.keep_selection();

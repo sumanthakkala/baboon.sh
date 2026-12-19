@@ -43,6 +43,7 @@ pub mod repos;
 pub mod review_pane;
 pub mod reviews;
 pub mod routines;
+pub mod session_acts;
 pub mod settings;
 pub mod sheets;
 pub mod shell;
