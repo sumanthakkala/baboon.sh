@@ -686,7 +686,10 @@ mod tests {
             text(&terminal).contains("^[[200~pasted text^[[201~") && text(&terminal).contains("^[[200~'/tmp/a file.txt' ^[[201~")
         });
         // Ctrl-C stops what runs inside and leaves the shell.
+        let prompts = text(&terminal).matches("ready> ").count();
         terminal.interrupt();
+        // The interrupt flushes what was typed and not yet read: the next line waits for the prompt.
+        wait("the prompt after Ctrl-C", Duration::from_secs(10), || text(&terminal).matches("ready> ").count() > prompts);
         terminal.type_text("echo still-$((1+1))", true);
         wait("the shell after Ctrl-C", Duration::from_secs(10), || text(&terminal).contains("still-2"));
         assert!(terminal.is_running());
