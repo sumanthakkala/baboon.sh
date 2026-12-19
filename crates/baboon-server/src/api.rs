@@ -81,6 +81,13 @@ pub struct PullRow {
     pub unseen: bool,
 }
 
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PaletteExtras {
+    pub recents: Vec<String>,
+    pub providers: Vec<(String, String)>,
+    pub terminal_name: Option<String>,
+}
+
 /// What the Review sheet opens with.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReviewOffer {
@@ -873,6 +880,30 @@ impl Api {
             self.scanned = None;
         }
         notices
+    }
+
+    // MARK: The palette
+
+    /// What the palette needs that the window does not hold: the commands used lately, the
+    /// agents switched on (raw id and title) and the terminal app a folder opens in.
+    pub fn palette_extras(&self) -> PaletteExtras {
+        PaletteExtras {
+            recents: self.engine.palette_recents(),
+            providers: self
+                .enabled_providers()
+                .into_iter()
+                .map(|provider| (provider.raw().to_string(), provider.title().to_string()))
+                .collect(),
+            terminal_name: self.engine.default_terminal(&terminals::installed()).map(|app| app.name),
+        }
+    }
+
+    /// Opens folders in Cursor, or brings the windows they already have to the front.
+    pub fn open_in_cursor(&mut self, paths: &[String]) -> Result<(), String> {
+        let open_terminal = self.engine.cursor_settings().open_terminal_on_launch;
+        self.cursor()?.open_all(paths, open_terminal)?;
+        self.refresh_windows(true);
+        Ok(())
     }
 
     // MARK: Back up and restore

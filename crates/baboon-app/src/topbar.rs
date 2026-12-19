@@ -182,7 +182,10 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
             icon_button(palette, "theme-button", "brush", 16.0)
                 .on_click(cx.listener(|this, _, window, cx| this.run(Act::CycleTheme, window, cx))),
         )
-        .child(icon_button(palette, "palette-button", "command", 16.0))
+        .child(
+            icon_button(palette, "palette-button", "command", 16.0)
+                .on_click(cx.listener(|this, _, window, cx| this.run(Act::Jump(crate::jump::JumpAct::Toggle), window, cx))),
+        )
         .child(
             icon_button(palette, "refresh-button", "refresh", 15.0)
                 .on_click(cx.listener(|this, _, window, cx| this.run(Act::Refresh, window, cx))),

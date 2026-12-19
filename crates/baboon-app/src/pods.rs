@@ -424,6 +424,7 @@ fn tile(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
     let palette = &shell.palette;
     let snapshot = &shell.snapshot;
     let (project, slug) = (pod.project_id, pod.slug.clone());
+    let member_paths: Vec<String> = pod.members.iter().map(|member| member.worktree.path.clone()).collect();
     let open_tab = shell.selection.open.iter().any(|target| matches!(target, baboon_core::panes::Target::Pod { project_id, slug } if *project_id == pod.project_id && *slug == pod.slug));
 
     let mut head = div().flex().flex_col().flex_1().min_w_0().gap(pt(6.0));
@@ -478,14 +479,20 @@ fn tile(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
                 .text_size(pt(11.5))
                 .child(pod.branch().unwrap_or_else(|| "detached HEAD".into())),
         )
-        .child(
-            icon_button(palette, SharedString::from(format!("tile-cursor-{slug}")), "code", 13.0)
-                .on_click(|_, _, cx| cx.stop_propagation()),
-        )
-        .child(
-            icon_button(palette, SharedString::from(format!("tile-terminal-{slug}")), "terminal", 13.0)
-                .on_click(|_, _, cx| cx.stop_propagation()),
-        )
+        .child(icon_button(palette, SharedString::from(format!("tile-cursor-{slug}")), "code", 13.0).on_click(cx.listener({
+            let paths = member_paths.clone();
+            move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.run(Act::OpenInCursor(paths.clone()), window, cx);
+            }
+        })))
+        .child(icon_button(palette, SharedString::from(format!("tile-terminal-{slug}")), "terminal", 13.0).on_click(cx.listener({
+            let paths = member_paths.clone();
+            move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.run(Act::OpenInTerminal(paths.clone()), window, cx);
+            }
+        })))
         .child(icon_button(palette, SharedString::from(format!("tile-more-{slug}")), "more", 14.0).on_click(cx.listener(
             move |this, _, window, cx| {
                 cx.stop_propagation();

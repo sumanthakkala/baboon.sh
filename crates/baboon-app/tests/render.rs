@@ -2597,6 +2597,65 @@ fn typing_in_the_filter_narrows_the_pods_and_escape_clears_it() {
 }
 
 #[test]
+fn jump_to_anything_finds_a_page_a_pod_a_theme_and_an_action_from_the_keys() {
+    let snapshot = fixture("cursor-dark", ProjectScope::Current);
+    let project = snapshot.projects[0].id;
+    let mut window = Driven::open(1280.0, 820.0, snapshot, |_| {});
+    let titles = |shell: &Shell| -> Vec<(String, Vec<String>)> {
+        let jump = shell.jump.as_ref().unwrap();
+        jump.listed("")
+            .into_iter()
+            .map(|(section, commands)| (section.title().to_string(), commands.iter().map(|c| c.title.clone()).collect()))
+            .collect()
+    };
+
+    // ⌘P opens it; at rest it lists where to go, the pods and the actions.
+    window.keys("cmd-p");
+    let resting = window.read(titles);
+    let heads: Vec<&str> = resting.iter().map(|(head, _)| head.as_str()).collect();
+    assert_eq!(heads, ["Go to", "Pods", "Actions"], "{resting:?}");
+    window.picture("jump");
+
+    // A page by a few letters, and Return.
+    window.type_text("burn");
+    window.picture("jump-burn");
+    window.keys("enter");
+    assert!(window.read(|shell| shell.jump.is_none()));
+    assert_eq!(window.read(|shell| shell.selection.main_view), MainView::SiliconBurn);
+
+    // A pod by its name: its Workbench opens.
+    window.keys("cmd-p");
+    window.type_text("fix login");
+    window.keys("enter");
+    assert_eq!(window.read(|shell| shell.selection.workbench.clone()), Some(Target::Pod { project_id: project, slug: "fix-login".into() }));
+
+    // In a pod the list begins with what can be done here; an action runs on the panes.
+    window.keys("cmd-p");
+    let here = window.read(titles);
+    assert_eq!(here[0].0, "This pod", "{here:?}");
+    window.picture("jump-in-a-pod");
+    window.type_text("split right");
+    window.keys("enter");
+    assert!(window.read(|shell| shell.selection.layout.is_split()));
+
+    // The arrows move the selection round the list; Esc puts the panel away and changes nothing.
+    window.keys("cmd-p");
+    window.keys("down down up");
+    assert_eq!(window.read(|shell| shell.jump.as_ref().unwrap().selected), 1);
+    window.keys("up up");
+    let count: usize = window.read(titles).iter().map(|(_, commands)| commands.len()).sum();
+    assert_eq!(window.read(|shell| shell.jump.as_ref().unwrap().selected), count - 1, "it wraps");
+    window.keys("escape");
+    assert!(window.read(|shell| shell.jump.is_none()));
+
+    // A theme by its name.
+    window.keys("cmd-p");
+    window.type_text("midnight");
+    window.keys("enter");
+    assert_eq!(window.read(|shell| shell.snapshot.theme_id.clone()), "midnight");
+}
+
+#[test]
 fn keys_zoom_switch_pages_and_walk_the_tabs() {
     let snapshot = fixture("cursor-dark", ProjectScope::Current);
     let project = snapshot.projects[0].id;

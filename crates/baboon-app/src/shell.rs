@@ -27,6 +27,7 @@ actions!(
         ZoomReset,
         Find,
         Reload,
+        Jump,
         NextTab,
         PreviousTab,
         CloseCurrentTab,
@@ -46,6 +47,7 @@ const CONTEXT: &str = "Shell";
 /// The window's own keys, bound once when the app starts.
 pub fn bind(cx: &mut App) {
     crate::input::bind(cx);
+    crate::jump::bind(cx);
     cx.bind_keys([
         KeyBinding::new("cmd-=", ZoomIn, Some(CONTEXT)),
         KeyBinding::new("cmd-+", ZoomIn, Some(CONTEXT)),
@@ -54,6 +56,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-f", Find, Some(CONTEXT)),
         KeyBinding::new("cmd-,", ShowSettings, Some(CONTEXT)),
         KeyBinding::new("cmd-r", Reload, Some(CONTEXT)),
+        KeyBinding::new("cmd-p", Jump, Some(CONTEXT)),
         KeyBinding::new("cmd-shift-]", NextTab, Some(CONTEXT)),
         KeyBinding::new("cmd-shift-[", PreviousTab, Some(CONTEXT)),
         KeyBinding::new("cmd-shift-w", CloseCurrentTab, Some(CONTEXT)),
@@ -221,6 +224,11 @@ pub enum Act {
     Review(crate::reviews::ReviewAct),
     Repo(crate::repo_sheets::RepoAct),
     Backup(crate::backup_sheets::BackupAct),
+    Jump(crate::jump::JumpAct),
+    /// Opens folders in Cursor, or brings their windows forward.
+    OpenInCursor(Vec<String>),
+    /// A window of the chosen terminal app in each folder.
+    OpenInTerminal(Vec<String>),
     StopProcess {
         pid: i32,
         force: bool,
@@ -315,6 +323,8 @@ pub struct Shell {
     pub backup_sheet: Option<crate::backup_sheets::BackupSheet>,
     /// Where a backup reads and a restore writes; none until the app, or a test, says.
     pub backup_setup: Option<crate::backup_sheets::Setup>,
+    /// Jump to Anything, while it is open.
+    pub jump: Option<crate::jump::Jump>,
     /// How many answers have been asked of the worker, how many applied, and those that
     /// came back ahead of their turn (see `ask_then`).
     pub(crate) asked: std::cell::Cell<u64>,
@@ -396,6 +406,7 @@ impl Shell {
             repo_sheet: None,
             backup_sheet: None,
             backup_setup: None,
+            jump: None,
             asked: std::cell::Cell::new(0),
             answered: 0,
             answers: std::collections::BTreeMap::new(),
@@ -815,6 +826,26 @@ impl Shell {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                 return;
             }
+            Act::Jump(act) => {
+                self.jump_act(act, window, cx);
+                return;
+            }
+            Act::OpenInCursor(paths) => {
+                if !paths.is_empty() {
+                    self.ask(move |api| {
+                        let _ = api.open_in_cursor(&paths);
+                    });
+                }
+            }
+            Act::OpenInTerminal(paths) => {
+                if !paths.is_empty() {
+                    self.ask(move |api| {
+                        let mut params = serde_json::Map::new();
+                        params.insert("paths".into(), serde_json::json!(paths));
+                        let _ = api.handle("terminal.open", &params);
+                    });
+                }
+            }
             Act::Backup(act) => {
                 self.backup_act(act, window, cx);
                 return;
@@ -1167,6 +1198,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &ZoomReset, window, cx| this.run(Act::SetZoom(1.0), window, cx)))
             .on_action(cx.listener(|this, _: &Find, window, cx| this.run(Act::FocusFilter, window, cx)))
             .on_action(cx.listener(|this, _: &Reload, window, cx| this.run(Act::Refresh, window, cx)))
+            .on_action(cx.listener(|this, _: &Jump, window, cx| this.run(Act::Jump(crate::jump::JumpAct::Toggle), window, cx)))
             .on_action(cx.listener(|this, _: &ShowSettings, window, cx| {
                 this.run(Act::Settings(crate::settings::SettingsAct::Open(None)), window, cx)
             }))
@@ -1209,6 +1241,7 @@ impl Render for Shell {
             .children(crate::reviews::overlay(self, cx))
             .children(crate::repo_sheets::overlay(self, cx))
             .children(crate::backup_sheets::overlay(self, cx))
+            .children(crate::jump::overlay(self, cx))
             .children(self.menu.as_ref().map(|menu| crate::menu::overlay(menu, &palette, cx)))
     }
 }

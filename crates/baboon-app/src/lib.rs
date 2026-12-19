@@ -18,6 +18,7 @@ pub mod graph;
 pub mod grotto;
 pub mod icons;
 pub mod input;
+pub mod jump;
 pub mod markdown;
 pub mod menu;
 pub mod pods;
