@@ -645,6 +645,8 @@ pub struct WindowPrefs {
     pub click_opens: ClickOpens,
     /// Updates are looked for when the app starts and every six hours.
     pub check_updates: bool,
+    /// A worktree's changes are a tree of folders; off, a list with each file's folder beside it.
+    pub changes_as_tree: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -683,6 +685,7 @@ impl Default for WindowPrefs {
             auto_close_log: false,
             click_opens: ClickOpens::Cursor,
             check_updates: true,
+            changes_as_tree: false,
         }
     }
 }
@@ -700,6 +703,7 @@ impl crate::engine::Engine {
             },
             auto_close_log: read("autoCloseOperationLog").and_then(Value::as_bool).unwrap_or(false),
             check_updates: read("checkForUpdatesOnLaunch").and_then(Value::as_bool).unwrap_or(true),
+            changes_as_tree: read("changesViewAsTree").and_then(Value::as_bool).unwrap_or(false),
             click_opens: match read("clickOpens").and_then(Value::as_str) {
                 Some("terminal") => ClickOpens::Terminal,
                 Some("both") => ClickOpens::Both,

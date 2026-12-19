@@ -128,7 +128,7 @@ pub struct Files {
     /// A line to go to once a file opened from a link has its editor.
     pub reveals: HashMap<String, usize>,
     reading: HashSet<String>,
-    generations: HashMap<String, u64>,
+    pub(crate) generations: HashMap<String, u64>,
     store: Arc<Mutex<FilePreviewStore>>,
 }
 

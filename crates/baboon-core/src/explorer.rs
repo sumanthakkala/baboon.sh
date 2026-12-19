@@ -54,6 +54,109 @@ impl FileTreeFold {
     }
 }
 
+impl FileTreeFold {
+    /// The glyph of what a click does from here, by the names the window's icons go by.
+    pub fn action_glyph(self) -> &'static str {
+        match self.next() {
+            FileTreeFold::Collapsed => "collapse",
+            FileTreeFold::TopLevel => "list-indent",
+            FileTreeFold::Expanded => "expand",
+        }
+    }
+
+    /// Where a tree stands, from the folders open anywhere: nothing of this worktree open,
+    /// only top-level folders, or deeper.
+    pub fn of<'a>(expanded: impl IntoIterator<Item = &'a String>, worktree_path: &str) -> FileTreeFold {
+        let prefix = format!("{worktree_path}/");
+        let mut open = expanded.into_iter().filter_map(|folder| folder.strip_prefix(&prefix)).peekable();
+        if open.peek().is_none() {
+            return FileTreeFold::Collapsed;
+        }
+        if open.any(|relative| relative.contains('/')) {
+            FileTreeFold::Expanded
+        } else {
+            FileTreeFold::TopLevel
+        }
+    }
+
+    /// The folders to open for this fold and every listing read on the way, in one walk: the
+    /// top-level folders, or every folder git does not ignore, up to `limit` of them. Reads
+    /// the disk; meant for a thread that is not the window's.
+    pub fn walk(self, worktree_path: &str, ignored: &HashSet<String>, limit: usize) -> (HashSet<String>, Vec<(String, Vec<FileEntry>)>) {
+        let prefix = format!("{worktree_path}/");
+        let mut folders: HashSet<String> = HashSet::new();
+        let mut listings: Vec<(String, Vec<FileEntry>)> = Vec::new();
+        if self == FileTreeFold::Collapsed {
+            return (folders, listings);
+        }
+        let deep = self == FileTreeFold::Expanded;
+        let mut queue = vec![worktree_path.to_string()];
+        while folders.len() < limit {
+            let Some(directory) = queue.pop() else { break };
+            let entries = files::list(&directory);
+            if directory == worktree_path || deep {
+                for entry in entries.iter().filter(|entry| entry.is_directory && !entry.is_symlink) {
+                    if files::is_ignored(&entry.path[prefix.len()..], true, ignored) {
+                        continue;
+                    }
+                    folders.insert(entry.path.clone());
+                    if deep {
+                        queue.push(entry.path.clone());
+                    }
+                }
+            }
+            listings.push((directory, entries));
+        }
+        (folders, listings)
+    }
+}
+
+/// How far the whole sidebar is unfolded, as the three states one button cycles through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidebarFold {
+    /// Some list under a repository is open.
+    Expanded,
+    /// Every repository open, every list under it folded.
+    TreesFolded,
+    /// Every repository folded.
+    Collapsed,
+}
+
+impl SidebarFold {
+    pub fn of(every_repository_folded: bool, any_list_open: bool) -> SidebarFold {
+        match (every_repository_folded, any_list_open) {
+            (true, _) => SidebarFold::Collapsed,
+            (false, true) => SidebarFold::Expanded,
+            (false, false) => SidebarFold::TreesFolded,
+        }
+    }
+
+    pub fn next(self) -> SidebarFold {
+        match self {
+            SidebarFold::Expanded => SidebarFold::TreesFolded,
+            SidebarFold::TreesFolded => SidebarFold::Collapsed,
+            SidebarFold::Collapsed => SidebarFold::Expanded,
+        }
+    }
+
+    /// What a click does from here (the glyph and the tooltip show the next state).
+    pub fn action_title(self) -> &'static str {
+        match self.next() {
+            SidebarFold::Expanded => "Expand everything",
+            SidebarFold::TreesFolded => "Fold the trees, keep every repository open",
+            SidebarFold::Collapsed => "Fold every repository",
+        }
+    }
+
+    pub fn action_glyph(self) -> &'static str {
+        match self.next() {
+            SidebarFold::Expanded => "expand",
+            SidebarFold::TreesFolded => "fold-rows",
+            SidebarFold::Collapsed => "collapse",
+        }
+    }
+}
+
 /// The name being typed for a new file or folder: the row that stands in the tree where the
 /// thing will be, with a field in it, until it is named or given up on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -215,16 +318,7 @@ impl Explorer {
 
     /// Where a worktree's tree stands: nothing open, only top-level folders open, or deeper.
     pub fn file_tree_fold(&self, worktree_path: &str) -> FileTreeFold {
-        let prefix = format!("{worktree_path}/");
-        let mut open = self.expanded_folders.iter().filter_map(|folder| folder.strip_prefix(&prefix)).peekable();
-        if open.peek().is_none() {
-            return FileTreeFold::Collapsed;
-        }
-        if open.any(|relative| relative.contains('/')) {
-            FileTreeFold::Expanded
-        } else {
-            FileTreeFold::TopLevel
-        }
+        FileTreeFold::of(&self.expanded_folders, worktree_path)
     }
 
     /// Folds the tree shut, or opens its top-level folders, or every folder git does not ignore
@@ -232,31 +326,9 @@ impl Explorer {
     pub fn set_file_tree_fold(&mut self, fold: FileTreeFold, worktree_path: &str) {
         let prefix = format!("{worktree_path}/");
         self.expanded_folders.retain(|folder| !folder.starts_with(&prefix));
-        if fold == FileTreeFold::Collapsed {
-            return;
-        }
         let none = HashSet::new();
         let ignored = self.ignored_paths.get(worktree_path).unwrap_or(&none);
-        let deep = fold == FileTreeFold::Expanded;
-        let mut folders: HashSet<String> = HashSet::new();
-        let mut listings: Vec<(String, Vec<FileEntry>)> = Vec::new();
-        let mut queue = vec![worktree_path.to_string()];
-        while folders.len() < Self::FILE_TREE_OPEN_LIMIT {
-            let Some(directory) = queue.pop() else { break };
-            let entries = files::list(&directory);
-            if directory == worktree_path || deep {
-                for entry in entries.iter().filter(|entry| entry.is_directory && !entry.is_symlink) {
-                    if files::is_ignored(&entry.path[prefix.len()..], true, ignored) {
-                        continue;
-                    }
-                    folders.insert(entry.path.clone());
-                    if deep {
-                        queue.push(entry.path.clone());
-                    }
-                }
-            }
-            listings.push((directory, entries));
-        }
+        let (folders, listings) = fold.walk(worktree_path, ignored, Self::FILE_TREE_OPEN_LIMIT);
         self.expanded_folders.extend(folders);
         self.directory_listings.extend(listings);
     }

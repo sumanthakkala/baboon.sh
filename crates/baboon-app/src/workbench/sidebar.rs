@@ -13,6 +13,7 @@ use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
 use crate::tip::Tipped;
 use baboon_core::changes::{ChangeScope, ChangedFile, DiffSide, TreeRow};
+use baboon_core::explorer::{FileTreeFold, SidebarFold};
 use baboon_core::live::{LiveItem, Origin};
 use baboon_core::models::Worktree;
 use baboon_core::panes::{Page, Target};
@@ -59,6 +60,8 @@ pub enum Item {
     },
     /// "Staged", "Changes", "On this branch": a group of the list, with how many it holds.
     ChangeGroup {
+        worktree: String,
+        side: DiffSide,
         title: &'static str,
         count: usize,
     },
@@ -74,6 +77,8 @@ pub enum Item {
         file: ChangedFile,
         side: DiffSide,
         level: usize,
+        /// Under its folder in a tree; off, in a list with its folder beside its name.
+        tree: bool,
     },
     ChangeNote(String),
     FilesHead {
@@ -277,6 +282,7 @@ fn changes_rows(shell: &Shell, worktree: &Worktree, out: &mut Vec<Item>) {
         return;
     };
     let collapsed = &shell.changes[&worktree.path].collapsed;
+    let as_tree = shell.snapshot.prefs.changes_as_tree;
     if let Some(error) = &list.error {
         out.push(Item::ChangeNote(error.clone()));
         return;
@@ -292,14 +298,26 @@ fn changes_rows(shell: &Shell, worktree: &Worktree, out: &mut Vec<Item>) {
         if files.is_empty() {
             return;
         }
-        out.push(Item::ChangeGroup { title, count: files.len() });
+        out.push(Item::ChangeGroup { worktree: worktree.path.clone(), side: side.clone(), title, count: files.len() });
+        if !as_tree {
+            out.extend(files.into_iter().map(|file| Item::ChangeFile {
+                worktree: worktree.clone(),
+                file,
+                side: side.clone(),
+                level: 0,
+                tree: false,
+            }));
+            return;
+        }
         for row in baboon_core::changes::tree_rows(&files, collapsed) {
             out.push(match row {
                 TreeRow::Folder { path, name, level } => {
                     let open = !collapsed.contains(&path);
                     Item::ChangeFolder { worktree: worktree.clone(), path, name, level, open }
                 }
-                TreeRow::File { file, level } => Item::ChangeFile { worktree: worktree.clone(), file, side: side.clone(), level },
+                TreeRow::File { file, level } => {
+                    Item::ChangeFile { worktree: worktree.clone(), file, side: side.clone(), level, tree: true }
+                }
             });
         }
     };
@@ -420,6 +438,180 @@ fn row(
         )
 }
 
+/// A hover action: a 12-point glyph on a target the full height of its row and `ACTION` wide,
+/// a grab field rather than a ring around the glyph. The act is told whether ⌥ was held.
+fn row_action(
+    palette: &Palette,
+    id: String,
+    glyph: &'static str,
+    help: impl Into<SharedString>,
+    enabled: bool,
+    act: impl Fn(bool) -> Act + 'static,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    div()
+        .id(SharedString::from(id))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .w(pt(m::ACTION))
+        .h_full()
+        .rounded(pt(5.0))
+        .when(enabled, |this| this.hover(|style| style.bg(palette.primary(0.12))))
+        .child(icon(glyph).size(pt(12.0)).text_color(if enabled { palette.secondary() } else { palette.tertiary().opacity(0.6) }))
+        .tip(palette, help)
+        .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+            // The row under the action keeps its own click.
+            cx.stop_propagation();
+            if enabled {
+                this.run(act(event.modifiers().alt), window, cx)
+            }
+        }))
+        .into_any_element()
+}
+
+/// Puts a row's actions over its trailing edge while the pointer is on the row: they take the
+/// place of the row's marker, and nothing in the row moves for them.
+fn with_actions(row: Stateful<Div>, palette: &Palette, id: &SharedString, actions: Vec<AnyElement>) -> Stateful<Div> {
+    if actions.is_empty() {
+        return row;
+    }
+    let group = SharedString::from(format!("{id}-actions"));
+    row.relative().group(group.clone()).child(
+        div()
+            .absolute()
+            .top_0()
+            .right(pt(m::EDGE))
+            .h_full()
+            .flex()
+            .items_center()
+            .rounded(pt(5.0))
+            .bg(palette.surface)
+            .opacity(0.0)
+            .group_hover(group, |style| style.opacity(1.0))
+            .children(actions),
+    )
+}
+
+/// A button of the sidebar's head, beside Overview: as tall as the row it stands next to.
+fn head_button(
+    palette: &Palette,
+    id: &'static str,
+    glyph: &'static str,
+    help: &'static str,
+    act: Act,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(pt(m::TWO_LINE_ROW))
+        .rounded(pt(m::CORNER))
+        .cursor_pointer()
+        .hover(|style| style.bg(palette.primary(0.07)))
+        .child(icon(glyph).size(pt(14.0)).text_color(palette.secondary()))
+        .tip(palette, help)
+        .on_click(cx.listener(move |this, _, window, cx| this.run(act.clone(), window, cx)))
+        .into_any_element()
+}
+
+impl Shell {
+    fn sidebar_paths(&self) -> Vec<String> {
+        let Some(target) = &self.selection.workbench else { return Vec::new() };
+        super::worktrees(&self.snapshot, target).into_iter().map(|worktree| worktree.path).collect()
+    }
+
+    /// How far the sidebar showing is unfolded: every repository folded, every list under them
+    /// folded, or something open.
+    pub fn sidebar_fold(&self) -> SidebarFold {
+        let paths = self.sidebar_paths();
+        if paths.is_empty() {
+            return SidebarFold::Expanded;
+        }
+        let folded = paths.iter().all(|path| self.folds.contains(&fold_key("collapsed", path)));
+        let open = paths.iter().any(|path| OPEN_LISTS.iter().any(|kind| self.folds.contains(&fold_key(kind, path))));
+        SidebarFold::of(folded, open)
+    }
+
+    /// Unfolds everything, or folds the lists and keeps every repository open, or folds every
+    /// repository. A list opened here is read, as one opened by its own head is.
+    pub fn set_sidebar_fold(&mut self, fold: SidebarFold, cx: &mut Context<Self>) {
+        for path in self.sidebar_paths() {
+            match fold {
+                SidebarFold::Expanded => {
+                    self.folds.remove(&fold_key("collapsed", &path));
+                    self.folds.remove(&fold_key("hosted-closed", &path));
+                    let fresh: Vec<&str> = OPEN_LISTS.iter().copied().filter(|kind| self.folds.insert(fold_key(kind, &path))).collect();
+                    if fresh.contains(&"files") {
+                        self.read_tree(&path, cx);
+                    }
+                    if fresh.contains(&"changes") || (fresh.contains(&"files") && !self.changes.contains_key(&path)) {
+                        self.load_changes(&path, cx);
+                    }
+                    if let Some(state) = self.changes.get_mut(&path) {
+                        state.collapsed.clear();
+                    }
+                }
+                SidebarFold::TreesFolded => {
+                    self.folds.remove(&fold_key("collapsed", &path));
+                    for kind in OPEN_LISTS.iter().chain(&["past-all"]) {
+                        self.folds.remove(&fold_key(kind, &path));
+                    }
+                    self.folds.insert(fold_key("hosted-closed", &path));
+                }
+                SidebarFold::Collapsed => {
+                    self.folds.insert(fold_key("collapsed", &path));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// The next of a file tree's three folds: shut, its top-level folders, every folder git
+    /// does not ignore. The folders are listed off the window's thread, in one walk, and an
+    /// answer a later click has overtaken is dropped.
+    pub fn cycle_tree_fold(&mut self, worktree: &str, cx: &mut Context<Self>) {
+        let fold = FileTreeFold::of(&self.files.expanded, worktree).next();
+        let prefix = format!("{worktree}/");
+        self.files.expanded.retain(|folder| !folder.starts_with(&prefix));
+        let generation = self.files.generations.entry(format!("fold:{worktree}")).or_default();
+        *generation += 1;
+        let generation = *generation;
+        cx.notify();
+        if fold == FileTreeFold::Collapsed {
+            return;
+        }
+        let (at, ignored) = (worktree.to_string(), self.files.ignored.get(worktree).cloned().unwrap_or_default());
+        cx.spawn(async move |this, cx| {
+            let root = at.clone();
+            let (folders, listings) = cx
+                .background_executor()
+                .spawn(async move { fold.walk(&root, &ignored, baboon_core::explorer::Explorer::FILE_TREE_OPEN_LIMIT) })
+                .await;
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                if shell.files.generations.get(&format!("fold:{at}")) != Some(&generation) {
+                    return;
+                }
+                shell.files.expanded.extend(folders);
+                for (directory, entries) in listings {
+                    if shell.files.listings.get(&directory).is_none_or(|old| **old != entries) {
+                        shell.files.listings.insert(directory, std::sync::Arc::new(entries));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+/// The lists under a repository that stay shut until opened.
+const OPEN_LISTS: [&str; 4] = ["changes", "files", "history", "elsewhere"];
+
 fn one_line(palette: &Palette, title: impl Into<SharedString>, selected: bool) -> AnyElement {
     div()
         .truncate()
@@ -459,6 +651,7 @@ pub fn sidebar(shell: &Shell, target: &Target, worktrees: &[Worktree], cx: &mut 
     let layout = shell.selection.layout_for(Some(target));
     let showing = layout.focused_page();
     let now = shell.snapshot.minute as f64 * 60.0;
+    let fold = shell.sidebar_fold();
 
     let overview = row(
         palette,
@@ -494,7 +687,25 @@ pub fn sidebar(shell: &Shell, target: &Target, worktrees: &[Worktree], cx: &mut 
         .w(pt(super::SIDEBAR_WIDTH))
         .h_full()
         .bg(palette.surface.opacity(0.6))
-        .child(div().flex().flex_none().items_center().h(pt(m::HEADER_BLOCK)).px(pt(8.0)).child(overview))
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(pt(6.0))
+                .h(pt(m::HEADER_BLOCK))
+                .px(pt(8.0))
+                .child(div().flex_1().min_w_0().child(overview))
+                .child(head_button(
+                    palette,
+                    "sidebar-refresh",
+                    "refresh",
+                    "Re-read everything here: changes, files, history, what runs, pull requests",
+                    Act::Refresh,
+                    cx,
+                ))
+                .child(head_button(palette, "sidebar-fold", fold.action_glyph(), fold.action_title(), Act::CycleSidebarFold, cx)),
+        )
         .child(crate::controls::divider(palette))
         .child(list)
 }
@@ -681,9 +892,27 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                     .into_any_element()
             });
             let path = worktree.path.clone();
-            row(
+            // View as a list or as a tree, the editor's toggle; here while the list shows.
+            let as_tree = shell.snapshot.prefs.changes_as_tree;
+            let actions = match open {
+                true => vec![row_action(
+                    palette,
+                    format!("{id}-view"),
+                    if as_tree { "list-bullet" } else { "list-indent" },
+                    if as_tree {
+                        "View as a list: every file with its folder beside it"
+                    } else {
+                        "View as a tree: files under their folders"
+                    },
+                    true,
+                    move |_| Act::SetChangesAsTree(!as_tree),
+                    cx,
+                )],
+                false => Vec::new(),
+            };
+            let built = row(
                 palette,
-                id,
+                id.clone(),
                 m::ONE_LINE_ROW,
                 1,
                 Some(open),
@@ -691,23 +920,50 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 one_line(palette, "Changes", selected),
                 trailing,
                 selected,
-            )
-            .on_click(cx.listener(move |this, _, window, cx| this.run(Act::ToggleChanges { path: path.clone() }, window, cx)))
-            .into_any_element()
+            );
+            with_actions(built, palette, &id, actions)
+                .on_click(cx.listener(move |this, _, window, cx| this.run(Act::ToggleChanges { path: path.clone() }, window, cx)))
+                .into_any_element()
         }
-        Item::ChangeGroup { title, count: files } => row(
-            palette,
-            id,
-            m::ONE_LINE_ROW,
-            2,
-            None,
-            div().into_any_element(),
-            small_caps(palette, title),
-            Some(count(palette, files)),
-            false,
-        )
-        .cursor_default()
-        .into_any_element(),
+        Item::ChangeGroup { worktree, side, title, count: files } => {
+            let actions = match side {
+                DiffSide::Staged => {
+                    vec![row_action(
+                        palette,
+                        format!("{id}-all"),
+                        "minus",
+                        "Unstage all",
+                        true,
+                        move |_| Act::UnstageAll { path: worktree.clone() },
+                        cx,
+                    )]
+                }
+                DiffSide::Unstaged => {
+                    vec![row_action(
+                        palette,
+                        format!("{id}-all"),
+                        "plus",
+                        "Stage all",
+                        true,
+                        move |_| Act::StageAll { path: worktree.clone() },
+                        cx,
+                    )]
+                }
+                _ => Vec::new(),
+            };
+            let built = row(
+                palette,
+                id.clone(),
+                m::ONE_LINE_ROW,
+                2,
+                None,
+                div().into_any_element(),
+                small_caps(palette, title),
+                Some(count(palette, files)),
+                false,
+            );
+            with_actions(built, palette, &id, actions).cursor_default().into_any_element()
+        }
         Item::ChangeNote(text) => row(
             palette,
             id,
@@ -739,7 +995,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
             }))
             .into_any_element()
         }
-        Item::ChangeFile { worktree, file, side, level } => {
+        Item::ChangeFile { worktree, file, side, level, tree } => {
             let at = worktree.path.clone();
             let picked = *showing == Page::changes(&at)
                 && shell
@@ -757,13 +1013,86 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 .text_color(if deleted { palette.secondary() } else { palette.text() })
                 .when(deleted, |this| this.line_through())
                 .font_weight(if picked { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-                .child(file.file_name().to_string())
-                .into_any_element();
+                .child(file.file_name().to_string());
+            // In a list, the folder stands beside the name, as an editor shows it.
+            let name = match (tree, file.directory()) {
+                (false, directory) if !directory.is_empty() => div()
+                    .flex()
+                    .items_center()
+                    .w_full()
+                    .min_w_0()
+                    .gap(pt(6.0))
+                    .child(name.flex_none().max_w(gpui::relative(0.7)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(pt(11.5))
+                            .text_color(palette.secondary())
+                            .child(directory.to_string()),
+                    )
+                    .into_any_element(),
+                _ => name.into_any_element(),
+            };
+            // Under the pointer the status letter gives its place to what can be done here.
+            let whole = format!("{at}/{}", file.path);
+            let mut actions = Vec::new();
+            match side {
+                DiffSide::Unstaged => {
+                    let (to, asked) = (at.clone(), file.clone());
+                    actions.push(row_action(
+                        palette,
+                        format!("{id}-discard"),
+                        "undo",
+                        if file.status == baboon_core::changes::Status::Untracked {
+                            "Delete this untracked file…"
+                        } else {
+                            "Discard the changes to this file…"
+                        },
+                        true,
+                        move |_| Act::AskDiscard { path: to.clone(), file: asked.clone() },
+                        cx,
+                    ));
+                    let (to, one) = (at.clone(), file.path.clone());
+                    actions.push(row_action(
+                        palette,
+                        format!("{id}-stage"),
+                        "plus",
+                        "Stage this file",
+                        true,
+                        move |_| Act::Stage { path: to.clone(), files: vec![one.clone()] },
+                        cx,
+                    ));
+                }
+                DiffSide::Staged => {
+                    let (to, one) = (at.clone(), file.path.clone());
+                    actions.push(row_action(
+                        palette,
+                        format!("{id}-unstage"),
+                        "minus",
+                        "Unstage this file",
+                        true,
+                        move |_| Act::Unstage { path: to.clone(), files: vec![one.clone()] },
+                        cx,
+                    ));
+                }
+                _ => {}
+            }
+            actions.push(row_action(
+                palette,
+                format!("{id}-open"),
+                "file-text",
+                "Open the whole file as it is now (⌥-click: beside the pane showing)",
+                !deleted,
+                move |beside| Act::OpenFile { path: whole.clone(), beside, keep: true },
+                cx,
+            ));
             let (click_at, click_file, click_side) = (at.clone(), file.clone(), side.clone());
             let (menu_at, menu_file, menu_side) = (at.clone(), file.clone(), side.clone());
-            row(
+            let built = row(
                 palette,
-                id,
+                id.clone(),
                 m::ONE_LINE_ROW,
                 2 + level,
                 None,
@@ -771,70 +1100,104 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 name,
                 Some(letter),
                 picked,
-            )
-            .pane_draggable(palette, Dragged::change(&at, file.clone(), side.clone()))
-            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                let beside = event.modifiers().alt;
-                this.run(
-                    Act::SelectChange { path: click_at.clone(), file: click_file.clone(), side: click_side.clone(), beside },
-                    window,
-                    cx,
+            );
+            with_actions(built, palette, &id, actions)
+                .pane_draggable(palette, Dragged::change(&at, file.clone(), side.clone()))
+                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    let beside = event.modifiers().alt;
+                    this.run(
+                        Act::SelectChange { path: click_at.clone(), file: click_file.clone(), side: click_side.clone(), beside },
+                        window,
+                        cx,
+                    )
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _, window, cx| {
+                        let select = |beside: bool| Act::SelectChange {
+                            path: menu_at.clone(),
+                            file: menu_file.clone(),
+                            side: menu_side.clone(),
+                            beside,
+                        };
+                        let mut items = vec![
+                            MenuItem::action("Open Changes", select(false)),
+                            MenuItem::action("Open Changes to the Side", select(true)),
+                            MenuItem::action(
+                                "Open File",
+                                Act::Open { page: Page::file(&format!("{}/{}", menu_at, menu_file.path)), beside: false },
+                            ),
+                        ];
+                        match menu_side {
+                            DiffSide::Staged => {
+                                items.push(MenuItem::Separator);
+                                items.push(MenuItem::action(
+                                    "Unstage",
+                                    Act::Unstage { path: menu_at.clone(), files: vec![menu_file.path.clone()] },
+                                ));
+                            }
+                            DiffSide::Unstaged => {
+                                items.push(MenuItem::Separator);
+                                items.push(MenuItem::action(
+                                    "Stage",
+                                    Act::Stage { path: menu_at.clone(), files: vec![menu_file.path.clone()] },
+                                ));
+                                let untracked = menu_file.status == baboon_core::changes::Status::Untracked;
+                                items.push(MenuItem::action(
+                                    if untracked { "Delete File…" } else { "Discard Changes…" },
+                                    Act::AskDiscard { path: menu_at.clone(), file: menu_file.clone() },
+                                ));
+                            }
+                            _ => {}
+                        }
+                        let whole = format!("{}/{}", menu_at, menu_file.path);
+                        items.push(MenuItem::Separator);
+                        if menu_file.status != baboon_core::changes::Status::Deleted {
+                            items.push(MenuItem::action("Reveal in Finder", Act::RevealInFinder(whole.clone())));
+                        }
+                        items.push(MenuItem::action("Copy Path", Act::CopyText(whole)));
+                        items.push(MenuItem::action("Copy Relative Path", Act::CopyText(menu_file.path.clone())));
+                        this.open_menu(window.mouse_position(), items, cx);
+                    }),
                 )
-            }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, _, window, cx| {
-                    let select = |beside: bool| Act::SelectChange {
-                        path: menu_at.clone(),
-                        file: menu_file.clone(),
-                        side: menu_side.clone(),
-                        beside,
-                    };
-                    let mut items = vec![
-                        MenuItem::action("Open Changes", select(false)),
-                        MenuItem::action("Open Changes to the Side", select(true)),
-                        MenuItem::action(
-                            "Open File",
-                            Act::Open { page: Page::file(&format!("{}/{}", menu_at, menu_file.path)), beside: false },
-                        ),
-                    ];
-                    match menu_side {
-                        DiffSide::Staged => {
-                            items.push(MenuItem::Separator);
-                            items.push(MenuItem::action(
-                                "Unstage",
-                                Act::Unstage { path: menu_at.clone(), files: vec![menu_file.path.clone()] },
-                            ));
-                        }
-                        DiffSide::Unstaged => {
-                            items.push(MenuItem::Separator);
-                            items
-                                .push(MenuItem::action("Stage", Act::Stage { path: menu_at.clone(), files: vec![menu_file.path.clone()] }));
-                            let untracked = menu_file.status == baboon_core::changes::Status::Untracked;
-                            items.push(MenuItem::action(
-                                if untracked { "Delete File…" } else { "Discard Changes…" },
-                                Act::AskDiscard { path: menu_at.clone(), file: menu_file.clone() },
-                            ));
-                        }
-                        _ => {}
-                    }
-                    let whole = format!("{}/{}", menu_at, menu_file.path);
-                    items.push(MenuItem::Separator);
-                    if menu_file.status != baboon_core::changes::Status::Deleted {
-                        items.push(MenuItem::action("Reveal in Finder", Act::RevealInFinder(whole.clone())));
-                    }
-                    items.push(MenuItem::action("Copy Path", Act::CopyText(whole)));
-                    items.push(MenuItem::action("Copy Relative Path", Act::CopyText(menu_file.path.clone())));
-                    this.open_menu(window.mouse_position(), items, cx);
-                }),
-            )
-            .into_any_element()
+                .into_any_element()
         }
         Item::FilesHead { worktree, open } => {
             let (path, root) = (worktree.path.clone(), worktree.path.clone());
-            row(
+            let fold = FileTreeFold::of(&shell.files.expanded, &root);
+            let (file_in, folder_in, fold_in) = (root.clone(), root.clone(), root.clone());
+            let actions = vec![
+                row_action(
+                    palette,
+                    format!("{id}-new-file"),
+                    "file-plus",
+                    format!("New file in {}", worktree.repo_name),
+                    true,
+                    move |_| Act::NewEntry { worktree: file_in.clone(), parent: file_in.clone(), directory: false },
+                    cx,
+                ),
+                row_action(
+                    palette,
+                    format!("{id}-new-folder"),
+                    "folder-plus",
+                    format!("New folder in {}", worktree.repo_name),
+                    true,
+                    move |_| Act::NewEntry { worktree: folder_in.clone(), parent: folder_in.clone(), directory: true },
+                    cx,
+                ),
+                row_action(
+                    palette,
+                    format!("{id}-fold"),
+                    fold.action_glyph(),
+                    format!("{} (click again to cycle)", fold.action_title()),
+                    true,
+                    move |_| Act::CycleTreeFold { path: fold_in.clone() },
+                    cx,
+                ),
+            ];
+            let built = row(
                 palette,
-                id,
+                id.clone(),
                 m::ONE_LINE_ROW,
                 1,
                 Some(open),
@@ -842,24 +1205,25 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 one_line(palette, "Files", false),
                 None,
                 false,
-            )
-            .on_click(cx.listener(move |this, _, window, cx| this.run(Act::ToggleFiles { path: path.clone() }, window, cx)))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, _, window, cx| {
-                    let mut items: Vec<MenuItem> = [("New File…", false), ("New Folder…", true)]
-                        .into_iter()
-                        .map(|(title, directory)| {
-                            MenuItem::action(title, Act::NewEntry { worktree: root.clone(), parent: root.clone(), directory })
-                        })
-                        .collect();
-                    items.push(MenuItem::Separator);
-                    items.push(MenuItem::action("Reveal in Finder", Act::RevealInFinder(root.clone())));
-                    items.push(MenuItem::action("Copy Path", Act::CopyText(root.clone())));
-                    this.open_menu(window.mouse_position(), items, cx);
-                }),
-            )
-            .into_any_element()
+            );
+            with_actions(built, palette, &id, actions)
+                .on_click(cx.listener(move |this, _, window, cx| this.run(Act::ToggleFiles { path: path.clone() }, window, cx)))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _, window, cx| {
+                        let mut items: Vec<MenuItem> = [("New File…", false), ("New Folder…", true)]
+                            .into_iter()
+                            .map(|(title, directory)| {
+                                MenuItem::action(title, Act::NewEntry { worktree: root.clone(), parent: root.clone(), directory })
+                            })
+                            .collect();
+                        items.push(MenuItem::Separator);
+                        items.push(MenuItem::action("Reveal in Finder", Act::RevealInFinder(root.clone())));
+                        items.push(MenuItem::action("Copy Path", Act::CopyText(root.clone())));
+                        this.open_menu(window.mouse_position(), items, cx);
+                    }),
+                )
+                .into_any_element()
         }
         Item::FileNote(text) => row(
             palette,
@@ -939,7 +1303,26 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 None => None,
             };
             let (click_at, click_path) = (at.clone(), path.clone());
-            row(palette, id, m::ONE_LINE_ROW, 2 + file.level, file.open, glyph, name, trailing, selected)
+            let actions = match is_folder && !file.ignored {
+                true => [("file-plus", "New file in", false), ("folder-plus", "New folder in", true)]
+                    .into_iter()
+                    .map(|(glyph, words, directory)| {
+                        let (root, parent) = (at.clone(), path.clone());
+                        row_action(
+                            palette,
+                            format!("{id}-new-{directory}"),
+                            glyph,
+                            format!("{words} {}", file.entry.name),
+                            true,
+                            move |_| Act::NewEntry { worktree: root.clone(), parent: parent.clone(), directory },
+                            cx,
+                        )
+                    })
+                    .collect(),
+                false => Vec::new(),
+            };
+            let built = row(palette, id.clone(), m::ONE_LINE_ROW, 2 + file.level, file.open, glyph, name, trailing, selected);
+            with_actions(built, palette, &id, actions)
                 .when(!is_folder, |this| this.pane_draggable(palette, Dragged::page(Page::file(&path), file.entry.name.clone())))
                 .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                     let act = if is_folder {
@@ -1238,7 +1621,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
             let menu_item = item.clone();
             let built = row(
                 palette,
-                id,
+                id.clone(),
                 m::TWO_LINE_ROW,
                 1,
                 None,
@@ -1280,6 +1663,23 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                     }
                 }),
             );
+            let actions = match item.terminal.as_ref().map(|terminal| terminal.id.clone()) {
+                Some(terminal) => vec![row_action(
+                    palette,
+                    format!("{id}-close"),
+                    "x",
+                    if item.session.is_some() {
+                        "Close this terminal (ends the agent’s session here; it can be continued later)"
+                    } else {
+                        "Close this terminal"
+                    },
+                    true,
+                    move |_| Act::CloseTerminal(terminal.clone()),
+                    cx,
+                )],
+                None => Vec::new(),
+            };
+            let built = with_actions(built, palette, &id, actions);
             match page {
                 Some(page) => built.on_click(open(page, cx)).into_any_element(),
                 None => built.into_any_element(),

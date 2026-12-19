@@ -85,6 +85,13 @@ fn drawing(name: &str) -> Option<&'static str> {
         "lock" => r#"<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>"#,
         "arrow-up" => r#"<path d="M12 19V5M5 12l7-7 7 7"/>"#,
         "arrow-down" => r#"<path d="M12 5v14M19 12l-7 7-7-7"/>"#,
+        "collapse" => r#"<path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/>"#,
+        "fold-rows" => r#"<path d="M12 22v-6M12 8V2M4 12h16M15 19l-3-3-3 3M15 5l-3 3-3-3"/>"#,
+        "list-indent" => r#"<path d="M3 6h.01M8 6h13M7 12h.01M12 12h9M7 18h.01M12 18h9"/>"#,
+        "file-plus" => {
+            r#"<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z"/><path d="M14 2v4a2 2 0 0 0 2 2h4M9 15h6M12 12v6"/>"#
+        }
+        "copy" => r#"<rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>"#,
         "undo" => r#"<path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>"#,
         "sparkle-search" => {
             r#"<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M11 8l.9 2.1L14 11l-2.1.9L11 14l-.9-2.1L8 11l2.1-.9z"/>"#
@@ -147,7 +154,7 @@ fn drawing(name: &str) -> Option<&'static str> {
 }
 
 /// The glyphs there are, for a test and a render of all of them.
-pub const NAMES: [&str; 89] = [
+pub const NAMES: [&str; 94] = [
     "sparkles",
     "hash",
     "bold",
@@ -206,6 +213,11 @@ pub const NAMES: [&str; 89] = [
     "arrow-up",
     "arrow-down",
     "undo",
+    "collapse",
+    "fold-rows",
+    "list-indent",
+    "file-plus",
+    "copy",
     "sparkle-search",
     "mouse",
     "keyboard",

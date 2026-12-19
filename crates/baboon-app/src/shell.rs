@@ -234,6 +234,14 @@ pub enum Act {
     ToggleFiles {
         path: String,
     },
+    /// The whole sidebar's next fold: everything open, the lists shut, every repository shut.
+    CycleSidebarFold,
+    /// A file tree's next fold: shut, top-level folders, every folder.
+    CycleTreeFold {
+        path: String,
+    },
+    /// A worktree's changes as a tree of folders, or as a list.
+    SetChangesAsTree(bool),
     ToggleFolder {
         worktree: String,
         folder: String,
@@ -1026,6 +1034,18 @@ impl Shell {
                 }
             }
             Act::ToggleFolder { worktree, folder } => self.toggle_folder(&worktree, &folder, cx),
+            Act::CycleSidebarFold => {
+                let next = self.sidebar_fold().next();
+                self.set_sidebar_fold(next, cx);
+            }
+            Act::CycleTreeFold { path } => self.cycle_tree_fold(&path, cx),
+            Act::SetChangesAsTree(tree) => {
+                // Shown at once; the stored setting follows, and the next snapshot agrees.
+                std::sync::Arc::make_mut(&mut self.snapshot).prefs.changes_as_tree = tree;
+                self.ask(move |api| {
+                    api.engine.set_setting(&["changesViewAsTree"], serde_json::json!(tree));
+                });
+            }
             Act::OpenFile { path, beside, keep } => {
                 self.load_file(&path, cx);
                 let page = Page::file(&path);

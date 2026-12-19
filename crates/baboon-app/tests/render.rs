@@ -4983,3 +4983,87 @@ fn tabs_commits_and_the_diff_head_have_their_menus() {
         [false, false, true, true]
     );
 }
+
+/// The sidebar's own controls: the changes as a list (each file's folder beside it) or as a
+/// tree, the fold button beside Overview cycling through its three states, the file tree's
+/// fold cycling shut → top level → everything, and the actions a row offers under the pointer.
+#[test]
+fn the_sidebar_folds_in_three_steps_and_lists_changes_flat_or_as_a_tree() {
+    use baboon_app::workbench::sidebar::{fold_key, items, Item};
+    use baboon_core::explorer::{FileTreeFold, SidebarFold};
+    let folder = repository("sidebar-folds");
+    let (snapshot, target, path) = on_repository("cursor-dark", &folder);
+    let shown = target.clone();
+    let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| shell.selection.activate_workbench(&shown));
+    let rows = |window: &mut Driven| {
+        let target = target.clone();
+        window.read(move |shell| {
+            let worktrees = baboon_app::workbench::worktrees(&shell.snapshot, &target);
+            items(shell, &worktrees)
+                .into_iter()
+                .filter_map(|item| match item {
+                    Item::ChangeGroup { title, count, .. } => Some(format!("[{title} {count}]")),
+                    Item::ChangeFolder { name, level, .. } => Some(format!("{}{name}/", "  ".repeat(level))),
+                    Item::ChangeFile { file, level, tree, .. } => {
+                        Some(format!("{}{}{}", "  ".repeat(level), file.file_name(), if tree { "" } else { " (list)" }))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    // Nothing is open at first: the button offers to expand everything.
+    assert_eq!(window.read(|shell| shell.sidebar_fold()), SidebarFold::TreesFolded);
+    assert_eq!(SidebarFold::TreesFolded.next().action_title(), "Expand everything");
+    window.run(baboon_app::Act::CycleSidebarFold);
+    assert_eq!(window.read(|shell| shell.sidebar_fold()), SidebarFold::Collapsed);
+    window.run(baboon_app::Act::CycleSidebarFold);
+    assert_eq!(window.read(|shell| shell.sidebar_fold()), SidebarFold::Expanded);
+    // Expanding opened the changes and the files, and read both.
+    let at = path.clone();
+    window.until("the lists opened by the fold button", move |shell| {
+        shell.folds.contains(&fold_key("changes", &at))
+            && shell.folds.contains(&fold_key("files", &at))
+            && shell.changes.get(&at).is_some_and(|state| state.list.is_some())
+            && shell.files.listings.contains_key(&at)
+    });
+    // A list by default, as an editor's source control is: every file with its folder beside it.
+    assert_eq!(
+        rows(&mut window),
+        ["[Staged 1]", "README.md (list)", "[Changes 3]", "old.txt (list)", "notes.txt (list)", "refresh.rs (list)"]
+    );
+    window.picture("sidebar-changes-list");
+    window.run(baboon_app::Act::SetChangesAsTree(true));
+    assert_eq!(
+        rows(&mut window),
+        ["[Staged 1]", "README.md", "[Changes 3]", "src/", "  session/", "    refresh.rs", "  notes.txt", "old.txt"]
+    );
+    window.picture("sidebar-changes-tree");
+
+    // The file tree: shut, then its top-level folders, then every folder, then shut again.
+    let fold = |window: &mut Driven| {
+        let at = path.clone();
+        window.read(move |shell| FileTreeFold::of(&shell.files.expanded, &at))
+    };
+    assert_eq!(fold(&mut window), FileTreeFold::Collapsed);
+    window.run(baboon_app::Act::CycleTreeFold { path: path.clone() });
+    let (at, src) = (path.clone(), format!("{path}/src"));
+    window.until("the top-level folders", move |shell| shell.files.expanded.contains(&src) && shell.files.listings.contains_key(&at));
+    assert_eq!(fold(&mut window), FileTreeFold::TopLevel);
+    assert!(!window.read({
+        let deep = format!("{path}/src/session");
+        move |shell| shell.files.expanded.contains(&deep)
+    }));
+    window.run(baboon_app::Act::CycleTreeFold { path: path.clone() });
+    let deep = format!("{path}/src/session");
+    window.until("every folder", move |shell| shell.files.expanded.contains(&deep) && shell.files.listings.contains_key(&deep));
+    assert_eq!(fold(&mut window), FileTreeFold::Expanded);
+    window.picture("sidebar-tree-expanded");
+    window.run(baboon_app::Act::CycleTreeFold { path: path.clone() });
+    assert_eq!(fold(&mut window), FileTreeFold::Collapsed);
+
+    // Folding the lists keeps the repository open; the next step folds it.
+    window.run(baboon_app::Act::CycleSidebarFold);
+    assert_eq!(window.read(|shell| shell.sidebar_fold()), SidebarFold::TreesFolded);
+    assert!(rows(&mut window).is_empty());
+}
