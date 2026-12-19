@@ -21,6 +21,10 @@ pub enum SessionAct {
     ContinueHere(String),
     /// The session resumed in the user's terminal app; one hosted here is handed over.
     PopOut(String),
+    /// The session resumed in Cursor's own terminal, the command typed there.
+    ContinueInCursor(String),
+    /// The window a session runs in elsewhere, brought forward.
+    BringToFront(String),
     /// A hosted terminal's job moved to the terminal app; the hosted one closes.
     PopOutTerminal(String),
     /// Hands a command to a terminal app: the default, or the one named.
@@ -35,20 +39,41 @@ pub enum SessionAct {
 pub fn menu(session: &Session) -> Vec<MenuItem> {
     let key = session.id();
     let mut items = Vec::new();
+    let live = session.state.is_live();
+    let hosted = matches!(session.host, Some(Host::Baboon { .. }));
     match &session.host {
-        // Running in another window: it can be brought here, and nothing else.
-        Some(Host::External { .. }) if session.state.is_live() => {
-            items.push(MenuItem::action("Continue Here…", Act::Session(SessionAct::AskContinueHere(key))));
+        // Running in another window: it can be shown there or brought here, and not moved.
+        Some(Host::External { .. }) if live => {
+            items.push(MenuItem::action("Bring Its Window to Front", Act::Session(SessionAct::BringToFront(key.clone()))));
+            items.push(MenuItem::action("Continue Here…", Act::Session(SessionAct::AskContinueHere(key.clone()))));
         }
         Some(Host::Baboon { .. }) => {
-            items.push(MenuItem::action("Move to Terminal App", Act::Session(SessionAct::PopOut(key))));
+            items.push(MenuItem::action("Move to Terminal App", Act::Session(SessionAct::PopOut(key.clone()))));
         }
         _ => {
             items.push(MenuItem::action("Open in Terminal App", Act::Session(SessionAct::PopOut(key.clone()))));
-            // Never for a live session: the entry is there, greyed, rather than hidden.
-            items.push(MenuItem::action("Delete Session…", Act::Session(SessionAct::AskDelete(key))).enabled(!session.state.is_live()));
         }
     }
+    // One that runs elsewhere cannot be moved: greyed, rather than hidden.
+    items.push(MenuItem::action("Continue in Cursor", Act::Session(SessionAct::ContinueInCursor(key.clone()))).enabled(!live || hosted));
+    items.push(MenuItem::action("Copy Resume Command", Act::CopyText(session.resume_command())));
+    items.push(MenuItem::Separator);
+    items.push(MenuItem::action("Reveal Working Folder in Finder", Act::RevealInFinder(session.cwd.clone())));
+    if let Some(file) = &session.transcript {
+        let file = file.to_string_lossy().into_owned();
+        items.push(MenuItem::action("Reveal Transcript in Finder", Act::RevealInFinder(file.clone())));
+        items.push(MenuItem::action("Copy Transcript Path", Act::CopyText(file)));
+    }
+    // The end of the session. Never while it runs: the CLI holds its log open and would write
+    // on into nothing, so the entry says why rather than going away.
+    items.push(MenuItem::Separator);
+    items.push(
+        MenuItem::action(
+            if live { "Running: its transcript cannot be deleted" } else { "Delete Session…" },
+            Act::Session(SessionAct::AskDelete(key)),
+        )
+        .enabled(!live),
+    );
     items
 }
 
@@ -148,6 +173,48 @@ impl Shell {
                             shell.session_act(SessionAct::Launch { command, cwd, bundle_id: None }, cx);
                         }
                         Err(why) => shell.say(why, cx),
+                    },
+                );
+            }
+            SessionAct::BringToFront(key) => self.ask_then(
+                cx,
+                move |api| api.bring_session_to_front(&key),
+                |shell, moved, cx| {
+                    if let Err(why) = moved {
+                        shell.say(why, cx);
+                    }
+                },
+            ),
+            SessionAct::ContinueInCursor(key) => {
+                let asked = key.clone();
+                self.ask_then(
+                    cx,
+                    move |api| {
+                        let hosted = api.session(&asked).and_then(|session| match session.host {
+                            Some(Host::Baboon { terminal_id, .. }) => Uuid::parse_str(&terminal_id).ok(),
+                            _ => None,
+                        });
+                        (api.continue_in_cursor(&asked), hosted)
+                    },
+                    move |shell, (out, hosted), cx| {
+                        if let Some(id) = hosted {
+                            let (gone, instead) = (Page::Terminal { id }, Page::Agent { id: key.clone() });
+                            shell.selection.replace_pages(|page| if *page == gone { instead.clone() } else { page.clone() });
+                            shell.keep_selection();
+                        }
+                        match out {
+                            Ok((_, true)) => {}
+                            Ok((command, false)) => {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.clone()));
+                                shell.say(
+                                    format!(
+                                        "Cursor is open on the folder; the command to continue the session is on your clipboard:\n{command}\n(Allow Accessibility access and the app will type it for you next time.)"
+                                    ),
+                                    cx,
+                                );
+                            }
+                            Err(why) => shell.say(why, cx),
+                        }
                     },
                 );
             }

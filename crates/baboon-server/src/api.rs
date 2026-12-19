@@ -1399,6 +1399,22 @@ impl Api {
         Ok((session.resume_command(), session.cwd.clone()))
     }
 
+    /// Continues a session in Cursor's own terminal: its window on the session's folder is
+    /// opened and the resume command typed there. Answers the command and whether it was
+    /// typed; when it was not (no Accessibility access), the caller puts it on the clipboard.
+    pub fn continue_in_cursor(&mut self, key: &str) -> Result<(String, bool), String> {
+        let (command, cwd) = self.pop_out_session(key)?;
+        let typed = self.cursor()?.open_with_command(&cwd, &command)?;
+        self.refresh_windows(true);
+        Ok((command, typed))
+    }
+
+    /// Brings the window a session runs in to the front: Cursor's window on its folder.
+    pub fn bring_session_to_front(&mut self, key: &str) -> Result<(), String> {
+        let session = self.session(key).ok_or("That session is no longer listed.")?;
+        self.drive_windows(&[session.cwd], WindowsMove::Front)
+    }
+
     /// Moves a hosted terminal's job to the terminal app: an agent's command to run there, or
     /// none for a plain shell, whose folder is simply opened. The hosted one closes.
     pub fn pop_out_terminal(&mut self, id: &str) -> Option<(Option<String>, String)> {

@@ -5,6 +5,7 @@
 //! terminal's one listener, so it is fed whether or not its page is showing and a page opened
 //! later shows the screen as the program last drew it. Output re-renders this view alone.
 
+pub mod head;
 pub mod keys;
 pub mod screen;
 
@@ -660,6 +661,26 @@ pub fn page(shell: &Shell, id: &str, width: f32, height: f32, window: &mut Windo
             .size_full()
             .into_any_element();
     };
+    // What the head says, off the terminal itself; a screen with none behind it says its id.
+    let facts = match view.read(cx).terminal.as_ref() {
+        Some(terminal) => head::Facts {
+            id: terminal.id.clone(),
+            title: terminal.title(),
+            cwd: terminal.cwd.clone(),
+            command: terminal.command.clone(),
+            running: terminal.is_running(),
+            exit_code: terminal.exit_code(),
+        },
+        None => head::Facts {
+            id: id.to_uppercase(),
+            title: "Terminal".into(),
+            cwd: String::new(),
+            command: None,
+            running: true,
+            exit_code: None,
+        },
+    };
+    let height = height - head::HEIGHT - if facts.running { 0.0 } else { head::EXITED };
     let zoom = shell.snapshot.zoom as f32;
     let look = Look::of(&shell.palette, zoom, window);
     let (columns, rows) = look.fit(width * zoom, height * zoom);
@@ -676,7 +697,14 @@ pub fn page(shell: &Shell, id: &str, width: f32, height: f32, window: &mut Windo
         }
         view.fit(columns, rows, look, cx)
     });
-    view.clone().into_any_element()
+    gpui::div()
+        .flex()
+        .flex_col()
+        .size_full()
+        .child(head::head(shell, &facts, cx))
+        .child(gpui::div().flex_1().min_h_0().w_full().child(view.clone()))
+        .children((!facts.running).then(|| head::exited(shell, &facts, cx)))
+        .into_any_element()
 }
 
 /// Makes a view for every hosted terminal that has none, and lets go of the views of

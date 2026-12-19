@@ -985,8 +985,8 @@ fn a_terminal_draws_what_the_program_printed_in_both_grounds() {
         });
         assert_eq!(frame.row_text(4), "\u{23fa} I'll look at how the session is refreshed.");
         assert_eq!(frame.cursor.map(|cursor| (cursor.0, cursor.1)), Some((3, 14)), "the cursor sits in the prompt box");
-        // 1109 by 649 points of pane under the head, the strip and the face bar, in 12.5-point Menlo, the padding off.
-        assert_eq!(size, (145, 38), "the screen is fitted to its pane");
+        // 1109 by 610 points of pane under the heads, the strip and the face bar, in 12.5-point Menlo, the padding off.
+        assert_eq!(size, (145, 36), "the screen is fitted to its pane");
         window.picture(name);
     }
 }
@@ -1102,9 +1102,17 @@ fn a_real_shell_takes_the_keys_and_its_output_comes_back() {
     window.keys("enter");
     wait(&mut window, "\nafter-2\nready>");
     window.picture("terminal-real-shell");
+    // The program ends: a bar under the screen says so.
+    terminal.terminate();
+    let started = std::time::Instant::now();
+    while terminal.is_running() {
+        assert!(started.elapsed() < std::time::Duration::from_secs(10), "the shell never ended");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    window.update(|_, cx| cx.notify());
+    window.picture("terminal-exited");
     window.keys("cmd-shift-w");
     assert!(window.read(|shell| shell.selection.workbench.is_none()), "⌘⇧W still closes the pod's tab from inside a terminal");
-    terminal.terminate();
     let _ = std::fs::remove_dir_all(&folder);
 }
 
@@ -4426,7 +4434,24 @@ fn a_session_is_deleted_after_a_question_and_moved_to_the_terminal_app_from_its_
     // Its row's menu offers the terminal app and the delete.
     let session = window.read(|shell| shell.session(&key).unwrap());
     let titles: Vec<String> = baboon_app::session_acts::menu(&session).iter().map(|item| item.title().to_string()).collect();
-    assert_eq!(titles, ["Open in Terminal App", "Delete Session…"]);
+    assert_eq!(
+        titles,
+        [
+            "Open in Terminal App",
+            "Continue in Cursor",
+            "Copy Resume Command",
+            "",
+            "Reveal Working Folder in Finder",
+            "Reveal Transcript in Finder",
+            "Copy Transcript Path",
+            "",
+            "Delete Session…"
+        ]
+    );
+    // This window drives no Cursor: asked to continue there, it says so and nothing is lost.
+    window.run(baboon_app::Act::Session(SessionAct::ContinueInCursor(key.clone())));
+    window.until("the refusal", |shell| matches!(&shell.sheet, Some(Sheet::Question(question)) if question.title.contains("Cursor")));
+    window.run(baboon_app::Act::Sheet(SheetAct::Submit));
 
     // No default terminal yet: the chooser asks, and the command runs in the one picked.
     window.run(baboon_app::Act::Session(SessionAct::PopOut(key.clone())));
