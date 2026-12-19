@@ -106,6 +106,11 @@ fn main() {
                     real_machine: true,
                 });
                 shell.sounds = true;
+                // Notifications belong to an app bundle: a bare binary has no identity to
+                // post them under, and asking the system would end the process.
+                if let Some(notifier) = baboon_app::notify_native::install() {
+                    shell.notifier = notifier;
+                }
                 shell.file_icons = file_icons();
                 shell.faces.base = Some("https://github.com".to_string());
                 shell.asks_accessibility = true;

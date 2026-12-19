@@ -572,6 +572,9 @@ pub struct Shell {
     pub files: crate::files::Files,
     /// The conversations read so far, by session.
     pub talks: std::collections::HashMap<String, crate::conversation::Talk>,
+    /// Where system notifications go. Silent unless `main` installed the real one, or a test
+    /// a recording one.
+    pub notifier: std::rc::Rc<dyn crate::notify::Notifier>,
     /// The commit graphs read so far, by worktree.
     pub graphs: std::collections::HashMap<String, crate::graph::Graph>,
     /// What processes started elsewhere print, by pid, while their page has a tab.
@@ -687,6 +690,7 @@ impl Shell {
             changes: Default::default(),
             files: Default::default(),
             talks: Default::default(),
+            notifier: std::rc::Rc::new(crate::notify::Silent),
             graphs: Default::default(),
             outputs: Default::default(),
             menu: None,
@@ -1492,6 +1496,7 @@ impl Shell {
             Act::TurnMenu { session, turn } => self.turn_menu(&session, &turn, window, cx),
             Act::StepMenu { session, step } => self.step_menu(&session, &step, window, cx),
             Act::Tick => {
+                self.take_note_clicks(window, cx);
                 self.sync_watching();
                 self.look(window.is_window_active());
                 self.read_talks(cx);

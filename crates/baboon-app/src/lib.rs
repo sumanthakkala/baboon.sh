@@ -32,6 +32,9 @@ pub mod menu;
 pub mod menubar;
 #[cfg(target_os = "macos")]
 pub mod menubar_native;
+pub mod notify;
+#[cfg(target_os = "macos")]
+pub mod notify_native;
 pub mod pane_drag;
 #[cfg(target_os = "macos")]
 pub mod pasteboard_native;

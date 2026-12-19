@@ -355,6 +355,8 @@ impl Shell {
         sheet.starting = true;
         sheet.problem = None;
         let (id, run) = (sheet.offer.entry.id(), sheet.run(cx));
+        // Reviewing it is answering the request: its notification is taken back.
+        self.withdraw_reviews(std::slice::from_ref(&id));
         self.launch_review(id, run, cx);
     }
 

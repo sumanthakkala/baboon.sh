@@ -936,24 +936,55 @@ fn an_agent_that_finished_is_marked_until_its_page_is_looked_at() {
     let alert = Alert {
         event: event.clone(),
         sound: Some(("Glass".into(), baboon_core::attention::Tone::Finished)),
-        notification: None,
+        notification: Some(("Claude Code finished and is waiting for you".into(), "Fix the login loop · api".into())),
         place: Place::Elsewhere,
     };
-    window.update(move |shell, cx| shell.take_alerts(vec![alert], cx));
+    // The notification goes to a recording stand-in: nothing reaches the system's centre.
+    let notes = std::rc::Rc::new(baboon_app::notify::Recording::default());
+    let installed = notes.clone();
+    window.update(move |shell, cx| {
+        shell.notifier = installed;
+        shell.take_alerts(vec![alert], cx)
+    });
     assert!(window.read(|shell| shell.folds.contains(&folded) && shell.heard.len() == 1));
+    // One notification for the session, named by it.
+    let named = baboon_app::notify::agent_id(&event.session_id);
+    assert_eq!(
+        *notes.posted.borrow(),
+        [baboon_app::notify::Note {
+            id: named.clone(),
+            title: "Claude Code finished and is waiting for you".into(),
+            body: "Fix the login loop · api".into(),
+            run_now: false,
+        }]
+    );
     // Another tab in front: the pod's tab says an agent in it wants the user.
     window.run(baboon_app::Act::SelectTab(target.clone()));
     window.picture("attention-sidebar");
     assert_eq!(window.read(|shell| shell.snapshot.attention.len()), 1, "the Overview is not the session");
     window.run(baboon_app::Act::Tick);
     assert_eq!(window.read(|shell| shell.snapshot.attention.len()), 1);
-    // Going there shows the conversation, and seeing it clears the mark.
+    // A click on the notification goes there: the conversation shows, seeing it clears the
+    // mark, and the notification is taken back.
     window.run(baboon_app::Act::ShowAll);
-    window.run(baboon_app::Act::OpenAttention(event.session_id.clone()));
+    assert!(notes.withdrawn.borrow().is_empty());
+    notes.clicked.borrow_mut().push(baboon_app::notify::Click { id: named.clone(), run_now: false });
+    window.run(baboon_app::Act::Tick);
     let showing = window.read(|shell| (shell.selection.workbench.clone(), shell.selection.layout_for(None).focused_page()));
     assert_eq!(showing.1, baboon_core::panes::Page::Agent { id: event.session_id.clone() });
     assert!(showing.0.is_some());
     assert!(window.read(|shell| shell.snapshot.attention.is_empty()));
+    assert_eq!(*notes.withdrawn.borrow(), [named]);
+    // A click on a review request's notification opens the requests asked of the user.
+    notes.clicked.borrow_mut().push(baboon_app::notify::Click { id: baboon_app::notify::review_id("Acme/API#7"), run_now: false });
+    window.run(baboon_app::Act::Tick);
+    assert!(window.read(|shell| {
+        shell.selection.workbench.is_none()
+            && shell.selection.main_view == MainView::GitOps
+            && shell.gitops.pulls
+            && shell.pulls.all
+            && shell.pulls.board.mode == baboon_core::review_settings::Mode::Review
+    }));
     // A sound's name is one of the list, never a path.
     assert_eq!(baboon_app::alerts::sound_file("../../etc/passwd", baboon_core::attention::Tone::Finished), None);
     assert_eq!(
@@ -1162,9 +1193,12 @@ fn a_real_shell_takes_the_keys_and_its_output_comes_back() {
     // The answer, and the prompt back under it.
     wait(&mut window, "\nbaboon-42\nready>");
     // Control-C at a prompt gives a fresh one; a window shortcut still reaches the window.
-    window.type_text("sleep 30");
-    wait(&mut window, "ready> sleep 30");
+    // The program says it has started before it is interrupted: a Control-C that arrives while
+    // the shell is still starting it goes to the shell, and the program would run on.
+    window.type_text("sh -c 'echo started; exec sleep 30'");
+    wait(&mut window, "exec sleep 30'");
     window.keys("enter");
+    wait(&mut window, "\nstarted\n");
     window.keys("ctrl-c");
     // The prompt is back before anything more is typed: an interrupt flushes what the
     // terminal had not yet handed to the shell, and keys typed into that would be lost.
@@ -3571,8 +3605,13 @@ fn a_routine_is_made_scheduled_run_in_a_terminal_and_deleted() {
     assert!(row.next.is_some() && row.unavailable.is_none() && !row.has_run && row.routine.due.is_none());
 
     // Run: a hosted terminal at the repository's main checkout, shown in that folder's tab.
+    let notes = std::rc::Rc::new(baboon_app::notify::Recording::default());
+    let installed = notes.clone();
+    window.update(move |shell, _| shell.notifier = installed);
     window.run(baboon_app::Act::Routines(RoutinesAct::Run(id)));
     window.until("the run", |shell| shell.routines.starting.is_empty() && shell.routines.rows[0].has_run);
+    // Run by hand, a reminder standing on it is answered: its notification is taken back.
+    assert_eq!(*notes.withdrawn.borrow(), [baboon_app::notify::routine_id(id)]);
     let ran = window.read(|shell| shell.routines.rows[0].routine.clone());
     assert_eq!(ran.note, None);
     assert!(ran.last_run_at.is_some() && !ran.last_run_scheduled);
@@ -3599,9 +3638,11 @@ fn a_routine_is_made_scheduled_run_in_a_terminal_and_deleted() {
     window.until("the copy", |shell| shell.routines.rows.len() == 2);
     let copy = window.read(move |shell| shell.routines.rows.iter().find(|row| row.routine.id != id).unwrap().routine.clone());
     assert!(copy.name.starts_with("Morning sweep") && copy.last_run_at.is_none());
-    // Shown from elsewhere — a reminder, say — the page is on Routines with its card marked.
+    // A click on its notification — a reminder, say — shows the page on Routines with its
+    // card marked: the copy has never run, so there is no run to show.
     window.run(baboon_app::Act::SetKind(baboon_core::pods_page::PodKind::Work));
-    window.run(baboon_app::Act::Routines(RoutinesAct::Show(copy.id)));
+    notes.clicked.borrow_mut().push(baboon_app::notify::Click { id: baboon_app::notify::routine_id(copy.id), run_now: false });
+    window.run(baboon_app::Act::Tick);
     assert!(window
         .read(move |shell| shell.snapshot.kind == baboon_core::pods_page::PodKind::Routines && shell.routines.highlight == Some(copy.id)));
     window.picture("routines-marked");

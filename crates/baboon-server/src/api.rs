@@ -862,7 +862,9 @@ impl Api {
         self.engine.reviews.pull_requests_error = Some(why);
     }
 
-    pub fn take_pulls(&mut self, reader: &PullReader, read: PullRead) {
+    /// Answers what the read asks of the notifications, and the bell's name for the new requests.
+    pub fn take_pulls(&mut self, reader: &PullReader, read: PullRead) -> (baboon_core::board::Announcement, String) {
+        let mut announcement = baboon_core::board::Announcement::default();
         match read.lists {
             Ok(found) => self.engine.take_pull_requests(found, &reader.by_target, &reader.asked),
             Err(error) => self.engine.reviews.pull_requests_error = Some(self.github_failure(error)),
@@ -870,10 +872,11 @@ impl Api {
         match read.queue {
             Ok(queue) => {
                 let Api { engine, hosting, .. } = self;
-                engine.take_review_queue(queue, baboon_core::time::now_seconds(), |id| hosting.store.terminal(id).is_some());
+                announcement = engine.take_review_queue(queue, baboon_core::time::now_seconds(), |id| hosting.store.terminal(id).is_some());
             }
             Err(error) => self.engine.reviews.queue_error = Some(self.github_failure(error)),
         }
+        (announcement, self.engine.alert_settings().sound_name)
     }
 
     /// The ticket trackers that are connected, by the name `tickets` takes.

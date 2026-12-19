@@ -44,6 +44,12 @@ fn play(name: String, tone: Tone) {
     });
 }
 
+/// The bell for something that is not an agent's: a review asked of the user. Called only
+/// where `Shell::sounds` is on.
+pub(crate) fn ring(name: String) {
+    play(name, Tone::Finished);
+}
+
 /// The dot a row, a tab or a card wears while something under it wants the user.
 pub fn mark(palette: &Palette) -> Div {
     div().flex_none().size(pt(7.0)).rounded_full().bg(palette.accent)
@@ -74,6 +80,7 @@ impl Shell {
             if let Some((name, tone)) = alert.sound.clone().filter(|_| self.sounds) {
                 play(name, tone);
             }
+            self.notify_alert(&alert);
             self.heard.push(alert);
         }
         let extra = self.heard.len().saturating_sub(KEPT);
@@ -120,6 +127,8 @@ impl Shell {
         }
         self.looking = Looking { sessions: sessions.clone(), in_front };
         if marked {
+            // Seen: the mark goes, and the notification that said so with it.
+            self.withdraw_agents(self.snapshot.attention.iter().map(|event| &event.session_id).filter(|id| sessions.contains(*id)));
             self.edit(|snapshot| snapshot.attention.retain(|event| !sessions.contains(&event.session_id)));
         }
         self.ask(move |api| api.look_at(sessions, in_front));

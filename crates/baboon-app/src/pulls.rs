@@ -288,7 +288,14 @@ impl Shell {
                     let asked = reader.clone();
                     let read = cx.background_executor().spawn(async move { asked.read() }).await;
                     let _ = this.update(cx, |shell: &mut Shell, cx| {
-                        shell.ask_then(cx, move |api| api.take_pulls(&reader, read), move |shell, _, cx| done(shell, cx));
+                        shell.ask_then(
+                            cx,
+                            move |api| api.take_pulls(&reader, read),
+                            move |shell, (announcement, sound), cx| {
+                                shell.announce_reviews(announcement, sound);
+                                done(shell, cx)
+                            },
+                        );
                     });
                 })
                 .detach();
@@ -345,9 +352,8 @@ impl Shell {
             }
             PullsAct::MarkSeen => {
                 self.pulls.board.unseen = 0;
-                self.ask(|api| {
-                    api.engine.mark_review_requests_seen();
-                });
+                // Looked at: the notifications already delivered go with the count.
+                self.ask_then(cx, |api| api.engine.mark_review_requests_seen(), |shell, seen, _| shell.withdraw_reviews(&seen));
                 self.redraw_pulls(cx);
             }
             PullsAct::Refresh => self.refresh_pulls(true, cx),

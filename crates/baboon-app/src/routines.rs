@@ -175,11 +175,19 @@ impl Shell {
         }
         self.routines.read_at = now;
         let places = self.routines.places.clone();
-        self.routines_change(cx, move |api| {
-            if check {
-                api.check_routines(now as i64, &places);
-            }
-        });
+        self.ask_then(
+            cx,
+            move |api| {
+                let notices = if check { api.check_routines(now as i64, &places) } else { Vec::new() };
+                (notices, rows(api))
+            },
+            |shell, (notices, rows), cx| {
+                shell.routine_notices(notices);
+                shell.routines.rows = rows;
+                shell.routines.loaded = true;
+                cx.notify();
+            },
+        );
     }
 
     fn routines_field(
@@ -318,6 +326,8 @@ impl Shell {
         if !self.routines.starting.insert(id) {
             return;
         }
+        // Run by hand: the reminder standing on it is answered.
+        self.withdraw_routine(id);
         let places = self.routines.places.clone();
         self.ask_then(
             cx,
@@ -374,7 +384,10 @@ impl Shell {
                     },
                 );
             }
-            RoutinesAct::Skip(id) => self.routines_change(cx, move |api| api.engine.skip_due_routine(id)),
+            RoutinesAct::Skip(id) => {
+                self.withdraw_routine(id);
+                self.routines_change(cx, move |api| api.engine.skip_due_routine(id))
+            }
             RoutinesAct::Duplicate(id) => self.routines_change(cx, move |api| {
                 api.engine.duplicate_routine(id);
             }),
@@ -402,6 +415,7 @@ impl Shell {
                 if self.routines.editor.as_ref().is_some_and(|editor| editor.draft.id == id) {
                     self.routines.editor = None;
                 }
+                self.withdraw_routine(id);
                 self.routines_change(cx, move |api| api.engine.delete_routine(id));
             }
             RoutinesAct::Menu(id) => {

@@ -216,6 +216,24 @@ impl Terminal {
                 if libc::ioctl(0, libc::TIOCSCTTY as libc::c_ulong, 0) < 0 {
                     return Err(std::io::Error::last_os_error());
                 }
+                // A terminal's program starts with every signal as the system has it: an
+                // ignored signal is inherited through exec and a shell cannot give it back to
+                // what it runs, so an app started with Control-C ignored (from a script's
+                // background job, say) would host programs that Control-C cannot stop.
+                for signal in [
+                    libc::SIGINT,
+                    libc::SIGQUIT,
+                    libc::SIGTERM,
+                    libc::SIGHUP,
+                    libc::SIGTSTP,
+                    libc::SIGTTIN,
+                    libc::SIGTTOU,
+                    libc::SIGPIPE,
+                    libc::SIGCHLD,
+                    libc::SIGWINCH,
+                ] {
+                    libc::signal(signal, libc::SIG_DFL);
+                }
                 Ok(())
             });
         }
@@ -703,6 +721,23 @@ mod tests {
         wait("the exit", Duration::from_secs(10), || !terminal.is_running());
         assert_eq!(terminal.exit_code(), Some(7));
         assert!(!terminal.send(b"x"), "nothing is typed into a terminal that ended");
+    }
+
+    /// Control-C stops what runs in a terminal even when the app itself was started with the
+    /// interrupt ignored, as a background job of a script is: the program starts with the
+    /// system's own dispositions.
+    #[test]
+    fn control_c_stops_the_program_however_the_app_was_started() {
+        let folder = Folder::new("interrupt");
+        // SAFETY: the interrupt's disposition is set and put back around the start alone; it
+        // is what a child inherits that is under test.
+        let before = unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
+        let terminal = bare(&folder, Some("echo started; exec sleep 600"));
+        unsafe { libc::signal(libc::SIGINT, before) };
+        wait("the program", Duration::from_secs(10), || text(&terminal).contains("started"));
+        assert!(terminal.is_running());
+        assert!(terminal.send(&[3]));
+        wait("the program to stop", Duration::from_secs(10), || !terminal.is_running());
     }
 
     /// A closed terminal takes its shell, and what runs in it, with it.
