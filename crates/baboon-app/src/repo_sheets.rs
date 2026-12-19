@@ -11,6 +11,7 @@ use crate::menu::MenuItem;
 use crate::sheets::{boxed, card, choice, foot, label};
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
+use crate::tip::Tipped;
 use baboon_core::engine::RepoTemplate;
 use baboon_core::github::Owner;
 use gpui::{div, prelude::*, AnyElement, Context, Div, Entity, FontWeight, SharedString, Subscription, Window};
@@ -39,6 +40,20 @@ pub enum RepoAct {
     },
     /// The published repository's page on GitHub.
     OpenPublished,
+    /// The Explore sheet's filters: an owner (none is all of them), forks, archived.
+    PickExploreOwner,
+    ExploreOwner(Option<String>),
+    Forks,
+    Archived,
+    /// Asks GitHub for the list again.
+    Reload,
+    /// Sets a clone up: where it goes and how, before anything is fetched.
+    Choose(String),
+    Back,
+    Ssh(bool),
+    ByDefault,
+    /// A repository already in the project, taken into the pod being set up.
+    UseInPod(String),
     /// New Repository from the New Pod sheet: no pod of its own, and it comes back selected.
     NewForPod,
     /// Explore GitHub from the New Pod sheet, the same way.
@@ -67,6 +82,15 @@ pub struct NewRepo {
 
 pub struct Explore {
     pub query: Entity<TextInput>,
+    /// The folder the clone goes into; empty is the repository's own name.
+    pub folder: Entity<TextInput>,
+    pub owner: Option<String>,
+    pub forks: bool,
+    pub archived: bool,
+    /// The repository a clone is being set up for.
+    pub chosen: Option<String>,
+    pub ssh: bool,
+    pub by_default: bool,
     pub filter: String,
     /// The account's repositories, as `list_github_repos` answers them.
     pub repos: Option<Result<Vec<Value>, String>>,
@@ -139,7 +163,9 @@ impl Shell {
                 if let Some(sheet) = &mut this.repo_sheet {
                     sheet.problem = None;
                     if let Kind::Explore(explore) = &mut sheet.kind {
-                        explore.filter = text.clone();
+                        // Whichever field was typed in, the filter is what the search holds.
+                        let _ = text;
+                        explore.filter = explore.query.read(cx).text().to_string();
                     }
                 }
                 cx.notify();
@@ -147,6 +173,14 @@ impl Shell {
             InputEvent::Submitted(_) => {
                 if matches!(this.repo_sheet.as_ref().map(|sheet| &sheet.kind), Some(Kind::New(_) | Kind::Publish(_))) {
                     this.run(Act::Repo(RepoAct::Create), window, cx);
+                }
+                // Return in the clone's set-up clones.
+                let chosen = match this.repo_sheet.as_ref().map(|sheet| &sheet.kind) {
+                    Some(Kind::Explore(explore)) => explore.chosen.clone(),
+                    _ => None,
+                };
+                if let Some(chosen) = chosen {
+                    this.run(Act::Repo(RepoAct::Clone(chosen)), window, cx);
                 }
             }
             InputEvent::Cancelled => this.run(Act::Repo(RepoAct::Cancel), window, cx),
@@ -185,26 +219,67 @@ impl Shell {
                 if self.snapshot.selected().is_none() {
                     return;
                 }
-                let (query, on_query) = self.repo_field("Search your repositories", window, cx);
+                let (query, on_query) = self.repo_field("Search, or owner/name or a GitHub URL for any repository", window, cx);
+                let (folder, on_folder) = self.repo_field("the repository's name", window, cx);
                 window.focus(&gpui::Focusable::focus_handle(query.read(cx), cx), cx);
                 self.repo_sheet = Some(RepoSheet {
-                    kind: Kind::Explore(Explore { query, filter: String::new(), repos: None, pod: true, cloning: None }),
+                    kind: Kind::Explore(Explore {
+                        query,
+                        folder,
+                        owner: None,
+                        forks: false,
+                        archived: false,
+                        chosen: None,
+                        ssh: false,
+                        by_default: false,
+                        filter: String::new(),
+                        repos: None,
+                        pod: true,
+                        cloning: None,
+                    }),
                     for_pod: false,
                     working: false,
                     problem: None,
                     steps: Vec::new(),
-                    _subscriptions: vec![on_query],
+                    _subscriptions: vec![on_query, on_folder],
                 });
-                self.ask_then(
-                    cx,
-                    |api| api.call_tool("list_github_repos", &args(json!({ "limit": 300, "include_forks": true }))),
-                    |shell, listed, cx| {
-                        if let Some(RepoSheet { kind: Kind::Explore(explore), .. }) = &mut shell.repo_sheet {
-                            explore.repos = Some(listed.map(|value| value.as_array().cloned().unwrap_or_default()));
-                            cx.notify();
-                        }
-                    },
-                );
+                self.list_github(cx);
+            }
+            RepoAct::Reload => {
+                if let Some(RepoSheet { kind: Kind::Explore(explore), .. }) = &mut self.repo_sheet {
+                    explore.repos = None;
+                    self.list_github(cx);
+                }
+            }
+            RepoAct::PickExploreOwner => {
+                let Some(RepoSheet { kind: Kind::Explore(explore), .. }) = &self.repo_sheet else { return };
+                let mut items = vec![MenuItem::checked("All owners", explore.owner.is_none(), Act::Repo(RepoAct::ExploreOwner(None)))];
+                items.extend(explore.owners().into_iter().map(|owner| {
+                    MenuItem::checked(
+                        owner.clone(),
+                        explore.owner.as_deref() == Some(owner.as_str()),
+                        Act::Repo(RepoAct::ExploreOwner(Some(owner))),
+                    )
+                }));
+                self.open_menu(window.mouse_position(), items, cx);
+                return;
+            }
+            RepoAct::Choose(repo) => {
+                let Some(RepoSheet { kind: Kind::Explore(explore), problem, steps, .. }) = &mut self.repo_sheet else { return };
+                *problem = None;
+                steps.clear();
+                explore.chosen = Some(repo);
+                let folder = explore.folder.clone();
+                folder.update(cx, |input, cx| input.set_text("", cx));
+                window.focus(&gpui::Focusable::focus_handle(folder.read(cx), cx), cx);
+            }
+            RepoAct::UseInPod(folder) => {
+                self.repo_sheet = None;
+                if let Some(crate::sheets::Sheet::NewPod(new)) = &mut self.sheet {
+                    if new.project.repos.iter().any(|repo| repo.name == folder) {
+                        new.repos.insert(folder);
+                    }
+                }
             }
             RepoAct::NewForPod | RepoAct::ExploreForPod => {
                 let explore = act == RepoAct::ExploreForPod;
@@ -216,6 +291,7 @@ impl Shell {
                         Kind::Explore(explore) => explore.pod = false,
                         Kind::Publish(_) => {}
                     }
+                    return;
                 }
             }
             RepoAct::PublishExisting { project, name } => {
@@ -299,6 +375,12 @@ impl Shell {
                     (Kind::New(new), RepoAct::Template(template)) => new.template = template,
                     (Kind::New(new), RepoAct::Pod) => new.pod = !new.pod,
                     (Kind::Explore(explore), RepoAct::Pod) => explore.pod = !explore.pod,
+                    (Kind::Explore(explore), RepoAct::ExploreOwner(owner)) => explore.owner = owner,
+                    (Kind::Explore(explore), RepoAct::Forks) => explore.forks = !explore.forks,
+                    (Kind::Explore(explore), RepoAct::Archived) => explore.archived = !explore.archived,
+                    (Kind::Explore(explore), RepoAct::Back) => explore.chosen = None,
+                    (Kind::Explore(explore), RepoAct::Ssh(ssh)) => explore.ssh = ssh,
+                    (Kind::Explore(explore), RepoAct::ByDefault) => explore.by_default = !explore.by_default,
                     (Kind::New(new), RepoAct::Publish) => {
                         new.publish = !new.publish;
                         ask_owners = new.publish && new.owners.is_none();
@@ -457,6 +539,21 @@ impl Shell {
         );
     }
 
+    /// Asks GitHub for the account's repositories — forks and archived ones too; the sheet's
+    /// own switches decide which show.
+    fn list_github(&mut self, cx: &mut Context<Self>) {
+        self.ask_then(
+            cx,
+            |api| api.call_tool("list_github_repos", &args(json!({ "limit": 300, "include_forks": true, "include_archived": true }))),
+            |shell, listed, cx| {
+                if let Some(RepoSheet { kind: Kind::Explore(explore), .. }) = &mut shell.repo_sheet {
+                    explore.repos = Some(listed.map(|value| value.as_array().cloned().unwrap_or_default()));
+                    cx.notify();
+                }
+            },
+        );
+    }
+
     fn clone_repo(&mut self, repo: String, cx: &mut Context<Self>) {
         let Some(project) = self.snapshot.selected().map(|project| project.id) else { return };
         let Some(sheet) = &mut self.repo_sheet else { return };
@@ -468,7 +565,11 @@ impl Shell {
         sheet.problem = None;
         sheet.steps.clear();
         explore.cloning = Some(repo.clone());
-        let asked = json!({ "repo": repo, "no_pod": !explore.pod });
+        let mut asked = json!({ "repo": repo, "no_pod": !explore.pod, "ssh": explore.ssh, "include_by_default": explore.by_default });
+        let folder = explore.folder.read(cx).text().trim().to_string();
+        if !folder.is_empty() {
+            asked["folder"] = json!(folder);
+        }
         cx.notify();
         self.ask_then(
             cx,
@@ -723,34 +824,115 @@ fn publish(shell: &Shell, sheet: &RepoSheet, publish: &PublishRepo, cx: &mut Con
         .into_any_element()
 }
 
+impl Explore {
+    /// The owners among the repositories listed, for the filter's menu.
+    pub fn owners(&self) -> Vec<String> {
+        let Some(Ok(repos)) = &self.repos else { return Vec::new() };
+        let mut owners: Vec<String> =
+            repos.iter().filter_map(|repo| repo["repo"].as_str()?.split_once('/').map(|(owner, _)| owner.to_string())).collect();
+        owners.sort_by_key(|owner| owner.to_lowercase());
+        owners.dedup();
+        owners
+    }
+
+    /// What the list shows: the search's words all found, the owner chosen, forks and archived
+    /// repositories only when asked for.
+    pub fn shown(&self) -> Vec<&Value> {
+        let Some(Ok(repos)) = &self.repos else { return Vec::new() };
+        let words: Vec<String> = self.filter.to_lowercase().split_whitespace().map(str::to_string).collect();
+        let text = |repo: &Value, key: &str| repo[key].as_str().unwrap_or("").to_string();
+        repos
+            .iter()
+            .filter(|repo| {
+                let name = text(repo, "repo");
+                if self.owner.as_ref().is_some_and(|owner| name.split_once('/').map(|(login, _)| login) != Some(owner.as_str())) {
+                    return false;
+                }
+                if (repo["fork"].as_bool().unwrap_or(false) && !self.forks)
+                    || (repo["archived"].as_bool().unwrap_or(false) && !self.archived)
+                {
+                    return false;
+                }
+                let all = format!("{name} {} {}", text(repo, "description"), text(repo, "language")).to_lowercase();
+                words.iter().all(|word| all.contains(word))
+            })
+            .collect()
+    }
+
+    /// A repository named outright in the search — owner/name or a GitHub URL — that the list
+    /// does not hold: any repository the token can read can be cloned, not only the account's.
+    pub fn named(&self) -> Option<String> {
+        let full_name = baboon_core::github::full_name_from_input(self.filter.trim())?;
+        let listed = matches!(&self.repos, Some(Ok(repos)) if repos.iter().any(|repo| {
+            repo["repo"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(&full_name))
+        }));
+        (!listed).then_some(full_name)
+    }
+}
+
 fn explore(shell: &Shell, sheet: &RepoSheet, explore: &Explore, cx: &mut Context<Shell>) -> AnyElement {
     let palette = &shell.palette;
-    let words: Vec<String> = explore.filter.to_lowercase().split_whitespace().map(str::to_string).collect();
+    if let Some(chosen) = &explore.chosen {
+        return clone_options(shell, sheet, explore, chosen, cx);
+    }
+    let root = shell.snapshot.selected().map(|project| format!("{}/", project.root_path.trim_end_matches('/')));
+    let project = shell.snapshot.selected().map(|project| project.id);
     let mut list = div().flex().flex_col().gap(pt(2.0));
+    let row = |name: &str, detail: String, buttons: Vec<AnyElement>| {
+        div()
+            .id(SharedString::from(format!("explore-{name}")))
+            .flex()
+            .items_center()
+            .gap(pt(10.0))
+            .min_h(pt(44.0))
+            .px(pt(10.0))
+            .py(pt(5.0))
+            .rounded(pt(7.0))
+            .hover(|style| style.bg(palette.primary(0.05)))
+            .child(icon("box").size(pt(14.0)).text_color(palette.secondary()))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().truncate().font_weight(FontWeight::MEDIUM).child(name.to_string()))
+                    .child(div().truncate().text_size(pt(11.0)).text_color(palette.secondary()).child(detail)),
+            )
+            .children(buttons)
+    };
+    if let Some(named) = explore.named() {
+        let button = pill_button(palette, format!("clone-{named}"), Some("arrow-down"), "Clone…", false)
+            .when(!sheet.working, |this| this.on_click(act(cx, RepoAct::Choose(named.clone()))))
+            .into_any_element();
+        list = list.child(row(&named, "Any repository on GitHub you can read, by its name".into(), vec![button]));
+    }
     match &explore.repos {
         None => {
             list = list.child(
                 div().py(pt(30.0)).text_size(pt(12.5)).text_color(palette.secondary()).child("Reading your repositories from GitHub…"),
             )
         }
-        Some(Err(why)) => list = list.child(div().py(pt(20.0)).text_size(pt(12.5)).text_color(palette.red()).child(why.clone())),
-        Some(Ok(repos)) => {
+        Some(Err(why)) => {
+            list = list.child(div().py(pt(20.0)).text_size(pt(12.5)).text_color(palette.red()).child(why.clone())).child(
+                div().child(pill_button(palette, "explore-again", Some("refresh"), "Try Again", false).on_click(act(cx, RepoAct::Reload))),
+            )
+        }
+        Some(Ok(_)) => {
             let text = |repo: &Value, key: &str| repo[key].as_str().unwrap_or("").to_string();
-            let shown: Vec<&Value> = repos
-                .iter()
-                .filter(|repo| {
-                    let all = format!("{} {} {}", text(repo, "repo"), text(repo, "description"), text(repo, "language")).to_lowercase();
-                    words.iter().all(|word| all.contains(word))
-                })
-                .take(80)
-                .collect();
-            if shown.is_empty() {
+            let shown: Vec<&Value> = explore.shown().into_iter().take(80).collect();
+            if shown.is_empty() && explore.named().is_none() {
                 list = list.child(div().py(pt(20.0)).text_size(pt(12.5)).text_color(palette.secondary()).child("No repository matches."));
             }
             for repo in shown {
                 let name = text(repo, "repo");
-                let cloned = repo["cloned"].as_array().is_some_and(|places| !places.is_empty());
-                let busy = explore.cloning.as_deref() == Some(name.as_str());
+                let places: Vec<(String, String)> = repo["cloned"]
+                    .as_array()
+                    .map(|places| places.iter().map(|place| (text(place, "folder"), text(place, "path"))).collect())
+                    .unwrap_or_default();
+                let cloned = !places.is_empty();
+                // Here: in the project the window is on, where a pod can be made from it.
+                let here = places.iter().find(|(_, path)| root.as_ref().is_some_and(|root| path.starts_with(root.as_str()))).cloned();
                 let mut facts = Vec::new();
                 if repo["private"].as_bool().unwrap_or(false) {
                     facts.push("private".to_string());
@@ -758,55 +940,85 @@ fn explore(shell: &Shell, sheet: &RepoSheet, explore: &Explore, cx: &mut Context
                 if repo["fork"].as_bool().unwrap_or(false) {
                     facts.push("fork".to_string());
                 }
+                if repo["archived"].as_bool().unwrap_or(false) {
+                    facts.push("archived".to_string());
+                }
                 if !text(repo, "language").is_empty() {
                     facts.push(text(repo, "language"));
                 }
                 if cloned {
                     facts.push("already cloned".to_string());
                 }
-                let button = if busy {
-                    div().text_size(pt(11.5)).text_color(palette.secondary()).child("Cloning…").into_any_element()
-                } else {
-                    pill_button(palette, format!("clone-{name}"), Some("arrow-down"), if cloned { "Clone Again" } else { "Clone" }, false)
-                        .when(sheet.working, |this| this.opacity(0.5))
-                        .when(!sheet.working, |this| this.on_click(act(cx, RepoAct::Clone(name.clone()))))
-                        .into_any_element()
-                };
-                list = list.child(
-                    div()
-                        .id(SharedString::from(format!("explore-{name}")))
-                        .flex()
-                        .items_center()
-                        .gap(pt(10.0))
-                        .min_h(pt(44.0))
-                        .px(pt(10.0))
-                        .py(pt(5.0))
-                        .rounded(pt(7.0))
-                        .hover(|style| style.bg(palette.primary(0.05)))
-                        .child(icon("box").size(pt(14.0)).text_color(palette.secondary()))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_w_0()
-                                .child(div().truncate().font_weight(FontWeight::MEDIUM).child(name.clone()))
-                                .child(
-                                    div().truncate().text_size(pt(11.0)).text_color(palette.secondary()).child(
-                                        [text(repo, "description")]
-                                            .into_iter()
-                                            .filter(|part| !part.is_empty())
-                                            .chain(facts)
-                                            .collect::<Vec<_>>()
-                                            .join(" · "),
-                                    ),
-                                ),
-                        )
-                        .child(button),
+                let mut buttons: Vec<AnyElement> = Vec::new();
+                if let (Some((folder, _)), Some(project)) = (here, project) {
+                    if sheet.for_pod {
+                        buttons.push(
+                            pill_button(palette, format!("use-{name}"), None, "Use in Pod", true)
+                                .on_click(act(cx, RepoAct::UseInPod(folder)))
+                                .into_any_element(),
+                        );
+                    } else {
+                        buttons.push(
+                            pill_button(palette, format!("pod-{name}"), Some("plus"), "New Pod…", false)
+                                .tip(palette, format!("A pod from {folder}"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.repo_sheet = None;
+                                    this.run(Act::Sheet(crate::sheets::SheetAct::NewPodWith { project, repo: folder.clone() }), window, cx)
+                                }))
+                                .into_any_element(),
+                        );
+                    }
+                }
+                buttons.push(
+                    pill_button(
+                        palette,
+                        format!("clone-{name}"),
+                        Some("arrow-down"),
+                        if cloned { "Clone Again…" } else { "Clone…" },
+                        false,
+                    )
+                    .when(sheet.working, |this| this.opacity(0.5))
+                    .when(!sheet.working, |this| this.on_click(act(cx, RepoAct::Choose(name.clone()))))
+                    .into_any_element(),
                 );
+                let detail =
+                    [text(repo, "description")].into_iter().filter(|part| !part.is_empty()).chain(facts).collect::<Vec<_>>().join(" · ");
+                list = list.child(row(&name, detail, buttons));
             }
         }
     }
+    let filters = div()
+        .flex()
+        .items_center()
+        .gap(pt(6.0))
+        .child(
+            div()
+                .id("explore-owner")
+                .flex()
+                .items_center()
+                .gap(pt(6.0))
+                .h(pt(24.0))
+                .px(pt(9.0))
+                .rounded(pt(6.0))
+                .border_1()
+                .border_color(palette.primary(0.14))
+                .bg(palette.primary(0.04))
+                .cursor_pointer()
+                .text_size(pt(12.0))
+                .child(explore.owner.clone().unwrap_or_else(|| "All owners".into()))
+                .child(icon("chevron-down").size(pt(10.0)).text_color(palette.tertiary()))
+                .on_click(act(cx, RepoAct::PickExploreOwner)),
+        )
+        .child(pill_button(palette, "explore-forks", None, "Forks", explore.forks).h(pt(24.0)).on_click(act(cx, RepoAct::Forks)))
+        .child(
+            pill_button(palette, "explore-archived", None, "Archived", explore.archived).h(pt(24.0)).on_click(act(cx, RepoAct::Archived)),
+        )
+        .child(div().flex_1())
+        .child(
+            crate::controls::icon_button(palette, "explore-reload", "refresh", 13.0)
+                .tip(palette, "Ask GitHub again")
+                .on_click(act(cx, RepoAct::Reload)),
+        );
     card(palette, "explore-sheet", 640.0)
         .child(
             div()
@@ -818,19 +1030,100 @@ fn explore(shell: &Shell, sheet: &RepoSheet, explore: &Explore, cx: &mut Context
                 .pt(pt(16.0))
                 .pb(pt(10.0))
                 .child(div().text_size(pt(15.0)).font_weight(FontWeight::SEMIBOLD).child("Explore GitHub"))
-                .child(boxed(palette, &explore.query)),
+                .child(boxed(palette, &explore.query))
+                .child(filters),
         )
         .child(div().id("explore-scroll").flex_1().min_h_0().overflow_y_scroll().px(pt(12.0)).child(list))
         .children(steps(palette, sheet).map(|steps| div().flex_none().px(pt(20.0)).py(pt(8.0)).child(steps)))
         .child(
             foot(palette)
-                .child(
-                    div().flex_1().child(
-                        choice(palette, "explore-pod", explore.pod, true, "Start a pod in it", "Opened when the clone is ready.")
-                            .on_click(act(cx, RepoAct::Pod)),
-                    ),
-                )
+                .when(!sheet.for_pod, |this| {
+                    this.child(
+                        pill_button(palette, "explore-new", Some("plus"), "New Repository…", false)
+                            .tip(palette, "Start a repository from nothing instead")
+                            .on_click(act(cx, RepoAct::New)),
+                    )
+                })
+                .child(div().flex_1())
                 .child(pill_button(palette, "explore-close", None, "Close", false).on_click(act(cx, RepoAct::Cancel))),
+        )
+        .into_any_element()
+}
+
+/// The clone being set up: where it goes, how it is fetched, and what happens after.
+fn clone_options(shell: &Shell, sheet: &RepoSheet, explore: &Explore, chosen: &str, cx: &mut Context<Shell>) -> AnyElement {
+    let palette = &shell.palette;
+    let project = shell.snapshot.selected().map(|project| project.name.clone()).unwrap_or_default();
+    let mut body = div()
+        .flex()
+        .flex_col()
+        .gap(pt(12.0))
+        .px(pt(20.0))
+        .py(pt(16.0))
+        .child(div().flex().flex_col().gap(pt(5.0)).child(label(palette, "Folder")).child(boxed(palette, &explore.folder)).child(
+            div().text_size(pt(11.5)).text_color(palette.secondary()).child(format!("In {project}, beside its other repositories.")),
+        ))
+        .child(
+            div().flex().flex_col().gap(pt(5.0)).child(label(palette, "Fetched over")).child(
+                div()
+                    .flex()
+                    .gap(pt(6.0))
+                    .child(pill_button(palette, "clone-https", None, "HTTPS", !explore.ssh).on_click(act(cx, RepoAct::Ssh(false))))
+                    .child(pill_button(palette, "clone-ssh", None, "SSH", explore.ssh).on_click(act(cx, RepoAct::Ssh(true)))),
+            ),
+        )
+        .child(
+            choice(
+                palette,
+                "clone-by-default",
+                explore.by_default,
+                true,
+                "Include in new pods by default",
+                "Ticked already when a new pod is set up in this project.",
+            )
+            .on_click(act(cx, RepoAct::ByDefault)),
+        );
+    if !sheet.for_pod {
+        body = body.child(
+            choice(palette, "explore-pod", explore.pod, true, "Start a pod in it", "“First steps”, opened when the clone is ready.")
+                .on_click(act(cx, RepoAct::Pod)),
+        );
+    }
+    body = body.children(steps(palette, sheet));
+    let title = if sheet.working {
+        "Cloning…"
+    } else if explore.pod && !sheet.for_pod {
+        "Clone and Start"
+    } else {
+        "Clone"
+    };
+    let go = chosen.to_string();
+    card(palette, "explore-sheet", 540.0)
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(pt(8.0))
+                .px(pt(20.0))
+                .pt(pt(16.0))
+                .child(div().text_size(pt(15.0)).font_weight(FontWeight::SEMIBOLD).child("Clone"))
+                .child(div().truncate().text_size(pt(13.0)).text_color(palette.secondary()).child(chosen.to_string())),
+        )
+        .child(div().id("clone-options-scroll").flex_1().min_h_0().overflow_y_scroll().child(body))
+        .child(
+            foot(palette)
+                .child(
+                    pill_button(palette, "clone-back", None, "Back", false)
+                        .when(!sheet.working, |this| this.on_click(act(cx, RepoAct::Back))),
+                )
+                .child(div().flex_1())
+                .child(pill_button(palette, "explore-close", None, "Cancel", false).on_click(act(cx, RepoAct::Cancel)))
+                .child(
+                    pill_button(palette, "clone-go", Some("arrow-down"), title, true)
+                        .when(sheet.working, |this| this.opacity(0.5))
+                        .when(!sheet.working, |this| this.on_click(act(cx, RepoAct::Clone(go)))),
+                ),
         )
         .into_any_element()
 }

@@ -3711,12 +3711,54 @@ fn a_repository_is_made_or_cloned_from_its_sheet_and_ends_in_a_pod() {
         _ => Vec::new(),
     });
     assert_eq!(listed, ["acme/lib", "acme/billing", "someone/copy"]);
+    // Forks are left out until asked for; an owner narrows the list; a name typed outright is
+    // offered though the list does not hold it.
+    let shown = |window: &mut Driven| {
+        window.read(|shell| match &shell.repo_sheet.as_ref().unwrap().kind {
+            Kind::Explore(found) => (
+                found.shown().iter().map(|repo| repo["repo"].as_str().unwrap().to_string()).collect::<Vec<_>>(),
+                found.owners(),
+                found.named(),
+            ),
+            _ => Default::default(),
+        })
+    };
+    assert_eq!(
+        shown(&mut window),
+        (vec!["acme/lib".to_string(), "acme/billing".to_string()], vec!["acme".to_string(), "someone".to_string()], None)
+    );
+    window.run(baboon_app::Act::Repo(RepoAct::Forks));
+    assert_eq!(shown(&mut window).0.len(), 3);
+    window.run(baboon_app::Act::Repo(RepoAct::ExploreOwner(Some("someone".into()))));
+    assert_eq!(shown(&mut window).0, ["someone/copy"]);
+    window.run(baboon_app::Act::Repo(RepoAct::ExploreOwner(None)));
+    window.run(baboon_app::Act::Repo(RepoAct::Forks));
+    window.type_text("https://github.com/elsewhere/tool");
+    assert_eq!(shown(&mut window), (Vec::new(), vec!["acme".to_string(), "someone".to_string()], Some("elsewhere/tool".to_string())));
+    window.update(|shell, cx| {
+        let Kind::Explore(found) = &mut shell.repo_sheet.as_mut().unwrap().kind else { panic!("the Explore sheet") };
+        found.query.clone().update(cx, |input, cx| input.set_text("", cx));
+        found.filter.clear();
+        cx.notify();
+    });
     window.picture("explore-github");
+    // A clone is set up before anything is fetched: its folder, how it is fetched, what follows.
+    window.run(baboon_app::Act::Repo(RepoAct::Choose("acme/lib".into())));
     window.run(baboon_app::Act::Repo(RepoAct::Pod));
+    window.run(baboon_app::Act::Repo(RepoAct::ByDefault));
+    window.type_text("library");
+    window.picture("explore-github-clone");
+    window.run(baboon_app::Act::Repo(RepoAct::Back));
+    assert!(window.read(|shell| matches!(&shell.repo_sheet.as_ref().unwrap().kind, Kind::Explore(found) if found.chosen.is_none())));
+    window.run(baboon_app::Act::Repo(RepoAct::Choose("acme/lib".into())));
+    window.type_text("lib");
     window.run(baboon_app::Act::Repo(RepoAct::Clone("acme/lib".into())));
     window.until("the clone", |shell| shell.repo_sheet.is_none());
     assert!(base.join("proj/lib/.git").exists());
     assert!(!base.join("proj/lib.worktrees").exists(), "no pod was asked for");
+    window.until("in new pods by default", |shell| {
+        shell.snapshot.selected().is_some_and(|project| project.repos.iter().any(|repo| repo.name == "lib" && repo.include_by_default))
+    });
     window.until("the project to know it", |shell| {
         shell.snapshot.selected().is_some_and(|project| project.repos.iter().any(|repo| repo.name == "lib"))
     });
