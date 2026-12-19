@@ -6,6 +6,7 @@ use super::sidebar::live_glyph;
 use super::{live_item, page_title};
 use crate::icons::icon;
 use crate::menu::MenuItem;
+use crate::pane_drag::{self, PaneDraggable, Part};
 use crate::shell::{Act, Shell};
 use crate::theme::pt;
 use baboon_core::live::Face;
@@ -69,17 +70,26 @@ pub fn tree(
                 .overflow_hidden()
                 // A press anywhere in a pane focuses it before the click is handled.
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| this.run(Act::FocusPane(id), window, cx)))
+                .map(|this| pane_drag::hears(this, id, Part::Whole, cx))
+                .on_drop(cx.listener(move |this, dragged: &pane_drag::Dragged, _, cx| this.pane_dropped(dragged, id, cx)))
                 .child(strip(shell, &layout, &placement.pane, worktrees, focused && split, cx))
-                .child(div().relative().flex_1().min_h_0().w_full().child(content(
-                    shell,
-                    target,
-                    worktrees,
-                    &placement.pane,
-                    rect.width as f32,
-                    rect.height as f32 - STRIP_HEIGHT,
-                    window,
-                    cx,
-                ))),
+                .child(
+                    pane_drag::hears(div().relative().flex_1().min_h_0().w_full(), id, Part::Body, cx)
+                        .child(content(
+                            shell,
+                            target,
+                            worktrees,
+                            &placement.pane,
+                            rect.width as f32,
+                            rect.height as f32 - STRIP_HEIGHT,
+                            window,
+                            cx,
+                        ))
+                        .children(
+                            pane_drag::over(shell, id, cx)
+                                .and_then(|zone| pane_drag::highlight(palette, zone, rect.width as f32, rect.height as f32 - STRIP_HEIGHT)),
+                        ),
+                ),
         );
     }
     for divider in &geometry.dividers {
@@ -158,6 +168,10 @@ fn strip(shell: &Shell, layout: &Layout, pane: &Pane, worktrees: &[Worktree], ma
     let well = palette.primary(if palette.dark { 0.05 } else { 0.045 });
     let rule = palette.primary(0.12);
     let pane_id = pane.id;
+    let dropping = match pane_drag::over(shell, pane_id, cx) {
+        Some(baboon_core::panes::DropZone::Tab(index)) => Some(index),
+        _ => None,
+    };
     let mut row = div().flex().flex_none().w_full().h(pt(STRIP_HEIGHT));
     for (index, page) in pane.tabs.iter().enumerate() {
         let selected = *page == pane.page;
@@ -173,6 +187,9 @@ fn strip(shell: &Shell, layout: &Layout, pane: &Pane, worktrees: &[Worktree], ma
         row = row.child(
             div()
                 .id(SharedString::from(format!("pane-tab-{pane_id}-{index}")))
+                .pane_draggable(palette, pane_drag::Dragged::tab(page.clone(), pane_id, title.clone()))
+                .map(|this| pane_drag::hears(this, pane_id, Part::Tab(index), cx))
+                .when(dropping == Some(index), |this| this.child(pane_drag::insertion_bar(palette)))
                 .group("pane-tab")
                 .relative()
                 .flex()
@@ -268,8 +285,11 @@ fn strip(shell: &Shell, layout: &Layout, pane: &Pane, worktrees: &[Worktree], ma
             .hover(|style| style.bg(palette.primary(0.12)))
             .child(icon(glyph).size(pt(12.0)).text_color(palette.secondary()))
     };
+    let count = pane.tabs.len();
     row.child(
-        div()
+        pane_drag::hears(div(), pane_id, Part::StripEnd(count), cx)
+            .relative()
+            .when(dropping == Some(count), |this| this.child(pane_drag::insertion_bar(palette)))
             .flex()
             .flex_1()
             .items_center()

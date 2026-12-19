@@ -8,6 +8,7 @@
 
 use crate::icons::icon;
 use crate::menu::MenuItem;
+use crate::pane_drag::{Dragged, PaneDraggable};
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
 use baboon_core::changes::{ChangeScope, ChangedFile, DiffSide, TreeRow};
@@ -520,6 +521,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 None,
                 selected,
             )
+            .pane_draggable(palette, Dragged::page(page.clone(), "Commit Graph"))
             .on_click(open(page, cx))
             .into_any_element()
         }
@@ -629,6 +631,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 Some(letter),
                 picked,
             )
+            .pane_draggable(palette, Dragged::change(&at, file.clone(), side.clone()))
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                 let beside = event.modifiers().alt;
                 this.run(
@@ -784,6 +787,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
             };
             let (click_at, click_path) = (at.clone(), path.clone());
             row(palette, id, m::ONE_LINE_ROW, 2 + file.level, file.open, glyph, name, trailing, selected)
+                .when(!is_folder, |this| this.pane_draggable(palette, Dragged::page(Page::file(&path), file.entry.name.clone())))
                 .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                     let act = if is_folder {
                         Act::ToggleFolder { worktree: click_at.clone(), folder: click_path.clone() }
@@ -849,10 +853,11 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 2,
                 None,
                 provider_mark(session.provider, 16.0).into_any_element(),
-                two_lines(palette, title, detail, selected),
+                two_lines(palette, title.clone(), detail, selected),
                 None,
                 selected,
             )
+            .pane_draggable(palette, Dragged::page(page.clone(), title))
             .on_click(open(page, cx))
             .on_mouse_down(
                 MouseButton::Right,
@@ -930,10 +935,14 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 1,
                 None,
                 live_glyph(palette, &item, 13.0),
-                two_lines(palette, title, detail, selected),
+                two_lines(palette, title.clone(), detail, selected),
                 ring,
                 selected,
             )
+            .map(|this| match page.clone() {
+                Some(page) => this.pane_draggable(palette, Dragged::page(page, title)),
+                None => this,
+            })
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, _, window, cx| {

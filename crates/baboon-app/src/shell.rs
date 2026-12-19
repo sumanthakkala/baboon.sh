@@ -259,6 +259,12 @@ pub enum Act {
     OpenInCursor(Vec<String>),
     /// A window of the chosen terminal app in each folder.
     OpenInTerminal(Vec<String>),
+    /// A page let go over a pane: a tab or a sidebar row dragged there.
+    DropPage {
+        dragged: Box<crate::pane_drag::Dragged>,
+        pane: Uuid,
+        zone: baboon_core::panes::DropZone,
+    },
     /// Quitting, and the question about unsaved files.
     Quit(crate::app_menu::QuitAct),
     /// A key or a menu command for the panes of the tab in front.
@@ -355,6 +361,8 @@ pub struct Shell {
     /// The terminal apps installed and the default among them, as last asked: what the top
     /// bar's terminal menu lists.
     pub terminals: Option<baboon_server::api::TerminalChoices>,
+    /// The pane and zone a dragged page is over.
+    pub pane_drop: Option<(Uuid, baboon_core::panes::DropZone)>,
     /// The unsaved files the app is asking about before it quits.
     pub quit_prompt: Option<Vec<String>>,
     /// Quit Anyway was chosen: the window may close with files unsaved.
@@ -457,6 +465,7 @@ impl Shell {
             routines: crate::routines::RoutinesView::default(),
             pulse: crate::pulse::PulseView::default(),
             terminals: None,
+            pane_drop: None,
             quit_prompt: None,
             quit_allowed: false,
             quits: false,
@@ -963,6 +972,7 @@ impl Shell {
                 return;
             }
             Act::PaneKey(key) => self.pane_key(key),
+            Act::DropPage { dragged, pane, zone } => self.drop_page(*dragged, pane, zone, cx),
             Act::Terminal(act) => {
                 self.terminal_act(act, cx);
                 return;

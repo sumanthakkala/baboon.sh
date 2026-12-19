@@ -26,6 +26,7 @@ pub mod input;
 pub mod jump;
 pub mod markdown;
 pub mod menu;
+pub mod pane_drag;
 pub mod pod_menu;
 pub mod pods;
 pub mod process;

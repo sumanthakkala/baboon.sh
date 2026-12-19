@@ -252,6 +252,28 @@ impl Driven {
 
     /// A press at one point, moves through others with the button held, and a release at the last.
     fn drag(&mut self, from: (f32, f32), through: &[(f32, f32)]) {
+        self.hold(from, through);
+        self.release(through.last().copied().unwrap_or(from));
+    }
+
+    /// Lets go of what `hold` took.
+    fn release(&mut self, (x, y): (f32, f32)) {
+        let event = gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position: gpui::point(px(x), px(y)),
+            modifiers: Default::default(),
+            click_count: 1,
+        });
+        self.cx
+            .update_window(self.window.into(), |_, window, cx| {
+                window.dispatch_event(event, cx);
+            })
+            .unwrap();
+        self.settle();
+    }
+
+    /// Presses at a point and moves through the others, without letting go.
+    fn hold(&mut self, from: (f32, f32), through: &[(f32, f32)]) {
         let at = |(x, y): (f32, f32)| gpui::point(px(x), px(y));
         let button = gpui::MouseButton::Left;
         let mut events = vec![
@@ -274,13 +296,6 @@ impl Driven {
                 pressed_button: Some(button),
                 modifiers: Default::default(),
             })
-        }));
-        let last = through.last().copied().unwrap_or(from);
-        events.push(gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
-            button,
-            position: at(last),
-            modifiers: Default::default(),
-            click_count: 1,
         }));
         for event in events {
             self.cx
@@ -520,6 +535,54 @@ fn the_sidebar_opens_pages_and_the_strip_closes_and_splits_them() {
     window.picture("workbench-after-split");
     window.keys("cmd-shift-w");
     assert!(window.read(|shell| shell.selection.workbench.is_none()), "⌘⇧W closes the pod's tab");
+}
+
+#[test]
+fn a_row_or_a_tab_dragged_onto_a_pane_becomes_a_tab_there_or_splits_it() {
+    use baboon_core::panes::DropZone;
+    let snapshot = busy("cursor-dark");
+    let target = pod_target(&snapshot);
+    let api = snapshot.groups[0].pods[0].members[0].worktree.path.clone();
+    let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+    let tabs = |window: &mut Driven| -> Vec<Vec<Page>> {
+        window.read(|shell| shell.selection.layout_for(None).panes().iter().map(|pane| pane.tabs.clone()).collect())
+    };
+    let showing = |shell: &Shell| shell.selection.layout_for(None).focused_page();
+    let graph = Page::graph(&api);
+    assert_eq!(tabs(&mut window), [vec![Page::Overview]]);
+
+    // "Commit Graph" held over the pane's right edge: the half it would take is marked, and
+    // nothing has changed yet.
+    window.hold((120.0, 190.0), &[(200.0, 260.0), (1340.0, 500.0)]);
+    let first = window.read(|shell| shell.selection.layout_for(None).panes()[0].id);
+    assert_eq!(window.read(|shell| shell.pane_drop), Some((first, DropZone::Right)));
+    assert_eq!(tabs(&mut window), [vec![Page::Overview]]);
+    window.picture("pane-drop-edge");
+    // Let go: the pane splits, the graph in the new half, which has the focus.
+    window.release((1340.0, 500.0));
+    assert_eq!(tabs(&mut window), [vec![Page::Overview], vec![graph.clone()]]);
+    assert_eq!(window.read(showing), graph);
+    assert_eq!(window.read(|shell| shell.pane_drop), None);
+
+    // Its tab dragged to the end of the first pane's strip moves there; the pane it left,
+    // with no tab, closes.
+    window.hold((880.0, 91.0), &[(860.0, 95.0), (700.0, 91.0)]);
+    assert_eq!(window.read(|shell| shell.pane_drop), Some((first, DropZone::Tab(1))));
+    window.picture("pane-drop-strip");
+    window.release((700.0, 91.0));
+    assert_eq!(tabs(&mut window), [vec![Page::Overview, graph.clone()]]);
+    assert_eq!(window.read(showing), graph);
+
+    // Along its own strip a tab moves: before the first tab, let go on that tab's leading half.
+    window.drag((440.0, 91.0), &[(420.0, 93.0), (300.0, 91.0)]);
+    assert_eq!(tabs(&mut window), [vec![graph.clone(), Page::Overview]]);
+
+    // Onto the middle of the pane it is already in: nowhere to go, nothing changes.
+    window.drag((320.0, 91.0), &[(330.0, 120.0), (800.0, 500.0)]);
+    assert_eq!(tabs(&mut window), [vec![graph.clone(), Page::Overview]]);
+    // A drag let go outside every pane leaves no zone behind.
+    window.drag((320.0, 91.0), &[(330.0, 120.0), (120.0, 500.0)]);
+    assert_eq!(tabs(&mut window), [vec![graph, Page::Overview]]);
 }
 
 /// What an agent's interface looks like in a terminal: colours, a box, a prompt.
