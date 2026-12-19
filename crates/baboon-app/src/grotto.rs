@@ -159,6 +159,12 @@ pub struct GrottoView {
     pub earlier: usize,
     /// The message whose Copy was just pressed: its button shows a tick for a moment.
     pub copied: Option<Uuid>,
+    /// Something was just kept from the menu bar (the clipboard, a quick note): its button says
+    /// "Stashed" for a moment. The count is which flash it was, so an older one ends no newer one.
+    pub stashed: Option<u64>,
+    /// Files and pictures on their way into the draft: copied in off the window, as many as are
+    /// still going. While any are, the draft shows a spinner and Send waits.
+    pub importing: usize,
     /// Decoded thumbnails of the pictures in view; see `stash_thumbs`.
     pub thumbs: Rc<RefCell<Thumbnails>>,
     /// Whether files go on the system's clipboard as files; only the app itself turns this on.
@@ -289,7 +295,10 @@ impl Shell {
             // No window in this: the panel's window comes and goes, and keeping a note needs none.
             let subscription = cx.subscribe(&input, |this: &mut Shell, input, event: &InputEvent, cx| {
                 if let InputEvent::Submitted(text) = event {
-                    this.keep_in_stash(text.clone(), cx);
+                    if !text.trim().is_empty() {
+                        this.keep_in_stash(text.clone(), cx);
+                        this.flash_stashed(cx);
+                    }
                     input.update(cx, |input, cx| input.set_text("", cx));
                 }
             });
@@ -303,6 +312,41 @@ impl Shell {
     }
 
     /// A finished note into the stash; what is being written in the composer is put back after.
+    /// Something to attach to the draft, copied in behind the window: counted while it goes.
+    fn grotto_import(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut baboon_server::api::Api) + Send + 'static) {
+        self.grotto.importing += 1;
+        cx.notify();
+        self.ask_then(
+            cx,
+            move |api| {
+                change(api);
+                board(api)
+            },
+            |shell, board, cx| {
+                shell.grotto.importing = shell.grotto.importing.saturating_sub(1);
+                shell.grotto.board = board;
+                cx.notify();
+            },
+        );
+    }
+
+    /// "Stashed" on the menu bar's button for a moment.
+    pub(crate) fn flash_stashed(&mut self, cx: &mut Context<Self>) {
+        let flash = self.grotto.stashed.map_or(1, |last| last + 1);
+        self.grotto.stashed = Some(flash);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(1200)).await;
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                if shell.grotto.stashed == Some(flash) {
+                    shell.grotto.stashed = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn keep_in_stash(&mut self, text: String, cx: &mut Context<Self>) {
         if text.trim().is_empty() {
             return;
@@ -374,6 +418,8 @@ impl Shell {
                 self.grotto.board.section = section;
                 self.grotto_change(cx, move |api| api.engine.update_grotto_settings(|settings| settings.section = section));
             }
+            // Not while files are still coming in: the message would go without them.
+            GrottoAct::Send if self.grotto.importing > 0 => {}
             GrottoAct::Send => {
                 let text = self.composer_text(cx);
                 self.set_composer("", cx);
@@ -475,7 +521,7 @@ impl Shell {
                 })
                 .detach();
             }
-            GrottoAct::Attach(paths) => self.grotto_change(cx, move |api| {
+            GrottoAct::Attach(paths) => self.grotto_import(cx, move |api| {
                 if let Some(stash) = api.engine.stash.as_mut() {
                     stash.attach(&paths);
                 }
@@ -500,8 +546,14 @@ impl Shell {
                     cx.open_url(&format!("file://{}", path.display()));
                 }
             }
-            GrottoAct::Keep(text) => self.keep_in_stash(text, cx),
-            GrottoAct::AttachPicture(bytes) => self.grotto_change(cx, move |api| {
+            // The menu bar's quick note: kept, and its button says so for a moment.
+            GrottoAct::Keep(text) => {
+                if !text.trim().is_empty() {
+                    self.keep_in_stash(text, cx);
+                    self.flash_stashed(cx);
+                }
+            }
+            GrottoAct::AttachPicture(bytes) => self.grotto_import(cx, move |api| {
                 if let Some(stash) = api.engine.stash.as_mut() {
                     let name = baboon_core::stash::pasted_image_name(baboon_core::time::now_seconds());
                     stash.attach_data(&bytes, &name);
@@ -670,7 +722,10 @@ impl Shell {
                             stash.stash_data(&bytes, &baboon_core::stash::pasted_image_name(now), now);
                         }
                     });
+                } else {
+                    return;
                 }
+                self.flash_stashed(cx);
             }
             GrottoAct::ChooseFolders => {
                 let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
@@ -1551,10 +1606,13 @@ fn stash_page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         composer = composer
             .child(div().text_size(pt(11.0)).text_color(palette.accent).child("Editing a message · Return to save · Escape to cancel"));
     }
-    if !board.draft.is_empty() {
+    if !board.draft.is_empty() || view.importing > 0 {
         let mut files = div().flex().flex_wrap().gap(pt(8.0));
         for each in &board.draft {
             files = files.child(attachment(shell, each, true, cx));
+        }
+        if view.importing > 0 {
+            files = files.child(importing_tile(shell));
         }
         composer = composer.child(files);
     }
@@ -1658,7 +1716,15 @@ fn stash_page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                 .child(div().flex_1())
                 .child(
                     pill_button(palette, "stash-send", Some("arrow-up"), if view.editing.is_some() { "Save" } else { "Send" }, true)
-                        .tip(palette, "Send (Return · Shift-Return for a new line)")
+                        .when(view.importing > 0, |this| this.opacity(0.45))
+                        .tip(
+                            palette,
+                            if view.importing > 0 {
+                                "Waiting for the files to come in"
+                            } else {
+                                "Send (Return · Shift-Return for a new line)"
+                            },
+                        )
                         .on_click(cx.listener(|this, _, window, cx| this.run(Act::Grotto(GrottoAct::Send), window, cx))),
                 ),
         );
@@ -1819,8 +1885,11 @@ pub(crate) fn menu_bar_section(shell: &Shell, cx: &mut Context<Shell>) -> AnyEle
             .flex()
             .gap(pt(8.0))
             .child(
-                wide_button("bar-grotto-clipboard", "clipboard", "Stash the Clipboard", palette.accent)
-                    .on_click(click(Act::Grotto(GrottoAct::StashClipboard), cx)),
+                match view.stashed {
+                    Some(_) => wide_button("bar-grotto-clipboard", "check", "Stashed", palette.accent),
+                    None => wide_button("bar-grotto-clipboard", "clipboard", "Stash the Clipboard", palette.accent),
+                }
+                .on_click(click(Act::Grotto(GrottoAct::StashClipboard), cx)),
             )
             .child(
                 wide_button("bar-grotto-folder", "folder", "Open Folder…", palette.secondary())
@@ -1853,7 +1922,10 @@ pub(crate) fn menu_bar_section(shell: &Shell, cx: &mut Context<Shell>) -> AnyEle
                         cx.listener(move |this, _, _, cx| {
                             let text = keep.read(cx).text().to_string();
                             keep.update(cx, |input, cx| input.set_text("", cx));
-                            this.keep_in_stash(text, cx);
+                            if !text.trim().is_empty() {
+                                this.keep_in_stash(text, cx);
+                                this.flash_stashed(cx);
+                            }
                         }),
                     ),
                 ),
@@ -1872,6 +1944,7 @@ pub(crate) fn menu_bar_section(shell: &Shell, cx: &mut Context<Shell>) -> AnyEle
                 Some(_) => "file",
             };
             let age = crate::graph::ago(view.now() as i64, message.date as i64);
+            let copied = view.copied == Some(message.id);
             rows = rows.child(
                 div()
                     .id(SharedString::from(format!("bar-stash-{}", message.id)))
@@ -1886,9 +1959,16 @@ pub(crate) fn menu_bar_section(shell: &Shell, cx: &mut Context<Shell>) -> AnyEle
                     .hover(|style| style.bg(palette.primary(0.07)))
                     .child(icon(glyph).flex_none().size(pt(12.0)).text_color(palette.secondary()))
                     .child(div().flex_1().min_w_0().truncate().child(summary(message)))
-                    .child(div().flex_none().text_size(pt(11.0)).text_color(palette.secondary()).child(age))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(pt(11.0))
+                            .text_color(if copied { palette.green() } else { palette.secondary() })
+                            .child(if copied { "Copied".to_string() } else { age }),
+                    )
                     .tip(palette, "Copy it back to the clipboard")
-                    .on_click(click(Act::CopyText(message.text.clone()), cx)),
+                    // The whole message, its files as files, as the stash's own Copy does.
+                    .on_click(click(Act::Grotto(GrottoAct::Copy(message.id)), cx)),
             );
         }
         body = body.child(section_label(palette, "inbox", "Stash", "latest first · click to copy").px(pt(0.0))).child(rows).child(
@@ -1932,12 +2012,53 @@ pub(crate) fn menu_bar_section(shell: &Shell, cx: &mut Context<Shell>) -> AnyEle
                             .text_color(palette.tertiary())
                             .child(folders),
                     )
+                    .children(live_dot(palette, &shell.snapshot.live_summary(space.folders.iter().map(String::as_str))))
                     .on_click(click(Act::Grotto(GrottoAct::OpenSpace(space.id)), cx)),
             );
         }
         body = body.child(section_label(palette, "grid", "Spaces", "").px(pt(0.0))).child(rows);
     }
     body.into_any_element()
+}
+
+/// A file still being copied into the draft: a turning mark where it will be, still under
+/// Reduce Motion.
+fn importing_tile(shell: &Shell) -> gpui::Stateful<Div> {
+    let palette = &shell.palette;
+    let turn = shell.motion.phase(1.0) as f32 * std::f32::consts::TAU;
+    div()
+        .id("grotto-importing")
+        .flex_none()
+        .size(pt(56.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(pt(8.0))
+        .bg(palette.primary(0.05))
+        .child(
+            icon("refresh")
+                .size(pt(16.0))
+                .text_color(palette.secondary())
+                .with_transformation(gpui::Transformation::rotate(gpui::radians(turn))),
+        )
+        .tip(palette, "Bringing it in…")
+}
+
+/// What runs in a space's folders, as a pod row says it: a dot, green while an agent works,
+/// orange while one waits, and the words. Nothing when nothing runs there.
+fn live_dot(palette: &crate::theme::Palette, live: &baboon_core::pods_page::LiveSummary) -> Option<Div> {
+    let text = live.summary()?;
+    Some(
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(pt(4.0))
+            .text_size(pt(11.0))
+            .text_color(palette.secondary())
+            .child(div().size(pt(6.0)).rounded_full().bg(if live.working_agents > 0 { palette.green() } else { palette.orange() }))
+            .child(text),
+    )
 }
 
 pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {

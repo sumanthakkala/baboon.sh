@@ -3482,8 +3482,21 @@ fn the_grotto_keeps_a_stash_and_opens_folders_as_spaces() {
     let note = base.join("notes.txt");
     std::fs::write(&note, "a note to keep\n").unwrap();
     window.run(baboon_app::Act::Grotto(GrottoAct::Attach(vec![note.clone()])));
-    window.until("the draft's file", |shell| shell.grotto.board.draft.len() == 1);
+    window.until("the draft's file", |shell| shell.grotto.board.draft.len() == 1 && shell.grotto.importing == 0);
+    // While another file is still coming in, Send waits: the message would go without it.
+    window.update(|shell, cx| {
+        shell.grotto.importing = 1;
+        cx.notify();
+    });
     say(&mut window, "the notes");
+    window.pass(std::time::Duration::from_millis(200));
+    assert_eq!(window.read(|shell| shell.grotto.board.messages.len()), 2, "held while importing");
+    window.picture("grotto-importing");
+    window.update(|shell, cx| {
+        shell.grotto.importing = 0;
+        cx.notify();
+    });
+    window.run(baboon_app::Act::Grotto(GrottoAct::Send));
     window.until("three messages", |shell| shell.grotto.board.messages.len() == 3 && shell.grotto.board.draft.is_empty());
     let (first, third) = window.read(|shell| (shell.grotto.board.messages[0].id, shell.grotto.board.messages[2].clone()));
     assert_eq!((third.text.as_str(), third.attachments[0].name.as_str()), ("the notes", "notes.txt"));
@@ -3612,7 +3625,24 @@ fn the_grotto_keeps_a_stash_and_opens_folders_as_spaces() {
     window.until("the note kept", move |shell| shell.grotto.board.messages.len() == before + 1);
     let kept = window.read(|shell| shell.grotto.board.messages.last().cloned().unwrap());
     assert_eq!(baboon_app::grotto::summary(&kept), "remember the milk");
+    // Kept: the button says "Stashed" for a moment, then is itself again.
+    assert!(window.read(|shell| shell.grotto.stashed.is_some()), "the Stashed flash");
+    // A space where an agent works says so on its row.
+    let space_folder = window.read(|shell| shell.grotto.board.spaces[0].folders[0].clone());
+    window.update(move |shell, cx| {
+        let mut snapshot = (*shell.snapshot).clone();
+        snapshot.live.insert(space_folder, baboon_core::pods_page::LiveSummary { working_agents: 1, ..Default::default() });
+        shell.snapshot = std::sync::Arc::new(snapshot);
+        cx.notify();
+    });
     window.picture("menubar-grotto");
+    window.pass(std::time::Duration::from_millis(1400));
+    assert!(window.read(|shell| shell.grotto.stashed.is_none()), "the flash ends");
+    // A click on a recent row copies the message back and says "Copied" there.
+    window.run(baboon_app::Act::Grotto(GrottoAct::Copy(kept.id)));
+    assert_eq!(window.read(|shell| shell.grotto.copied), Some(kept.id));
+    assert_eq!(window.read(|shell| shell.grotto.handed_back.last().map(|(text, _)| text.clone())), Some(kept.text.clone()));
+    window.picture("menubar-grotto-copied");
     window.run(baboon_app::Act::MenuBar(MenuBarAct::ShowGrotto(Section::Stash)));
     window.until("the stash in the window", |shell| shell.grotto.board.section == Section::Stash);
     window.update(|shell, cx| {

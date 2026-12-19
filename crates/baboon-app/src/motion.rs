@@ -380,7 +380,9 @@ impl Shell {
         let looping = !self.snapshot.attention.is_empty()
             || on_page(MainView::PulseDeck)
             || (self.snapshot.reviews_at_work > 0 && self.selection.available.contains(&MainView::GitOps))
-            || self.agent_working_in_view();
+            || self.agent_working_in_view()
+            // A file on its way into the stash's draft turns its mark.
+            || (self.grotto.importing > 0 && on_page(MainView::Grotto));
         looping.then_some(LOOP_FPS).or(clock)
     }
 
