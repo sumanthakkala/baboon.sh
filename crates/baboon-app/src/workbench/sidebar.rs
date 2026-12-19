@@ -520,7 +520,7 @@ fn head_button(
 }
 
 impl Shell {
-    fn sidebar_paths(&self) -> Vec<String> {
+    pub(crate) fn sidebar_paths(&self) -> Vec<String> {
         let Some(target) = &self.selection.workbench else { return Vec::new() };
         super::worktrees(&self.snapshot, target).into_iter().map(|worktree| worktree.path).collect()
     }

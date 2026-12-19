@@ -2,10 +2,32 @@
 //! cut (each a few blocks), so what is parsed here is always a bounded piece of text.
 
 use crate::theme::{pt, Palette};
+use baboon_core::syntax::{Language, Span, State};
 use gpui::{
-    div, prelude::*, AnyElement, Div, FontStyle, FontWeight, HighlightStyle, SharedString, StrikethroughStyle, StyledText, UnderlineStyle,
+    div, img, prelude::*, AnyElement, App, Div, FontStyle, FontWeight, HighlightStyle, InteractiveText, SharedString, StrikethroughStyle,
+    StyledImage, StyledText, UnderlineStyle, Window,
 };
 use std::ops::Range;
+use std::sync::Arc;
+
+/// Opens what a link in a page leads to.
+pub type OpenLink = Arc<dyn Fn(&str, &mut Window, &mut App)>;
+
+/// What a block needs of the page it is drawn in. The default is a page whose links are only
+/// drawn and whose pictures have no folder to be looked for in.
+#[derive(Clone, Default)]
+pub struct Page {
+    /// Tells this page's texts from every other's on screen.
+    pub key: SharedString,
+    /// The folder a picture named beside the document is looked for in.
+    pub base: Option<String>,
+    pub open: Option<OpenLink>,
+}
+
+/// The most code in one block that is read for colours; more is drawn plain.
+const COLORED_CODE_LIMIT: usize = 64 * 1024;
+/// The longest line of a code block that is read for colours.
+const COLORED_LINE_LIMIT: usize = 4_000;
 
 /// How a stretch of a line is marked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +65,15 @@ pub enum Block {
     Code {
         language: String,
         text: String,
+        /// Each line's colours, read once with the block; empty for a language not known.
+        colors: Vec<Vec<Span>>,
+    },
+    /// A picture standing as a paragraph of its own: `![alt](source)`, and where it leads
+    /// when it is itself a link.
+    Image {
+        alt: String,
+        source: String,
+        link: Option<String>,
     },
     Rule,
     Table {
@@ -68,6 +99,14 @@ pub fn inline(source: &str) -> Inline {
             out.text.push(characters[index + 1]);
             index += 2;
             continue;
+        }
+        // A picture inside a line is drawn as a link to it, by its description.
+        if character == '!' && characters.get(index + 1) == Some(&'[') {
+            let close = (index + 2..characters.len()).find(|end| characters[*end] == ']');
+            if close.is_some_and(|close| characters.get(close + 1) == Some(&'(')) {
+                index += 1;
+                continue;
+            }
         }
         // Code takes everything up to its closing tick as it is.
         if character == '`' {
@@ -192,6 +231,85 @@ fn is_table_rule(line: &str) -> bool {
 }
 
 /// The blocks of a piece of Markdown, in order.
+/// A line that is one picture and nothing else: `![alt](source "title")`, or that inside a
+/// link, `[![alt](source)](href)`.
+fn image_line(line: &str) -> Option<(String, String, Option<String>)> {
+    let picture = |text: &str| -> Option<(String, String, usize)> {
+        let rest = text.strip_prefix("![")?;
+        let close = rest.find("](")?;
+        let end = close + 2 + rest[close + 2..].find(')')?;
+        let source = rest[close + 2..end].split_whitespace().next()?.to_string();
+        Some((rest[..close].to_string(), source, 2 + end + 1))
+    };
+    if let Some(inner) = line.strip_prefix('[') {
+        let (alt, source, used) = picture(inner)?;
+        let href = inner[used..].strip_prefix("](")?.strip_suffix(')')?;
+        return Some((alt, source, Some(href.split_whitespace().next()?.to_string())));
+    }
+    let (alt, source, used) = picture(line)?;
+    (used == line.len()).then_some((alt, source, None))
+}
+
+/// The language a fence names, by the names people write after the ticks.
+fn language_named(name: &str) -> Option<&'static Language> {
+    let name = name.split(|character: char| character.is_whitespace() || character == ',' || character == '{').next()?.to_ascii_lowercase();
+    let extension = match name.as_str() {
+        "" => return None,
+        "rust" => "rs",
+        "python" | "python3" => "py",
+        "javascript" | "node" => "js",
+        "typescript" => "ts",
+        "shell" | "bash" | "zsh" | "console" | "shellscript" => "sh",
+        "yml" => "yaml",
+        "golang" => "go",
+        "c++" => "cpp",
+        "objective-c" | "objc" => "m",
+        "kotlin" => "kt",
+        "ruby" => "rb",
+        "markdown" => "md",
+        other => other,
+    };
+    Language::of(&format!("code.{extension}"))
+}
+
+/// A code block's colours, line by line, the state carried down the block. Bounded: a block
+/// over the limit, or of a language not known, has none and is drawn plain.
+fn code_colors(language: &str, text: &str) -> Vec<Vec<Span>> {
+    let Some(language) = language_named(language).filter(|_| text.len() <= COLORED_CODE_LIMIT) else { return Vec::new() };
+    let mut state = State::Normal;
+    text.split('\n')
+        .map(|line| {
+            if line.len() > COLORED_LINE_LIMIT {
+                return Vec::new();
+            }
+            let (spans, next) = language.line(line, state);
+            state = next;
+            spans
+        })
+        .collect()
+}
+
+/// Where a picture named in a page is on disk, when it is: named in full, under `~`, as a
+/// `file://` address, or beside the document. A picture on the web has no path. Reads nothing.
+pub fn image_path(source: &str, base: Option<&str>) -> Option<std::path::PathBuf> {
+    let lower = source.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("data:") {
+        return None;
+    }
+    let decoded = baboon_core::terminal_links::percent_decoded(source.split(['#', '?']).next().unwrap_or(""));
+    if let Some(rest) = decoded.strip_prefix("file://") {
+        return Some(rest[rest.find('/')?..].into());
+    }
+    if decoded.starts_with('/') {
+        return Some(decoded.into());
+    }
+    if let Some(rest) = decoded.strip_prefix("~/") {
+        return Some(format!("{}/{rest}", std::env::var("HOME").unwrap_or_default()).into());
+    }
+    let base = base.filter(|_| !decoded.is_empty())?;
+    Some(format!("{base}/{decoded}").into())
+}
+
 pub fn blocks(source: &str) -> Vec<Block> {
     let lines: Vec<&str> = source.lines().collect();
     let mut out = Vec::new();
@@ -215,7 +333,9 @@ pub fn blocks(source: &str) -> Vec<Block> {
                 body.push(lines[index]);
                 index += 1;
             }
-            out.push(Block::Code { language, text: body.join("\n") });
+            let text = body.join("\n");
+            let colors = code_colors(&language, &text);
+            out.push(Block::Code { language, text, colors });
             index += 1;
             continue;
         }
@@ -259,6 +379,9 @@ pub fn blocks(source: &str) -> Vec<Block> {
             }
             out.push(Block::Table { head, rows });
             continue;
+        } else if let Some((alt, source, link)) = image_line(trimmed) {
+            flush(&mut paragraph, &mut out);
+            out.push(Block::Image { alt, source, link });
         } else {
             paragraph.push(trimmed);
         }
@@ -318,9 +441,65 @@ fn flatten(mut marks: Vec<(Range<usize>, HighlightStyle)>) -> Vec<(Range<usize>,
     out
 }
 
-/// One block, drawn.
+/// A line's text; its links answer a click when the page opens links. `slot` tells this text
+/// from the others of its block.
+fn text(palette: &Palette, inline: &Inline, page: &Page, index: usize, slot: usize) -> AnyElement {
+    let styled = styled(palette, inline);
+    match &page.open {
+        Some(open) if !inline.links.is_empty() => {
+            let open = open.clone();
+            let (ranges, targets): (Vec<Range<usize>>, Vec<String>) = inline.links.iter().cloned().unzip();
+            InteractiveText::new(SharedString::from(format!("{}-{index}-{slot}", page.key)), styled)
+                .on_click(ranges, move |link, window, cx| open(&targets[link], window, cx))
+                .into_any_element()
+        }
+        _ => styled.into_any_element(),
+    }
+}
+
+/// One block, drawn as part of no page: links are drawn and do nothing.
 pub fn block(palette: &Palette, block: &Block) -> AnyElement {
+    block_in(palette, block, &Page::default(), 0)
+}
+
+/// One block of a page, drawn; `index` is its place in the page.
+pub fn block_in(palette: &Palette, block: &Block, page: &Page, index: usize) -> AnyElement {
     match block {
+        Block::Image { alt, source, link } => {
+            let name = if alt.is_empty() { source.rsplit('/').next().unwrap_or(source).to_string() } else { alt.clone() };
+            let label = {
+                let (palette, name) = (palette.clone(), name.clone());
+                move || {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(pt(6.0))
+                        .text_size(pt(12.0))
+                        .text_color(palette.secondary())
+                        .child(crate::icons::icon("photo").size(pt(13.0)).text_color(palette.secondary()))
+                        .child(name.clone())
+                        .into_any_element()
+                }
+            };
+            let picture = match image_path(source, page.base.as_deref()) {
+                // Shown at its own size, or narrower to fit the column.
+                Some(path) => img(path).max_w_full().rounded(pt(6.0)).with_fallback(label).into_any_element(),
+                // A picture on the web is named, and opens where it is.
+                None => label(),
+            };
+            let leads = link.clone().or_else(|| image_path(source, page.base.as_deref()).is_none().then(|| source.clone()));
+            let open = page.open.clone();
+            div()
+                .id(SharedString::from(format!("{}-{index}-picture", page.key)))
+                .flex()
+                .w_full()
+                .py(pt(6.0))
+                .child(picture)
+                .when_some(leads.zip(open), |this, (leads, open)| {
+                    this.cursor_pointer().on_click(move |_, window, cx| open(&leads, window, cx))
+                })
+                .into_any_element()
+        }
         Block::Heading { level, text } => {
             let size = [26.0, 21.0, 17.5, 15.5, 14.0, 13.0][level.clamp(&1, &6) - 1];
             div()
@@ -330,10 +509,10 @@ pub fn block(palette: &Palette, block: &Block) -> AnyElement {
                 .text_size(pt(size))
                 .font_weight(FontWeight::BOLD)
                 .when(*level <= 2, |this| this.border_b_1().border_color(palette.primary(0.1)).mb(pt(4.0)))
-                .child(styled(palette, text))
+                .child(self::text(palette, text, page, index, 0))
                 .into_any_element()
         }
-        Block::Paragraph(text) => div().w_full().py(pt(4.0)).child(styled(palette, text)).into_any_element(),
+        Block::Paragraph(text) => div().w_full().py(pt(4.0)).child(self::text(palette, text, page, index, 0)).into_any_element(),
         Block::Item { depth, marker, text } => div()
             .flex()
             .w_full()
@@ -341,7 +520,7 @@ pub fn block(palette: &Palette, block: &Block) -> AnyElement {
             .pl(pt(6.0 + *depth as f32 * 20.0))
             .gap(pt(7.0))
             .child(div().flex_none().min_w(pt(12.0)).text_color(palette.secondary()).child(marker.clone()))
-            .child(div().flex_1().min_w_0().child(styled(palette, text)))
+            .child(div().flex_1().min_w_0().child(self::text(palette, text, page, index, 0)))
             .into_any_element(),
         Block::Quote(text) => div()
             .w_full()
@@ -351,16 +530,28 @@ pub fn block(palette: &Palette, block: &Block) -> AnyElement {
             .border_l_2()
             .border_color(palette.primary(0.25))
             .text_color(palette.secondary())
-            .child(styled(palette, text))
+            .child(self::text(palette, text, page, index, 0))
             .into_any_element(),
-        Block::Code { language, text } => {
+        Block::Code { language, text, colors } => {
+            let inks = crate::editor::syntax_colors(palette);
             let mut lines = div().flex().flex_col().w_full();
-            for line in text.split('\n') {
-                lines = lines.child(div().h(pt(18.0)).whitespace_nowrap().child(if line.is_empty() {
-                    " ".to_string()
-                } else {
-                    line.replace('\t', "    ")
-                }));
+            for (number, line) in text.split('\n').enumerate() {
+                let shown = if line.is_empty() { " ".to_string() } else { line.replace('\t', "    ") };
+                let row = div().h(pt(18.0)).whitespace_nowrap();
+                lines = lines.child(match colors.get(number).filter(|spans| !spans.is_empty()) {
+                    Some(spans) => {
+                        // Where a place in the line is once every tab before it is four spaces.
+                        let place = |at: usize| at + line.as_bytes()[..at].iter().filter(|byte| **byte == b'\t').count() * 3;
+                        let highlights = spans.iter().map(|span| {
+                            (
+                                place(span.start)..place(span.end),
+                                HighlightStyle { color: Some(inks[span.kind as usize]), ..Default::default() },
+                            )
+                        });
+                        row.child(StyledText::new(shown).with_highlights(highlights.collect::<Vec<_>>()))
+                    }
+                    None => row.child(shown),
+                });
             }
             div()
                 .w_full()
@@ -381,9 +572,9 @@ pub fn block(palette: &Palette, block: &Block) -> AnyElement {
         }
         Block::Rule => div().w_full().my(pt(10.0)).h(gpui::px(1.0)).bg(palette.primary(0.14)).into_any_element(),
         Block::Table { head, rows } => {
-            let row = |cells: &[Inline], heading: bool| -> Div {
+            let row = |cells: &[Inline], heading: bool, number: usize| -> Div {
                 let mut line = div().flex().w_full().border_b_1().border_color(palette.primary(0.1));
-                for cell in cells.iter().take(head.len().max(1)) {
+                for (column, cell) in cells.iter().take(head.len().max(1)).enumerate() {
                     line = line.child(
                         div()
                             .flex_1()
@@ -391,7 +582,7 @@ pub fn block(palette: &Palette, block: &Block) -> AnyElement {
                             .px(pt(9.0))
                             .py(pt(5.0))
                             .when(heading, |this| this.font_weight(FontWeight::SEMIBOLD))
-                            .child(styled(palette, cell)),
+                            .child(self::text(palette, cell, page, index, 1 + number * 64 + column)),
                     );
                 }
                 line.when(heading, |this| this.bg(palette.primary(0.05)))
@@ -405,9 +596,9 @@ pub fn block(palette: &Palette, block: &Block) -> AnyElement {
                 .border_1()
                 .border_color(palette.primary(0.12))
                 .overflow_hidden()
-                .child(row(head, true));
-            for cells in rows {
-                table = table.child(row(cells, false));
+                .child(row(head, true, 0));
+            for (number, cells) in rows.iter().enumerate() {
+                table = table.child(row(cells, false, number + 1));
             }
             table.into_any_element()
         }
@@ -475,7 +666,8 @@ mod tests {
                 Block::Paragraph(text) => format!("p:{}", text.text),
                 Block::Item { depth, marker, text } => format!("i{depth}:{marker}:{}", text.text),
                 Block::Quote(text) => format!("q:{}", text.text),
-                Block::Code { language, text } => format!("c:{language}:{}", text.replace('\n', "⏎")),
+                Block::Code { language, text, .. } => format!("c:{language}:{}", text.replace('\n', "⏎")),
+                Block::Image { alt, source, link } => format!("img:{alt}:{source}:{}", link.clone().unwrap_or_default()),
                 Block::Rule => "rule".into(),
                 Block::Table { head, rows } => format!("t:{}x{}", head.len(), rows.len()),
             })
@@ -507,5 +699,44 @@ mod tests {
         let flat = flatten(vec![(0..10, bold), (4..7, slant)]);
         assert_eq!(flat.iter().map(|(range, _)| range.clone()).collect::<Vec<_>>(), [0..4, 4..7, 7..10]);
         assert_eq!((flat[1].1.font_weight, flat[1].1.font_style), (Some(FontWeight::BOLD), Some(FontStyle::Italic)));
+    }
+
+    #[test]
+    fn a_picture_alone_on_a_line_is_a_block_and_one_in_a_sentence_is_a_link() {
+        let read = blocks("Before.\n\n![The layout](img/layout.png \"wide\")\n\n[![badge](https://example.com/b.svg)](https://example.com)\n\nSee ![inline](a.png) here.");
+        assert_eq!(read[1], Block::Image { alt: "The layout".into(), source: "img/layout.png".into(), link: None });
+        assert_eq!(
+            read[2],
+            Block::Image { alt: "badge".into(), source: "https://example.com/b.svg".into(), link: Some("https://example.com".into()) }
+        );
+        let Block::Paragraph(line) = &read[3] else { panic!("{:?}", read[3]) };
+        assert_eq!(line.text, "See inline here.");
+        assert_eq!(line.links, vec![(4..10, "a.png".to_string())]);
+        // An exclamation mark that is only that stays.
+        assert_eq!(inline("Done! [x](y)").text, "Done! x");
+    }
+
+    #[test]
+    fn a_picture_is_looked_for_beside_the_document_and_the_web_has_no_path() {
+        let path = |source: &str| image_path(source, Some("/repo/docs")).map(|path| path.to_string_lossy().into_owned());
+        assert_eq!(path("img/layout.png").as_deref(), Some("/repo/docs/img/layout.png"));
+        assert_eq!(path("/abs/a.png").as_deref(), Some("/abs/a.png"));
+        assert_eq!(path("file:///abs/My%20Shot.png").as_deref(), Some("/abs/My Shot.png"));
+        assert_eq!(path("https://example.com/a.png"), None);
+        assert_eq!(image_path("img/layout.png", None), None);
+    }
+
+    #[test]
+    fn a_fenced_block_is_coloured_by_the_language_it_names() {
+        use baboon_core::syntax::Kind;
+        let read = blocks("```rust\nlet a = 3; // three\n```\n\n```\nplain\n```\n\n```nonsense\nx\n```");
+        let Block::Code { text, colors, .. } = &read[0] else { panic!() };
+        let kinds: Vec<(&str, Kind)> = colors[0].iter().map(|span| (&text[span.start..span.end], span.kind)).collect();
+        assert_eq!(kinds, [("let", Kind::Keyword), ("3", Kind::Number), ("// three", Kind::Comment)]);
+        for plain in &read[1..] {
+            let Block::Code { colors, .. } = plain else { panic!() };
+            assert!(colors.is_empty());
+        }
+        assert!(language_named("python").is_some() && language_named("ts").is_some() && language_named("bash").is_some());
     }
 }

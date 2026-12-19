@@ -234,6 +234,11 @@ pub enum Act {
     ToggleFiles {
         path: String,
     },
+    /// A link in a page was clicked: `base` is the folder of the document it is written in.
+    OpenLink {
+        link: String,
+        base: Option<String>,
+    },
     /// The whole sidebar's next fold: everything open, the lists shut, every repository shut.
     CycleSidebarFold,
     /// A file tree's next fold: shut, top-level folders, every folder.
@@ -767,6 +772,41 @@ impl Shell {
         }
     }
 
+    /// What opens the links of a page drawn in this window; `base` is the folder a relative
+    /// link starts from.
+    pub fn link_opener(base: Option<String>, cx: &mut Context<Self>) -> crate::markdown::OpenLink {
+        let weak = cx.entity().downgrade();
+        std::sync::Arc::new(move |link, window, cx| {
+            let act = Act::OpenLink { link: link.to_string(), base: base.clone() };
+            let _ = weak.update(cx, |shell, cx| shell.run(act, window, cx));
+        })
+    }
+
+    /// Follows a link written in a page. The web goes to the browser; a file in one of the
+    /// tab's worktrees opens in the viewer here; any other file is the system's to open; a
+    /// link that leads to nothing on this Mac says so.
+    pub fn follow_link(&mut self, link: &str, base: Option<&str>, cx: &mut Context<Self>) {
+        use baboon_core::terminal_links::Target as Leads;
+        match baboon_core::terminal_links::document_target(link, base) {
+            Some(Leads::File { path, line }) => {
+                // The link's path is standardized (`/var/…`); a worktree's is as the kernel
+                // names it (`/private/var/…`). The file opens under the worktree's spelling,
+                // so the tree and the tab agree on which file it is.
+                let roots = self.sidebar_paths();
+                let inside = [path.clone(), format!("/private{path}")]
+                    .into_iter()
+                    .find(|spelled| roots.iter().any(|root| spelled.starts_with(&format!("{root}/"))));
+                match inside {
+                    Some(path) => self.open_link(Leads::File { path, line }, cx),
+                    None => cx.open_url(&format!("file://{path}")),
+                }
+            }
+            Some(target) => self.open_link(target, cx),
+            None if link.trim_start().starts_with('#') => {}
+            None => self.say(format!("Nothing to open at {link}"), cx),
+        }
+    }
+
     /// The pointer moved with a divider held: the two panes beside it share their room anew.
     pub fn drag_divider(&mut self, position: f32, cx: &mut Context<Self>) {
         let zoom = self.snapshot.zoom as f32;
@@ -1037,6 +1077,7 @@ impl Shell {
                 }
             }
             Act::ToggleFolder { worktree, folder } => self.toggle_folder(&worktree, &folder, cx),
+            Act::OpenLink { link, base } => self.follow_link(&link, base.as_deref(), cx),
             Act::CycleSidebarFold => {
                 let next = self.sidebar_fold().next();
                 self.set_sidebar_fold(next, cx);

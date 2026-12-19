@@ -893,10 +893,14 @@ fn turn_head(palette: &Palette, session: &str, turn: &Turn, live: bool, folded: 
         .into_any_element()
 }
 
-fn reply(palette: &Palette, blocks: &[Block]) -> AnyElement {
+/// A reply, as Markdown. A link in it goes to the browser, or, for a file the agent named
+/// that is in one of the tab's worktrees, to the viewer here.
+fn reply(palette: &Palette, key: &str, blocks: &[Block], run: Run) -> AnyElement {
+    let open: markdown::OpenLink = Arc::new(move |link, window, cx| run(Act::OpenLink { link: link.to_string(), base: None }, window, cx));
+    let within = markdown::Page { key: SharedString::from(format!("reply-{key}")), base: None, open: Some(open) };
     let mut body = div().flex().flex_col().w_full().text_size(pt(13.5)).line_height(pt(21.0));
-    for block in blocks {
-        body = body.child(markdown::block(palette, block));
+    for (index, block) in blocks.iter().enumerate() {
+        body = body.child(markdown::block_in(palette, block, &within, index));
     }
     div().w_full().px(pt(EDGE)).pb(pt(8.0)).child(body).into_any_element()
 }
@@ -1072,7 +1076,9 @@ pub fn page(shell: &Shell, id: &str, worktrees: &[Worktree], cx: &mut Context<Sh
                             Item::Step(step) => {
                                 step_row(&palette, &at, step, turn.open && live, step_open(&opened, &closed, turn, step, live), run.clone())
                             }
-                            Item::Reply(entry) => reply(&palette, read.replies.get(&entry.id).map(Vec::as_slice).unwrap_or(&[])),
+                            Item::Reply(entry) => {
+                                reply(&palette, &entry.id, read.replies.get(&entry.id).map(Vec::as_slice).unwrap_or(&[]), run.clone())
+                            }
                             Item::Thinking(entry) => aside(&palette, "bubble", "Thinking", entry, true),
                             Item::Note(entry) => aside(&palette, "warning", "Note", entry, false),
                             Item::Queued(entry) => aside(&palette, "clock", "Queued — sent when the agent is free", entry, false),

@@ -69,7 +69,29 @@ fn scheme(text: &str) -> Option<String> {
     (valid && !text.contains(char::is_whitespace)).then(|| name.to_ascii_lowercase()).filter(|name| name != "file")
 }
 
-fn percent_decoded(text: &str) -> String {
+/// Where a link written in a document leads: a web address, or a file that exists — one
+/// beside the document (`base` is the document's folder), under `~`, or named in full. A
+/// path's `#section` and `?query` belong to the page, not the file, and its escapes are
+/// undone (`My%20Notes.md`). A link to a place in the same page (`#section`) leads nowhere.
+pub fn document_target(link: &str, base: Option<&str>) -> Option<Target> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    document_target_with(link, base, &home, |path| Path::new(path).is_file())
+}
+
+pub fn document_target_with(link: &str, base: Option<&str>, home: &str, file_exists: impl Fn(&str) -> bool) -> Option<Target> {
+    let trimmed = link.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if trimmed.contains("://") || lower.starts_with("mailto:") || lower.starts_with("tel:") {
+        return target_with(trimmed, base, home, file_exists);
+    }
+    let path = trimmed.split(['#', '?']).next().unwrap_or("");
+    target_with(&percent_decoded(path), base, home, file_exists)
+}
+
+pub fn percent_decoded(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
@@ -343,5 +365,24 @@ mod tests {
         assert_eq!(target("mailto:a@b.c", None), url("mailto:a@b.c"));
         assert_eq!(target("example.com", None), None, "no scheme and no file: nothing");
         assert_eq!(target("c:/x", Some("/tmp")), None, "a scheme wins over a path");
+    }
+
+    #[test]
+    fn a_link_in_a_document_leads_beside_the_document_or_to_the_web() {
+        let there = |path: &str| ["/repo/docs/guide.md", "/repo/README.md", "/repo/docs/My Notes.md", "/Users/me/notes.md"].contains(&path);
+        let leads = |link: &str| document_target_with(link, Some("/repo/docs"), "/Users/me", there);
+        let file = |path: &str| Some(Target::File { path: path.into(), line: None });
+        assert_eq!(leads("guide.md"), file("/repo/docs/guide.md"));
+        assert_eq!(leads("./guide.md#install"), file("/repo/docs/guide.md"));
+        assert_eq!(leads("../README.md?plain=1"), file("/repo/README.md"));
+        assert_eq!(leads("My%20Notes.md"), file("/repo/docs/My Notes.md"));
+        assert_eq!(leads("~/notes.md"), file("/Users/me/notes.md"));
+        assert_eq!(leads("file:///repo/README.md"), file("/repo/README.md"));
+        assert_eq!(leads("https://example.com/a#b"), Some(Target::Url("https://example.com/a#b".into())));
+        assert_eq!(leads("mailto:someone@example.com"), Some(Target::Url("mailto:someone@example.com".into())));
+        // A place in the same page, a file that is not there, a path with no folder to start from.
+        assert_eq!(leads("#install"), None);
+        assert_eq!(leads("missing.md"), None);
+        assert_eq!(document_target_with("guide.md", None, "/Users/me", there), None);
     }
 }

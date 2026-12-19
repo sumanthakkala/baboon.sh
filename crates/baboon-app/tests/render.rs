@@ -5122,3 +5122,66 @@ fn a_sidebar_divider_drags_between_its_limits_and_the_width_is_kept() {
     assert_eq!(Split::Workbench.clamped(460.0, 500.0), 260.0);
     assert_eq!(Split::Grotto.clamped(100.0, f32::INFINITY), 220.0);
 }
+
+/// A Markdown page's links and pictures: a link to a file beside the document opens it in the
+/// viewer, a picture named beside the document is drawn, a fenced block takes its language's
+/// colours, and a link that leads nowhere says so.
+#[test]
+fn a_markdown_page_follows_its_links_and_shows_its_pictures() {
+    const SQUARE: [u8; 102] = [
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 48, 0, 0, 0, 24, 8, 2, 0, 0, 0, 51, 159, 233, 139, 0, 0, 0,
+        45, 73, 68, 65, 84, 120, 218, 237, 206, 65, 9, 0, 0, 8, 4, 176, 139, 100, 4, 251, 191, 140, 100, 13, 193, 193, 2, 44, 211, 117, 74,
+        132, 132, 132, 132, 132, 132, 132, 132, 132, 132, 132, 132, 126, 133, 22, 155, 88, 160, 76, 246, 99, 25, 213, 0, 0, 0, 0, 73, 69,
+        78, 68, 174, 66, 96, 130,
+    ];
+    let folder = repository("links");
+    std::fs::create_dir_all(folder.join("docs")).unwrap();
+    std::fs::write(folder.join("docs/square.png"), SQUARE).unwrap();
+    std::fs::write(
+        folder.join("docs/guide.md"),
+        "# Guide\n\nStart with [the readme](../README.md#top), then the code:\n\n```rust\nlet retries = 3; // enough\n```\n\n![A red square](square.png)\n\nMore at [nowhere](missing.md).\n",
+    )
+    .unwrap();
+    let (snapshot, target, path) = on_repository("cursor-dark", &folder);
+    let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+    let guide = format!("{path}/docs/guide.md");
+    window.run(baboon_app::Act::OpenFile { path: guide.clone(), beside: false, keep: true });
+    let at = guide.clone();
+    window.until("the guide", move |shell| shell.files.docs.contains_key(&at));
+    let at = guide.clone();
+    let kinds = window.update(move |shell, _| {
+        shell.files.docs[&at]
+            .blocks
+            .iter()
+            .map(|block| match block {
+                baboon_app::markdown::Block::Heading { .. } => "heading",
+                baboon_app::markdown::Block::Paragraph(_) => "paragraph",
+                baboon_app::markdown::Block::Code { colors, .. } if !colors.is_empty() => "coloured code",
+                baboon_app::markdown::Block::Image { .. } => "picture",
+                _ => "other",
+            })
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(kinds, ["heading", "paragraph", "coloured code", "picture", "paragraph"]);
+    window.settle();
+    window.picture("markdown-links-and-picture");
+
+    // The link to the readme, clicked: the file opens in the viewer, in the pane showing.
+    let docs = format!("{path}/docs");
+    window.run(baboon_app::Act::OpenLink { link: "../README.md#top".into(), base: Some(docs.clone()) });
+    let readme = format!("{path}/README.md");
+    assert_eq!(window.read(|shell| shell.selection.layout_for(None).focused_page()), Page::file(&readme));
+    // A link to a file that is not there is said, and nothing moves.
+    window.run(baboon_app::Act::OpenLink { link: "missing.md".into(), base: Some(docs) });
+    let said = window.read(|shell| match &shell.sheet {
+        Some(baboon_app::sheets::Sheet::Question(question)) => question.title.clone(),
+        _ => String::new(),
+    });
+    assert_eq!(said, "Nothing to open at missing.md");
+    assert_eq!(window.read(|shell| shell.selection.layout_for(None).focused_page()), Page::file(&readme));
+    // A link to a place in the same page does nothing at all.
+    window.run(baboon_app::Act::Sheet(baboon_app::sheets::SheetAct::Dismiss));
+    window.run(baboon_app::Act::OpenLink { link: "#steps".into(), base: None });
+    assert!(window.read(|shell| shell.sheet.is_none()));
+    let _ = std::fs::remove_dir_all(&folder);
+}

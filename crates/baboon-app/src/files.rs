@@ -736,6 +736,13 @@ pub fn page(shell: &Shell, path: &str, worktrees: &[baboon_core::models::Worktre
         },
         PreviewKind::Markdown if previewing => {
             let (blocks, palette) = (doc.blocks.clone(), palette.clone());
+            // Links and pictures are found from the document's own folder.
+            let folder = path.rsplit_once('/').map(|(folder, _)| folder.to_string());
+            let within = markdown::Page {
+                key: SharedString::from(format!("md-{path}")),
+                open: Some(Shell::link_opener(folder.clone(), cx)),
+                base: folder,
+            };
             div()
                 .flex()
                 .size_full()
@@ -744,7 +751,7 @@ pub fn page(shell: &Shell, path: &str, worktrees: &[baboon_core::models::Worktre
                 .line_height(pt(21.0))
                 .child(
                     list(doc.list.clone(), move |index, _, _| {
-                        div().w_full().px(pt(28.0)).child(markdown::block(&palette, &blocks[index])).into_any_element()
+                        div().w_full().px(pt(28.0)).child(markdown::block_in(&palette, &blocks[index], &within, index)).into_any_element()
                     })
                     // A centred reading column, as wide as a page reads well.
                     .max_w(pt(860.0))

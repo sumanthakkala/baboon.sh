@@ -979,8 +979,13 @@ fn message_row(shell: &Shell, message: &Message, continued: bool, cx: &mut Conte
     }
     if !message.text.is_empty() {
         let mut text = div().flex().flex_col().w_full().text_size(pt(13.5));
-        for block in crate::markdown::blocks(&message.text) {
-            text = text.child(crate::markdown::block(palette, &block));
+        let within = crate::markdown::Page {
+            key: SharedString::from(format!("stash-{}", message.id)),
+            base: None,
+            open: Some(Shell::link_opener(None, cx)),
+        };
+        for (index, block) in crate::markdown::blocks(&message.text).iter().enumerate() {
+            text = text.child(crate::markdown::block_in(palette, block, &within, index));
         }
         body = body.child(text);
         if message.edited_at.is_some() {

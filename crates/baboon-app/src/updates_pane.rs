@@ -246,7 +246,12 @@ pub fn view(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         );
     }
     let notes = if release.notes.trim().is_empty() { "_No release notes._".to_string() } else { release.notes.clone() };
-    let notes: Vec<AnyElement> = crate::markdown::blocks(&notes).iter().map(|block| crate::markdown::block(palette, block)).collect();
+    let within = crate::markdown::Page { key: "release-notes".into(), base: None, open: Some(Shell::link_opener(None, cx)) };
+    let notes: Vec<AnyElement> = crate::markdown::blocks(&notes)
+        .iter()
+        .enumerate()
+        .map(|(index, block)| crate::markdown::block_in(palette, block, &within, index))
+        .collect();
     let progress: AnyElement = match &phase {
         Phase::Downloading(fraction) => div()
             .flex()
