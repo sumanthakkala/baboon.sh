@@ -98,6 +98,7 @@ fn main() {
                 });
                 shell.sounds = true;
                 shell.asks_accessibility = true;
+                shell.sets_menus = true;
                 // Reset & Grant Again: macOS forgets what it holds for this identifier (an
                 // older build's signature), then System Settings opens for the new grant.
                 shell.accessibility_reset = Some(std::sync::Arc::new(|| {

@@ -85,8 +85,43 @@ pub fn bind(cx: &mut App) {
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
 }
 
+/// What the Pets menu's two changing titles say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PetsMenu {
+    pub any_backstage: bool,
+    pub sounds: bool,
+}
+
+impl Default for PetsMenu {
+    fn default() -> PetsMenu {
+        PetsMenu { any_backstage: false, sounds: true }
+    }
+}
+
+impl PetsMenu {
+    pub fn stage_title(self) -> &'static str {
+        if self.any_backstage {
+            "Let Everyone Out"
+        } else {
+            "Send Everyone Backstage"
+        }
+    }
+
+    pub fn sound_title(self) -> &'static str {
+        if self.sounds {
+            "Mute Pets"
+        } else {
+            "Let Pets Be Heard"
+        }
+    }
+}
+
 /// The menu bar.
 pub fn menus() -> Vec<Menu> {
+    menus_with(PetsMenu::default())
+}
+
+pub fn menus_with(pets: PetsMenu) -> Vec<Menu> {
     use crate::shell as keys;
     vec![
         Menu::new("Baboon.sh").items([
@@ -141,6 +176,17 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::action("Actual Size", keys::ZoomReset),
             MenuItem::separator(),
             MenuItem::action("Next Favourite Theme", keys::NextTheme),
+        ]),
+        // The same actions as the pet dock, for when the dock is hidden. Window only: the
+        // pets never visit the menu bar's status item.
+        Menu::new("Pets").items([
+            MenuItem::action(pets.stage_title(), keys::PetsStage),
+            MenuItem::action("Call Pets Over", keys::PetsCallOver),
+            MenuItem::action("Give a Treat", keys::PetsTreat),
+            MenuItem::separator(),
+            MenuItem::action(pets.sound_title(), keys::PetsSound),
+            MenuItem::separator(),
+            MenuItem::action("Manage Pets…", keys::ManagePets),
         ]),
     ]
 }
@@ -352,6 +398,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_pets_menu_says_what_its_items_would_do() {
+        let named = |pets: PetsMenu| {
+            let all = menus_with(pets);
+            assert_eq!(all.last().map(|menu| menu.name.to_string()), Some("Pets".to_string()));
+            (pets.stage_title(), pets.sound_title(), all.len())
+        };
+        assert_eq!(named(PetsMenu::default()), ("Send Everyone Backstage", "Mute Pets", 5));
+        assert_eq!(named(PetsMenu { any_backstage: true, sounds: false }), ("Let Everyone Out", "Let Pets Be Heard", 5));
+        assert_eq!(menus().len(), 5);
+    }
+
+    #[test]
     fn the_question_names_one_file_and_counts_several() {
         let (title, detail) = unsaved_text(&["/Users/someone/work/api/notes.md".to_string()], "/Users/someone");
         assert_eq!(title, "notes.md has unsaved changes.");
@@ -363,9 +421,9 @@ mod tests {
     }
 
     #[test]
-    fn every_menu_command_has_a_name_and_the_bar_has_the_four_menus() {
+    fn every_menu_command_has_a_name_and_the_bar_has_the_five_menus() {
         let menus = menus();
-        assert_eq!(menus.iter().map(|menu| menu.name.to_string()).collect::<Vec<_>>(), ["Baboon.sh", "File", "Edit", "View"]);
+        assert_eq!(menus.iter().map(|menu| menu.name.to_string()).collect::<Vec<_>>(), ["Baboon.sh", "File", "Edit", "View", "Pets"]);
         assert!(menus.iter().all(|menu| !menu.items.is_empty()));
     }
 }

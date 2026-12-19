@@ -33,6 +33,9 @@ actions!(
         CopyBlock,
         PetsStage,
         PetsSound,
+        PetsCallOver,
+        PetsTreat,
+        ManagePets,
         Reload,
         Jump,
         NextTab,
@@ -500,6 +503,9 @@ pub struct Shell {
     /// Whether the Pods page asks for Accessibility access while it is missing: only the app
     /// itself can be granted it.
     pub asks_accessibility: bool,
+    /// The app's menu bar is this window's to rewrite (the Pets menu's titles). Only in the app.
+    pub sets_menus: bool,
+    pub pets_menu: crate::app_menu::PetsMenu,
     /// What Reset & Grant Again runs, off the window's thread: the system's own reset for
     /// this app's identifier, then System Settings. Real only in the app.
     pub accessibility_reset: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
@@ -632,6 +638,8 @@ impl Shell {
             quits: false,
             sounds: false,
             asks_accessibility: false,
+            sets_menus: false,
+            pets_menu: crate::app_menu::PetsMenu::default(),
             accessibility_reset: None,
             resetting_accessibility: false,
             heard: Vec::new(),
@@ -1763,6 +1771,20 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &PetsSound, window, cx| match this.pets.settings.active() {
                 true => this.run(Act::Pets(crate::pets::PetAct::ToggleSounds), window, cx),
                 false => cx.propagate(),
+            }))
+            // Calling and treating are for pets that are out front.
+            .on_action(cx.listener(|this, _: &PetsCallOver, window, cx| {
+                if this.pets.settings.any_out_front() {
+                    this.run(Act::Pets(crate::pets::PetAct::CallOver), window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PetsTreat, window, cx| {
+                if this.pets.settings.any_out_front() {
+                    this.run(Act::Pets(crate::pets::PetAct::Treat), window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ManagePets, window, cx| {
+                this.run(Act::Settings(crate::settings::SettingsAct::Open(Some(baboon_core::settings_catalog::Tab::Pets))), window, cx)
             }))
             // The block keys are a conversation's; anywhere else they are whoever's they were.
             .on_action(cx.listener(|this, _: &BlockUp, window, cx| match this.focused_talk() {

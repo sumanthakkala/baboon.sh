@@ -3,6 +3,7 @@
 // AppleSMC packet layout and selectors adapted from Stats' SMC/smc.swift.
 // Copyright (c) 2019 Serhiy Mytrovtsiy. MIT.
 #import <Foundation/Foundation.h>
+#import <AppKit/AppKit.h>
 #include <IOKit/IOKitLib.h>
 #include <IOKit/ps/IOPSKeys.h>
 #include <IOKit/ps/IOPowerSources.h>
@@ -231,6 +232,9 @@ int bbn_thermal_state(void) { return (int)NSProcessInfo.processInfo.thermalState
 double bbn_uptime(void) { return (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9; }
 
 int bbn_active_processors(void) { return (int)NSProcessInfo.processInfo.activeProcessorCount; }
+
+// System Settings → Accessibility → Display → Reduce motion.
+int bbn_reduce_motion(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? 1 : 0; }
 
 // Keep Awake: the native form of `caffeinate -i` (and `-d` with `display`). macOS owns the
 // assertion's lifetime, so the process ending releases it even after a crash. Returns the

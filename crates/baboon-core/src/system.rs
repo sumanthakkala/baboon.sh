@@ -63,8 +63,14 @@ extern "C" {
     fn bbn_thermal_state() -> c_int;
     fn bbn_uptime() -> f64;
     fn bbn_active_processors() -> c_int;
+    fn bbn_reduce_motion() -> c_int;
     fn bbn_awake_create(display: c_int, timeout: f64, code: *mut i32) -> u32;
     fn bbn_awake_release(assertion: u32);
+}
+
+/// Whether the user asked macOS to reduce motion: pets stand still, flourishes are skipped.
+pub fn reduce_motion() -> bool {
+    (unsafe { bbn_reduce_motion() }) != 0
 }
 
 /// Seconds since boot, the time asleep not counted: the clock rates and intervals are measured on.

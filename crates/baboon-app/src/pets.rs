@@ -120,6 +120,14 @@ impl Shell {
             }
         }
         self.keep_pets_moving(cx);
+        // The Pets menu says what its items would do now.
+        let menu = crate::app_menu::PetsMenu { any_backstage: self.pets.settings.any_backstage(), sounds: self.pets.settings.sounds };
+        if menu != self.pets_menu {
+            self.pets_menu = menu;
+            if self.sets_menus {
+                cx.set_menus(crate::app_menu::menus_with(menu));
+            }
+        }
     }
 
     /// Changes the pets' settings: the window agrees at once, and the engine writes them down.
@@ -211,6 +219,7 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             const STEP: f64 = 1.0 / 30.0;
             let mut last = std::time::Instant::now();
+            let mut steps = 0u32;
             loop {
                 cx.background_executor().timer(std::time::Duration::from_secs_f64(STEP)).await;
                 let now = std::time::Instant::now();
@@ -223,6 +232,12 @@ impl Shell {
                         shell.pets.ticking = false;
                         return false;
                     }
+                    // Reduce Motion is the user's to change at any time: looked at every two
+                    // seconds, and only by the running clock (never under test).
+                    if steps.is_multiple_of(60) {
+                        shell.pets.engine.reduce_motion = baboon_core::system::reduce_motion();
+                    }
+                    steps = steps.wrapping_add(1);
                     shell.step_pets(dt);
                     cx.notify();
                     true

@@ -6051,7 +6051,20 @@ fn pets_live_on_the_stage_take_their_own_clicks_and_have_a_room() {
     // A treat and a call are heard about, never played: a test only counts.
     window.keys("cmd-shift-m");
     assert!(!window.read(|shell| shell.snapshot.pets.sounds));
+    // The Pets menu says what its items would do now: muted, it offers to be heard; with
+    // everyone backstage, to let them out.
+    assert_eq!(
+        window.read(|shell| (shell.pets_menu.sound_title(), shell.pets_menu.stage_title())),
+        ("Let Pets Be Heard", "Send Everyone Backstage")
+    );
+    window.run(baboon_app::Act::Pets(PetAct::ToggleStage));
+    assert_eq!(window.read(|shell| shell.pets_menu.stage_title()), "Let Everyone Out");
+    window.run(baboon_app::Act::Pets(PetAct::ToggleStage));
     window.keys("cmd-shift-m");
+    assert_eq!(
+        window.read(|shell| (shell.pets_menu.sound_title(), shell.pets_menu.stage_title())),
+        ("Mute Pets", "Send Everyone Backstage")
+    );
     window.run(baboon_app::Act::Pets(PetAct::CallOver));
     step(&mut window, 1.5);
     assert!(window.read(|shell| shell.pets.played) > 0, "the call is answered");
