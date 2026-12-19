@@ -780,7 +780,7 @@ fn row(shell: &Shell, row: &PullRow, all_projects: bool, cx: &mut Context<Shell>
                 .child(icon("box").size(pt(10.0)).text_color(palette.secondary()))
                 .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(entry.repo_name.clone())),
         )
-        .child(place);
+        .child(div().flex().items_center().gap(pt(5.0)).min_w_0().child(place).children(agent_pulse(shell, entry)));
     let updated = pr
         .updated_at
         .as_deref()
@@ -1104,4 +1104,49 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     .w_full()
     .h_0();
     body.child(ruler).child(columns(palette)).child(div().id("pulls-scroll").flex_1().min_h_0().w_full().child(list))
+}
+
+/// What the agents in the pod behind a pull request are doing, in the mark the rest of the app
+/// uses: the accent breathing while one has finished and not been opened, green while one
+/// works, orange while one waits, nothing when nothing runs there. One fact, one mark,
+/// wherever a pod is named: the same rule as the pod's tab.
+fn agent_pulse(shell: &Shell, entry: &baboon_core::board::Entry) -> Option<AnyElement> {
+    let paths: Vec<&String> = match (&entry.pod, &entry.worktree) {
+        (Some(pod), _) => pod.members.iter().map(|member| &member.worktree.path).collect(),
+        (None, Some(worktree)) => vec![&worktree.path],
+        (None, None) => return None,
+    };
+    let palette = &shell.palette;
+    if !shell.snapshot.attention.is_empty() && shell.wants_attention(paths.iter().copied()) {
+        return Some(
+            div()
+                .id(SharedString::from(format!("pull-pulse-{}", entry.id())))
+                .child(crate::motion::mark(shell))
+                .tip(palette, "An agent in this pod finished and has not been opened yet")
+                .into_any_element(),
+        );
+    }
+    let (working, waiting) = paths
+        .iter()
+        .filter_map(|path| shell.snapshot.live.get(*path))
+        .fold((0, 0), |(working, waiting), live| (working + live.working_agents, waiting + live.waiting_agents));
+    if working + waiting == 0 {
+        return None;
+    }
+    let plural = |n: usize| if n == 1 { "" } else { "s" };
+    let (tint, help) = if working > 0 {
+        (palette.green(), format!("{working} agent{} at work in this pod", plural(working)))
+    } else {
+        (palette.orange(), format!("{waiting} agent{} here waiting for you", plural(waiting)))
+    };
+    Some(
+        div()
+            .id(SharedString::from(format!("pull-pulse-{}", entry.id())))
+            .flex_none()
+            .size(pt(6.0))
+            .rounded_full()
+            .bg(tint)
+            .tip(palette, help)
+            .into_any_element(),
+    )
 }

@@ -3432,6 +3432,30 @@ fn git_ops_lists_pull_requests_in_bands_and_what_asks_for_a_review() {
     });
     window.run(baboon_app::Act::Pulls(PullsAct::MarkSeen));
     window.until("nothing unseen", |shell| shell.pulls.board.unseen == 0);
+    // Pull request 7's branch checked out in a worktree here: its row names the worktree, and
+    // wears the mark of an agent at work there.
+    let b7 = base.join("proj/api.worktrees/api.b7");
+    git(&base.join("proj/api"), &["worktree", "add", "-q", "-b", "feature/b7", b7.to_str().unwrap()]);
+    window.update(|shell, cx| {
+        shell.ask(|api| api.refresh());
+        shell.refresh_pulls(true, cx);
+    });
+    let placed = |shell: &Shell| {
+        shell.pulls.rows().filter_map(|row| row.entry.worktree.as_ref().map(|worktree| worktree.path.clone())).collect::<Vec<_>>()
+    };
+    window.until("pull request 7 in its worktree", move |shell| !placed(shell).is_empty());
+    let placed = window.read(placed);
+    {
+        let path = placed[0].clone();
+        window.update(move |shell, cx| {
+            let mut snapshot = (*shell.snapshot).clone();
+            snapshot.live.insert(path, baboon_core::pods_page::LiveSummary { working_agents: 1, ..Default::default() });
+            shell.snapshot = std::sync::Arc::new(snapshot);
+            cx.notify();
+        });
+        window.settle();
+        window.picture("pulls-agent-at-work");
+    }
     let _ = std::fs::remove_dir_all(&base);
 }
 
