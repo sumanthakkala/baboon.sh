@@ -728,6 +728,15 @@ pub fn sidebar(shell: &Shell, target: &Target, worktrees: &[Worktree], width: f3
         )
         .child(crate::controls::divider(palette))
         .child(list)
+        // The commit box under the list of changed files, as in an editor's source-control
+        // view: only while it is plain which repository a commit would land in.
+        .children(crate::changes::commit_footer_path(shell, target, worktrees).and_then(|path| {
+            let repo = worktrees.iter().find(|worktree| worktree.path == path).map_or_else(
+                || std::path::Path::new(&path).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
+                |worktree| worktree.repo_name.clone(),
+            );
+            crate::changes::commit_footer(shell, &path, &repo, cx)
+        }))
 }
 
 type Click = Box<dyn Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App)>;
