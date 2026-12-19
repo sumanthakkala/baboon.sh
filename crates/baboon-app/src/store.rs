@@ -3,8 +3,11 @@
 //! window shows and hands it to the interface, which never waits on the engine and never reads
 //! it while drawing. The socket's server answers through the same `Api`, one request at a time.
 
-use baboon_core::models::{Project, WorktreeStatus};
+use baboon_core::live::LiveItem;
+use baboon_core::models::{Project, Worktree, WorktreeStatus};
+use baboon_core::panes::Page;
 use baboon_core::pods_page::{Group, LiveSummary, PodKind, PodSort, ProjectScope};
+use baboon_core::sessions::Session;
 use baboon_core::window::MainView;
 use baboon_server::api::Api;
 use futures::channel::mpsc::{unbounded, UnboundedReceiver, UnboundedSender};
@@ -30,6 +33,15 @@ pub struct Snapshot {
     pub live: HashMap<String, LiveSummary>,
     /// The main pages in the bar now.
     pub available: Vec<MainView>,
+    /// Every worktree of every project scanned, by path.
+    pub worktrees: HashMap<String, Worktree>,
+    /// What runs in a worktree, as rows; absent where nothing does.
+    pub running: HashMap<String, Vec<LiveItem>>,
+    /// A worktree's ended sessions, most recent first; absent where there are none.
+    pub past: HashMap<String, Vec<Session>>,
+    /// When the picture was taken, to the minute: "5m ago" is worked out against it, and a
+    /// finer clock would make every snapshot differ from the last.
+    pub minute: i64,
 }
 
 impl Snapshot {
@@ -37,11 +49,29 @@ impl Snapshot {
         let engine = &api.engine;
         let groups = engine.pod_groups();
         let mut statuses = HashMap::new();
-        for pod in groups.iter().flat_map(|group| &group.pods) {
-            for member in &pod.members {
-                if let Some(status) = engine.status(&member.worktree.path) {
-                    statuses.insert(member.worktree.path.clone(), status.clone());
-                }
+        let mut worktrees = HashMap::new();
+        let mut running = HashMap::new();
+        let mut past = HashMap::new();
+        let mut live = HashMap::new();
+        let members = groups.iter().flat_map(|group| &group.pods).flat_map(|pod| &pod.members).map(|member| &member.worktree);
+        for worktree in engine.all_worktrees().into_iter().chain(members) {
+            let path = &worktree.path;
+            if worktrees.contains_key(path) {
+                continue;
+            }
+            worktrees.insert(path.clone(), worktree.clone());
+            if let Some(status) = engine.status(path) {
+                statuses.insert(path.clone(), status.clone());
+            }
+            let items = api.live_items(path);
+            if !items.is_empty() {
+                live.insert(path.clone(), baboon_core::live::summary(&items));
+                running.insert(path.clone(), items);
+            }
+            let mut ended: Vec<Session> = baboon_core::live::past_sessions(api.sessions_at(path)).into_iter().cloned().collect();
+            if !ended.is_empty() {
+                ended.sort_by(|a, b| b.last_activity.total_cmp(&a.last_activity));
+                past.insert(path.clone(), ended);
             }
         }
         Snapshot {
@@ -55,8 +85,12 @@ impl Snapshot {
             sort: engine.pods_sort(),
             groups,
             statuses,
-            live: HashMap::new(),
+            live,
             available: engine.available_main_views(),
+            worktrees,
+            running,
+            past,
+            minute: (baboon_core::time::now_seconds() / 60.0) as i64,
         }
     }
 
@@ -83,7 +117,15 @@ impl Snapshot {
     }
 }
 
-type Job = Box<dyn FnOnce(&mut Api) + Send>;
+/// What the engine hands the window after a job: the picture, and the pages the job asked to
+/// have shown (a terminal it opened).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Update {
+    pub snapshot: Snapshot,
+    pub show: Vec<Page>,
+}
+
+type Job = Box<dyn FnOnce(&mut Api) -> Option<Page> + Send>;
 
 #[derive(Clone)]
 pub struct Store {
@@ -91,37 +133,49 @@ pub struct Store {
 }
 
 impl Store {
-    /// Starts the worker. The receiver gets a snapshot after every job, the first one at once.
-    pub fn start(api: Arc<Mutex<Api>>) -> (Store, UnboundedReceiver<Snapshot>) {
+    /// Starts the worker. The receiver gets an update after every job, the first one at once.
+    pub fn start(api: Arc<Mutex<Api>>) -> (Store, UnboundedReceiver<Update>) {
         let (jobs, queue) = std::sync::mpsc::channel::<Job>();
-        let (publish, snapshots): (UnboundedSender<Snapshot>, _) = unbounded();
+        let (publish, updates): (UnboundedSender<Update>, _) = unbounded();
         let _ = std::thread::Builder::new().name("sh.baboon.app.engine".into()).spawn(move || {
             let take = |api: &Mutex<Api>| Snapshot::of(&api.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
-            let _ = publish.unbounded_send(take(&api));
+            let _ = publish.unbounded_send(Update { snapshot: take(&api), show: Vec::new() });
             while let Ok(job) = queue.recv() {
-                {
-                    let mut guard = api.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                    job(&mut guard);
-                }
                 // Several jobs queued behind one another publish once, after the last.
-                let mut waiting = Vec::new();
-                while let Ok(next) = queue.try_recv() {
-                    waiting.push(next);
+                let mut waiting = vec![job];
+                let mut show = Vec::new();
+                while let Some(next) = waiting.pop() {
+                    {
+                        let mut guard = api.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                        show.extend(next(&mut guard));
+                    }
+                    // In the order asked: whatever arrived meanwhile goes behind what is waiting.
+                    let mut arrived: Vec<Job> = Vec::new();
+                    while let Ok(more) = queue.try_recv() {
+                        arrived.push(more);
+                    }
+                    arrived.reverse();
+                    arrived.append(&mut waiting);
+                    waiting = arrived;
                 }
-                for next in waiting {
-                    let mut guard = api.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                    next(&mut guard);
-                }
-                if publish.unbounded_send(take(&api)).is_err() {
+                if publish.unbounded_send(Update { snapshot: take(&api), show }).is_err() {
                     return;
                 }
             }
         });
-        (Store { jobs }, snapshots)
+        (Store { jobs }, updates)
     }
 
-    /// Asks the engine for something, off the interface's thread. A snapshot follows.
+    /// Asks the engine for something, off the interface's thread. An update follows.
     pub fn perform(&self, job: impl FnOnce(&mut Api) + Send + 'static) {
+        let _ = self.jobs.send(Box::new(move |api| {
+            job(api);
+            None
+        }));
+    }
+
+    /// The same, for a job that ends with something to look at: the page it gives is shown.
+    pub fn perform_showing(&self, job: impl FnOnce(&mut Api) -> Option<Page> + Send + 'static) {
         let _ = self.jobs.send(Box::new(job));
     }
 }

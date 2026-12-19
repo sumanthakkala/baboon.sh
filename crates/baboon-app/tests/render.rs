@@ -3,9 +3,12 @@
 //! no engine runs: each picture is drawn from a snapshot made up here.
 
 use baboon_app::{Shell, Snapshot};
+use baboon_core::live::{HostedTerminal, LiveItem, Origin};
 use baboon_core::models::{Pod, PodMember, PodRecord, Project, Worktree, WorktreeStatus};
-use baboon_core::panes::Target;
+use baboon_core::panes::{Page, Target};
 use baboon_core::pods_page::{Group, LiveSummary, PodKind, PodSort, ProjectScope};
+use baboon_core::process::{Provider, WorktreeProcess, WorktreeServer};
+use baboon_core::sessions::{Host, Session, State};
 use baboon_core::window::{MainView, Window as Selection};
 use gpui::{prelude::*, px, size, Focusable, HeadlessAppContext};
 use serde_json::json;
@@ -125,6 +128,7 @@ fn fixture(theme: &str, scope: ProjectScope) -> Snapshot {
         statuses,
         live,
         available: vec![MainView::Pods, MainView::Repos, MainView::GitOps, MainView::SiliconBurn, MainView::Grotto],
+        ..Default::default()
     }
 }
 
@@ -220,6 +224,171 @@ impl Driven {
         let image = self.cx.capture_screenshot(self.window.into()).unwrap();
         image.save(out(name)).unwrap();
     }
+}
+
+const TERMINAL: &str = "0a0b0c0d-0000-4000-8000-000000000001";
+
+/// The fixture with things running in the first pod and sessions behind it.
+fn busy(theme: &str) -> Snapshot {
+    let mut snapshot = fixture(theme, ProjectScope::Current);
+    snapshot.minute = 30_000_000;
+    let now = snapshot.minute as f64 * 60.0;
+    let members = snapshot.groups[0].pods[0].members.clone();
+    let (api, web) = (members[0].worktree.path.clone(), members[1].worktree.path.clone());
+    for member in &members {
+        snapshot.worktrees.insert(member.worktree.path.clone(), member.worktree.clone());
+    }
+    let session = |id: &str, title: &str, provider: Provider, state: State, ago: f64, cwd: &str| {
+        let mut session = Session::bare(provider, id, cwd);
+        session.title = title.into();
+        session.state = state;
+        session.last_activity = now - ago;
+        session.last_prompt = Some("make the retry loop give up after three tries".into());
+        session
+    };
+    let process = |pid: i32, name: &str, cwd: &str| WorktreeProcess {
+        pid,
+        parent_pid: 1,
+        name: name.into(),
+        executable: format!("/bin/{name}"),
+        arguments: vec![name.into()],
+        cwd: cwd.into(),
+        started_at: now - 4000.0,
+        listening_ports: vec![],
+    };
+    let mut hosted = session("s1", "Fix the session refresh race", Provider::ClaudeCode, State::Working, 20.0, &api);
+    hosted.host = Some(Host::Baboon { terminal_id: TERMINAL.into(), pid: 11 });
+    let mut outside = session("s2", "Write the migration", Provider::Codex, State::Waiting, 900.0, &api);
+    outside.host = Some(Host::External { pid: 40 });
+    snapshot.running.insert(
+        api.clone(),
+        vec![
+            LiveItem {
+                id: format!("t:{TERMINAL}"),
+                origin: Origin::Baboon,
+                terminal: Some(HostedTerminal {
+                    id: TERMINAL.into(),
+                    cwd: api.clone(),
+                    canonical_cwd: api.clone(),
+                    command: Some("claude".into()),
+                    session_id: Some("s1".into()),
+                    shell_pid: 10,
+                    running: true,
+                    exit_code: None,
+                    title: "Claude Code · api".into(),
+                }),
+                session: Some(hosted),
+                process: Some(process(10, "zsh", &api)),
+                servers: vec![WorktreeServer {
+                    port: 3000,
+                    pid: 13,
+                    process_name: "node".into(),
+                    command: "next dev".into(),
+                    cwd: api.clone(),
+                    started_at: now - 300.0,
+                }],
+                children: vec![],
+            },
+            LiveItem {
+                id: "a:codex:s2".into(),
+                origin: Origin::Elsewhere,
+                terminal: None,
+                session: Some(outside),
+                process: Some(process(40, "codex", &api)),
+                servers: vec![],
+                children: vec![],
+            },
+            LiveItem {
+                id: "p:20".into(),
+                origin: Origin::Elsewhere,
+                terminal: None,
+                session: None,
+                process: Some(process(20, "zsh", &api)),
+                servers: vec![],
+                children: vec![process(21, "vim", &api)],
+            },
+        ],
+    );
+    snapshot.past.insert(
+        api.clone(),
+        (0..7)
+            .map(|index| {
+                session(
+                    &format!("old{index}"),
+                    &format!("Earlier work, part {}", index + 1),
+                    if index % 2 == 0 { Provider::ClaudeCode } else { Provider::Codex },
+                    State::Ended,
+                    3600.0 * (index + 1) as f64,
+                    &api,
+                )
+            })
+            .collect(),
+    );
+    snapshot
+        .past
+        .insert(web.clone(), vec![session("w1", "Restyle the login form", Provider::ClaudeCode, State::Ended, 86_400.0 * 3.0, &web)]);
+    snapshot
+}
+
+fn pod_target(snapshot: &Snapshot) -> Target {
+    Target::Pod { project_id: snapshot.projects[0].id, slug: "fix-login".into() }
+}
+
+#[test]
+fn the_workbench_overview_with_things_running() {
+    let snapshot = busy("cursor-dark");
+    let target = pod_target(&snapshot);
+    render("workbench-overview", 1400.0, 880.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+}
+
+#[test]
+fn the_workbench_in_a_light_theme_with_history_open_and_panes_split() {
+    let snapshot = busy("baboon-classic");
+    let target = pod_target(&snapshot);
+    let api = snapshot.groups[0].pods[0].members[0].worktree.path.clone();
+    render("workbench-split-light", 1400.0, 880.0, snapshot, move |shell| {
+        shell.selection.activate_workbench(&target);
+        shell.folds.insert(format!("history:{api}"));
+        shell.folds.insert(format!("elsewhere:{api}"));
+        let terminal = Page::Terminal { id: Uuid::parse_str(TERMINAL).unwrap() };
+        shell.selection.change_layout(None, |layout| {
+            layout.display(&terminal, false, false);
+            layout.display(&Page::changes(&api), true, false);
+            layout.display(&Page::file(&format!("{api}/README.md")), false, true);
+        });
+    });
+}
+
+#[test]
+fn the_sidebar_opens_pages_and_the_strip_closes_and_splits_them() {
+    let snapshot = busy("cursor-dark");
+    let target = pod_target(&snapshot);
+    let api = snapshot.groups[0].pods[0].members[0].worktree.path.clone();
+    let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+    let showing = |shell: &Shell| shell.selection.layout_for(None).focused_page();
+    // "Commit Graph" is the first row under the first repository's head.
+    window.click(120.0, 190.0);
+    assert_eq!(window.read(showing), Page::graph(&api));
+    // "Changes" under it.
+    window.click(120.0, 214.0);
+    assert_eq!(window.read(showing), Page::changes(&api));
+    assert_eq!(window.read(|shell| shell.selection.layout_for(None).panes()[0].tabs.len()), 3, "Overview, the graph, the changes");
+    // Past Sessions unfolds; a session opens its conversation.
+    window.click(120.0, 262.0);
+    assert!(window.read(|shell| shell.folds.contains(&format!("history:{api}"))));
+    window.picture("workbench-history-open");
+    window.click(140.0, 296.0);
+    assert!(matches!(window.read(showing), Page::Agent { .. }));
+    // The Overview row at the top goes back.
+    window.click(120.0, 107.0);
+    assert_eq!(window.read(showing), Page::Overview);
+    // Split right from the strip, then close the new pane.
+    let panes = |shell: &Shell| shell.selection.layout_for(None).panes().len();
+    window.click(1352.0, 91.0);
+    assert_eq!(window.read(panes), 2);
+    window.picture("workbench-after-split");
+    window.keys("cmd-shift-w");
+    assert!(window.read(|shell| shell.selection.workbench.is_none()), "⌘⇧W closes the pod's tab");
 }
 
 fn render(name: &str, width: f32, height: f32, snapshot: Snapshot, prepare: impl FnOnce(&mut Shell) + 'static) {

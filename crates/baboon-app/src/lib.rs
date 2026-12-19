@@ -14,9 +14,10 @@ pub mod pods;
 pub mod shell;
 pub mod store;
 pub mod tabstrip;
+pub mod terminal;
 pub mod theme;
 pub mod topbar;
 pub mod workbench;
 
 pub use shell::{Act, Shell};
-pub use store::{Snapshot, Store};
+pub use store::{Snapshot, Store, Update};

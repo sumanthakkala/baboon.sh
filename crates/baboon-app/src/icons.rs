@@ -9,6 +9,13 @@ use std::borrow::Cow;
 fn drawing(name: &str) -> Option<&'static str> {
     Some(match name {
         "plus" => r#"<path d="M12 5v14M5 12h14"/>"#,
+        "bubble" => r#"<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/>"#,
+        "globe" => r#"<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>"#,
+        "graph" => {
+            r#"<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="12" r="2"/><path d="M6 7v10M6 12h6a4 4 0 0 0 4-0"/>"#
+        }
+        "split-right" => r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/>"#,
+        "split-down" => r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 12h18"/>"#,
         "minus" => r#"<path d="M5 12h14"/>"#,
         "x" => r#"<path d="M18 6L6 18M6 6l12 12"/>"#,
         "check" => r#"<path d="M20 6L9 17l-5-5"/>"#,
@@ -72,7 +79,12 @@ fn drawing(name: &str) -> Option<&'static str> {
 }
 
 /// The glyphs there are, for a test and a render of all of them.
-pub const NAMES: [&str; 43] = [
+pub const NAMES: [&str; 48] = [
+    "bubble",
+    "globe",
+    "graph",
+    "split-right",
+    "split-down",
     "plus",
     "minus",
     "x",

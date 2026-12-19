@@ -36,6 +36,8 @@ pub struct Api {
     pub scanner: Scanner,
     /// The sessions the last scan found, by worktree path, and when that was.
     sessions: HashMap<String, Vec<Session>>,
+    /// The processes and ports the same scan found, by worktree path.
+    activity: HashMap<String, baboon_core::process::WorktreeActivity>,
     scanned: Option<(Instant, Vec<String>)>,
     /// What the window shows: the tab strip, each tab's panes, the columns. Read from the state
     /// file the first time it is asked for and kept here after, since what runs (a conversation,
@@ -89,6 +91,7 @@ impl Api {
             engine,
             scanner,
             sessions: HashMap::new(),
+            activity: HashMap::new(),
             scanned: None,
             window: None,
             spinoffs: SpinoffScanner::new(),
@@ -404,7 +407,9 @@ impl Api {
     /// found; an agent asking what is running gets a fresh read.
     pub fn refresh_activity(&mut self, force: bool) {
         self.refresh_windows(false);
-        let roots = self.engine.worktree_paths(None).unwrap_or_default();
+        // Every project scanned, not only the one in the switcher: a pod of another project
+        // can be open in a tab, and its rows are read from the same scan.
+        let roots = self.engine.all_worktree_paths();
         if !force && self.scanned.as_ref().is_some_and(|(at, scanned)| *scanned == roots && at.elapsed().as_secs_f64() < 2.0) {
             return;
         }
@@ -413,6 +418,7 @@ impl Api {
         // A session under a hosted terminal's shell is one the app can type into.
         let hosted = self.hosting.store.hosted_processes();
         self.sessions = self.scanner.scan(&roots, &activity, &hosted, &providers);
+        self.activity = activity;
         self.hosting.adopt_sessions(self.sessions.clone());
         self.scanned = Some((Instant::now(), roots));
     }
@@ -610,7 +616,24 @@ impl Api {
         }
     }
 
-    fn sessions_at(&self, path: &str) -> &[Session] {
+    /// What is live in a worktree, as rows: the terminals the app hosts with the agents in
+    /// them, then what runs from other windows. From the last scan; nothing is read here.
+    pub fn live_items(&self, path: &str) -> Vec<baboon_core::live::LiveItem> {
+        let canonical = baboon_core::sessions::canonical(path);
+        let hosted: Vec<baboon_core::live::HostedTerminal> = self
+            .hosting
+            .store
+            .terminals()
+            .iter()
+            .filter(|terminal| terminal.canonical_cwd == canonical || terminal.cwd == path)
+            .map(|terminal| baboon_core::live::HostedTerminal::of(terminal))
+            .collect();
+        let none = baboon_core::process::WorktreeActivity::default();
+        let activity = self.activity.get(path).or_else(|| self.activity.get(&canonical)).unwrap_or(&none);
+        baboon_core::live::items(self.sessions_at(path), &hosted, activity, std::process::id() as i32, baboon_core::time::now_seconds())
+    }
+
+    pub fn sessions_at(&self, path: &str) -> &[Session] {
         self.sessions.get(path).or_else(|| self.sessions.get(&baboon_core::sessions::canonical(path))).map(Vec::as_slice).unwrap_or(&[])
     }
 

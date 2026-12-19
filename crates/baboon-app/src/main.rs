@@ -43,9 +43,12 @@ fn main() {
         Err(error) => eprintln!("Baboon.sh: {error}"),
     }
 
-    let (store, mut snapshots) = Store::start(api);
+    let (store, mut updates) = Store::start(api);
     // The first scan, off the interface's thread: the window is up before it is done.
-    store.perform(|api| api.engine.refresh());
+    store.perform(|api| {
+        api.engine.refresh();
+        api.refresh_activity(true);
+    });
 
     gpui_platform::application().with_assets(baboon_app::icons::Assets).run(move |cx: &mut App| {
         baboon_app::shell::bind(cx);
@@ -62,12 +65,26 @@ fn main() {
         };
         cx.open_window(options, move |window, cx| {
             cx.new(|cx| {
-                let shell = Shell::new(first, selection, Some(store), window, cx);
+                let shell = Shell::new(first, selection, Some(store.clone()), window, cx);
                 cx.spawn(async move |this, cx| {
-                    while let Some(snapshot) = snapshots.next().await {
-                        if this.update(cx, |shell, cx| shell.apply(snapshot, cx)).is_err() {
+                    while let Some(update) = updates.next().await {
+                        let applied = this.update(cx, |shell, cx| {
+                            shell.apply(update.snapshot, cx);
+                            shell.show_pages(update.show, cx);
+                        });
+                        if applied.is_err() {
                             return;
                         }
+                    }
+                })
+                .detach();
+                // What runs changes on its own: looked at again every few seconds while the
+                // window is the one in use, and published only when the picture differs.
+                cx.spawn(async move |this, cx| loop {
+                    cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
+                    let Ok(active) = this.update_in(cx, |_, window, _| window.is_window_active()) else { return };
+                    if active {
+                        store.perform(|api| api.refresh_activity(false));
                     }
                 })
                 .detach();

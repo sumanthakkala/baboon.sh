@@ -847,7 +847,7 @@ pub enum MenuLine {
 }
 
 /// What a menu line does, for whoever shows the menu to carry out.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PaneAction {
     CloseTab,
     CloseOtherTabs,
@@ -1028,6 +1028,27 @@ impl Layout {
     }
 
     /// The menu behind a tab's right-click, less its Finder lines, which are the window's.
+    /// Does what a line of a tab's menu says, for the tab `page` in `pane`.
+    pub fn perform(&mut self, action: PaneAction, page: &Page, pane: Uuid) {
+        match action {
+            PaneAction::CloseTab => {
+                self.close_tab_in(page, Some(pane));
+            }
+            PaneAction::CloseOtherTabs => self.close_other_tabs(page, pane),
+            PaneAction::CloseTabsToTheRight => self.close_tabs_to_the_right(page, pane),
+            PaneAction::CloseAllTabs => self.close_all_tabs(pane),
+            PaneAction::KeepOpen => self.pin(page, pane),
+            PaneAction::SplitTab(axis) => self.split_tab(page, pane, axis),
+            PaneAction::SplitPane(axis) => {
+                self.split_pane(Some(pane), axis);
+            }
+            PaneAction::ClosePane => {
+                self.close_pane(Some(pane));
+            }
+            PaneAction::CloseOtherPanes => self.close_other_panes(Some(pane)),
+        }
+    }
+
     pub fn tab_menu(&self, page: &Page, pane: Uuid) -> Vec<MenuLine> {
         let Some(pane) = self.root.pane(pane) else { return Vec::new() };
         let index = pane.index_of(page).unwrap_or(0);

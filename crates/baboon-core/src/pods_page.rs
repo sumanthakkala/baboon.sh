@@ -316,6 +316,21 @@ impl Engine {
         self.write_page_setting("podsSort", sort.raw())
     }
 
+    /// Every worktree of every project scanned, main checkouts included.
+    pub fn all_worktrees(&self) -> Vec<&crate::models::Worktree> {
+        let mut ids: Vec<&uuid::Uuid> = self.scans.keys().collect();
+        ids.sort();
+        ids.into_iter().flat_map(|id| self.scans[id].worktrees.values().flatten()).collect()
+    }
+
+    /// Their paths, in order, each once.
+    pub fn all_worktree_paths(&self) -> Vec<String> {
+        let mut paths: Vec<String> = self.all_worktrees().into_iter().map(|worktree| worktree.path.clone()).collect();
+        paths.sort();
+        paths.dedup();
+        paths
+    }
+
     /// Pins a pod to the top of the Pods view, or lets it go. A pod with no record yet (found
     /// on disk, never named here) gets one. The scans in hand take the change at once.
     pub fn set_pod_pinned(&mut self, project: uuid::Uuid, slug: &str, pinned: bool) -> bool {

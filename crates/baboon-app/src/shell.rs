@@ -8,8 +8,9 @@ use crate::store::{Snapshot, Store};
 use crate::theme::{pt, Palette};
 use crate::{backdrop, pods, tabstrip, topbar};
 use baboon_core::models::Pod;
-use baboon_core::panes::Target;
+use baboon_core::panes::{Axis, Page, PaneAction, Target};
 use baboon_core::pods_page::{PodKind, PodSort, ProjectScope};
+use baboon_core::process::Provider;
 use baboon_core::window::{self as selection, MainView};
 use gpui::{actions, div, prelude::*, px, App, Context, Entity, FocusHandle, Focusable, KeyBinding, Pixels, Point, Window};
 use std::collections::HashSet;
@@ -69,8 +70,13 @@ pub fn bind(cx: &mut App) {
 pub enum Act {
     ShowMainView(MainView),
     ShowAll,
-    OpenPod { project: Uuid, slug: String },
-    OpenWorktree { path: String },
+    OpenPod {
+        project: Uuid,
+        slug: String,
+    },
+    OpenWorktree {
+        path: String,
+    },
     SelectTab(Target),
     CloseTab(Target),
     SelectProject(Uuid),
@@ -83,13 +89,63 @@ pub enum Act {
     SetTheme(String),
     Refresh,
     ToggleFold(Uuid),
-    TogglePin { project: Uuid, slug: String },
+    TogglePin {
+        project: Uuid,
+        slug: String,
+    },
     DismissMenu,
     FocusFilter,
     ClearFilter,
     StepTab(i64),
     CloseShowingTab,
     ShowPage(usize),
+    /// Folds or unfolds a head in the Workbench's sidebar.
+    ToggleFoldKey(String),
+    /// Shows a page in the panes of the tab showing.
+    Open {
+        page: Page,
+        beside: bool,
+    },
+    FocusPane(Uuid),
+    ActivateTab {
+        pane: Uuid,
+        page: Page,
+    },
+    KeepTab {
+        pane: Uuid,
+        page: Page,
+    },
+    ClosePaneTab {
+        pane: Uuid,
+        page: Page,
+    },
+    Pane {
+        pane: Uuid,
+        page: Page,
+        action: PaneAction,
+    },
+    SplitPane {
+        pane: Uuid,
+        axis: Axis,
+    },
+    ClosePane(Uuid),
+    ShowFace {
+        pane: Uuid,
+        page: Page,
+        replacing: Page,
+    },
+    NewTerminal {
+        path: String,
+    },
+    StartAgent {
+        path: String,
+        provider: Provider,
+    },
+    Resume {
+        path: String,
+        session: String,
+    },
+    CloseTerminal(String),
 }
 
 pub struct Shell {
@@ -103,6 +159,8 @@ pub struct Shell {
     store: Option<Store>,
     /// Projects whose pods are shown past two rows.
     pub unfolded: HashSet<Uuid>,
+    /// What is folded or unfolded in the Workbench's sidebar, by a key per head.
+    pub folds: HashSet<String>,
     pub menu: Option<Menu>,
     /// The filter's field in the top bar.
     pub filter: Entity<TextInput>,
@@ -146,6 +204,7 @@ impl Shell {
             system_dark,
             store,
             unfolded: HashSet::new(),
+            folds: HashSet::new(),
             menu: None,
             filter,
             theme_changed: false,
@@ -194,6 +253,30 @@ impl Shell {
     fn keep_selection(&self) {
         let selection = self.selection.clone();
         self.ask(move |api| api.keep_window(selection));
+    }
+
+    /// Changes the panes of the tab showing, and keeps the window if they changed.
+    fn panes(&mut self, change: impl FnOnce(&mut baboon_core::panes::Layout)) {
+        if self.selection.change_layout(None, change) {
+            self.keep_selection();
+        }
+    }
+
+    /// Pages the engine asks to have shown: a terminal it just opened, a session resumed.
+    pub fn show_pages(&mut self, pages: Vec<Page>, cx: &mut Context<Self>) {
+        if pages.is_empty() || self.selection.workbench.is_none() {
+            return;
+        }
+        for page in pages {
+            self.panes(|layout| layout.display(&page, false, false));
+        }
+        cx.notify();
+    }
+
+    fn ask_for_page(&self, job: impl FnOnce(&mut baboon_server::api::Api) -> Option<Page> + Send + 'static) {
+        if let Some(store) = &self.store {
+            store.perform_showing(job);
+        }
     }
 
     pub fn pod(&self, project: Uuid, slug: &str) -> Option<&Pod> {
@@ -257,6 +340,62 @@ impl Shell {
                     self.selection.close_tab(&target);
                     self.keep_selection();
                 }
+            }
+            Act::ToggleFoldKey(key) => {
+                if !self.folds.remove(&key) {
+                    self.folds.insert(key);
+                }
+            }
+            Act::Open { page, beside } => self.panes(|layout| layout.display(&page, beside, false)),
+            Act::FocusPane(pane) => self.panes(|layout| layout.focus(pane)),
+            Act::ActivateTab { pane, page } => self.panes(|layout| layout.activate_tab(&page, pane)),
+            Act::KeepTab { pane, page } => self.panes(|layout| {
+                layout.activate_tab(&page, pane);
+                layout.pin(&page, pane);
+            }),
+            Act::ClosePaneTab { pane, page } => self.panes(|layout| {
+                layout.close_tab_in(&page, Some(pane));
+            }),
+            Act::Pane { pane, page, action } => self.panes(|layout| layout.perform(action, &page, pane)),
+            Act::SplitPane { pane, axis } => self.panes(|layout| {
+                layout.split_pane(Some(pane), axis);
+            }),
+            Act::ClosePane(pane) => self.panes(|layout| {
+                layout.close_pane(Some(pane));
+            }),
+            Act::ShowFace { pane, page, replacing } => self.panes(|layout| layout.show_face(&page, &replacing, Some(pane))),
+            Act::NewTerminal { path } => self.ask_for_page(move |api| {
+                let terminal = api.hosting.open(&path, None, None, None, None, false).ok()?;
+                api.refresh_activity(true);
+                Uuid::parse_str(&terminal.id).ok().map(|id| Page::Terminal { id })
+            }),
+            Act::StartAgent { path, provider } => self.ask_for_page(move |api| {
+                let terminal = api.hosting.start_agent(provider, &path, None, None, false).ok()?;
+                api.refresh_activity(true);
+                Uuid::parse_str(&terminal.id).ok().map(|id| Page::Terminal { id })
+            }),
+            Act::Resume { path, session } => self.ask_for_page(move |api| {
+                let found = api.sessions_at(&path).iter().find(|one| one.id() == session).cloned()?;
+                let terminal = match api.hosting.resume(&found) {
+                    baboon_core::hosting::Resume::Showing(id)
+                    | baboon_core::hosting::Resume::Typed(id)
+                    | baboon_core::hosting::Resume::Opened(id) => id,
+                    baboon_core::hosting::Resume::Refused(_) => return None,
+                };
+                // The window shows it itself, here: nothing is left for another reader.
+                api.hosting.take_shown();
+                api.refresh_activity(true);
+                Uuid::parse_str(&terminal).ok().map(|id| Page::Terminal { id })
+            }),
+            Act::CloseTerminal(id) => {
+                if let Ok(parsed) = Uuid::parse_str(&id) {
+                    let gone = Page::Terminal { id: parsed };
+                    self.selection.replace_pages(|page| if *page == gone { Page::Overview } else { page.clone() });
+                }
+                self.ask(move |api| {
+                    api.close_terminal(&id);
+                    api.refresh_activity(true);
+                });
             }
             Act::ShowPage(index) => {
                 if let Some(view) = self.selection.available.get(index).copied() {

@@ -1,0 +1,80 @@
+//! A pod's Workbench: on the left what the pod holds, repository by repository; on the right
+//! the panes, each an editor group of tabs.
+
+pub mod overview;
+pub mod panes;
+pub mod sidebar;
+
+use crate::shell::Shell;
+use crate::store::Snapshot;
+use crate::theme::pt;
+use baboon_core::live::LiveItem;
+use baboon_core::models::Worktree;
+use baboon_core::panes::{Page, Target};
+use gpui::{div, prelude::*, Context, Div, Window};
+
+/// The sidebar's width in points.
+pub const SIDEBAR_WIDTH: f32 = 290.0;
+
+/// The worktrees a tab is about: a pod's members, or the one folder.
+pub fn worktrees(snapshot: &Snapshot, target: &Target) -> Vec<Worktree> {
+    match target {
+        Target::Pod { project_id, slug } => snapshot
+            .groups
+            .iter()
+            .filter(|group| group.project.id == *project_id)
+            .flat_map(|group| &group.pods)
+            .find(|pod| pod.slug == *slug)
+            .map(|pod| pod.members.iter().map(|member| member.worktree.clone()).collect())
+            .unwrap_or_default(),
+        Target::Worktree { path } => snapshot.worktrees.get(path).cloned().into_iter().collect(),
+        Target::Space { .. } => Vec::new(),
+    }
+}
+
+/// The running thing a page is a face of, wherever in the tab it runs.
+pub fn live_item<'a>(snapshot: &'a Snapshot, worktrees: &[Worktree], page: &Page) -> Option<&'a LiveItem> {
+    // Document pages are most pages, and none of them is anything running.
+    if !matches!(page, Page::Agent { .. } | Page::Terminal { .. } | Page::Process { .. } | Page::Output { .. }) {
+        return None;
+    }
+    worktrees.iter().filter_map(|worktree| snapshot.running.get(&worktree.path)).flatten().find(|item| item.face_for(page).is_some())
+}
+
+/// What a page is called on its tab.
+pub fn page_title(snapshot: &Snapshot, worktrees: &[Worktree], page: &Page) -> String {
+    page.title(|page| match page {
+        Page::Agent { id } => live_item(snapshot, worktrees, page).map(LiveItem::title).or_else(|| {
+            worktrees
+                .iter()
+                .filter_map(|worktree| snapshot.past.get(&worktree.path))
+                .flatten()
+                .find(|session| session.id() == *id)
+                .map(|session| session.title.clone())
+        }),
+        _ => live_item(snapshot, worktrees, page).map(LiveItem::title),
+    })
+}
+
+pub fn page(shell: &Shell, target: &Target, window: &mut Window, cx: &mut Context<Shell>) -> Div {
+    let palette = &shell.palette;
+    let worktrees = worktrees(&shell.snapshot, target);
+    let zoom = shell.snapshot.zoom as f32;
+    let viewport = window.viewport_size();
+    let width = f32::from(viewport.width) / zoom - SIDEBAR_WIDTH - 1.0;
+    let height = f32::from(viewport.height) / zoom - crate::topbar::HEIGHT - crate::tabstrip::HEIGHT;
+    div()
+        .flex()
+        .size_full()
+        .child(sidebar::sidebar(shell, target, &worktrees, cx))
+        .child(div().flex_none().w(gpui::px(1.0)).h_full().bg(palette.primary(0.12)))
+        .child(div().relative().flex_1().min_w_0().h_full().child(panes::tree(
+            shell,
+            target,
+            &worktrees,
+            width.max(200.0),
+            height.max(120.0),
+            cx,
+        )))
+        .text_size(pt(13.0))
+}

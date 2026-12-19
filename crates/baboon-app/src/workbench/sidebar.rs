@@ -1,0 +1,582 @@
+//! The Workbench's left column, laid out the way an editor's explorer is: rows of fixed height
+//! with the whole row as the target, one leading and one trailing column for every level, and
+//! one flat list: every head and every row is its own item.
+//!
+//! Per repository, in order: the rows that never unfold (Commit Graph), then Changes, Files,
+//! Past Sessions (folded), and last, because it changes on its own, what runs there, under
+//! heads that say where.
+
+use crate::icons::icon;
+use crate::menu::MenuItem;
+use crate::shell::{Act, Shell};
+use crate::theme::{pt, Palette};
+use baboon_core::live::{LiveItem, Origin};
+use baboon_core::models::Worktree;
+use baboon_core::panes::{Page, Target};
+use baboon_core::process::Provider;
+use baboon_core::sessions::{Session, State};
+use gpui::{div, prelude::*, px, AnyElement, Context, Div, FontWeight, Hsla, MouseButton, SharedString, Stateful};
+
+/// The measures every row is laid out on, so the rows of every level line up in one leading
+/// and one trailing column and nothing moves under the pointer.
+pub mod metrics {
+    pub const TWO_LINE_ROW: f32 = 44.0;
+    pub const ONE_LINE_ROW: f32 = 24.0;
+    pub const SECTION_HEAD: f32 = 30.0;
+    pub const HEADER_BLOCK: f32 = 62.0;
+    pub const INDENT: f32 = 12.0;
+    pub const GLYPH: f32 = 18.0;
+    pub const GLYPH_GAP: f32 = 6.0;
+    pub const ACTION: f32 = 24.0;
+    pub const TRAILING_GAP: f32 = 5.0;
+    pub const EDGE: f32 = 4.0;
+    pub const CORNER: f32 = 8.0;
+    pub const CHEVRON: f32 = 10.0;
+}
+use metrics as m;
+
+/// What the sidebar remembers being folded or unfolded, by a key per head.
+pub fn fold_key(kind: &str, path: &str) -> String {
+    format!("{kind}:{path}")
+}
+
+/// One row of the list.
+// Built and consumed within one render: boxing the session would only add an allocation per row.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq)]
+pub enum Item {
+    SectionHead(Worktree),
+    Graph(Worktree),
+    ChangesHead { worktree: Worktree, files: u64 },
+    FilesHead(Worktree),
+    PastHead { worktree: Worktree, count: usize, open: bool },
+    PastSession(Worktree, Session),
+    PastMore { worktree: Worktree, remaining: usize, showing_all: bool },
+    RunningHead { worktree: Worktree, hosted: bool, count: usize, open: bool },
+    Live(Worktree, LiveItem),
+}
+
+/// The whole list, in order, from the snapshot and what is folded.
+pub fn items(shell: &Shell, worktrees: &[Worktree]) -> Vec<Item> {
+    let snapshot = &shell.snapshot;
+    let mut out = Vec::new();
+    for worktree in worktrees {
+        let path = &worktree.path;
+        out.push(Item::SectionHead(worktree.clone()));
+        if shell.folds.contains(&fold_key("collapsed", path)) {
+            continue;
+        }
+        // A folder git does not own has none of git's rows.
+        if worktree.is_repository {
+            out.push(Item::Graph(worktree.clone()));
+            out.push(Item::ChangesHead {
+                worktree: worktree.clone(),
+                files: snapshot.statuses.get(path).map_or(0, |status| status.changed_files),
+            });
+        }
+        out.push(Item::FilesHead(worktree.clone()));
+        // Past sessions, folded by default; no sessions, no row.
+        if let Some(past) = snapshot.past.get(path) {
+            let open = shell.folds.contains(&fold_key("history", path));
+            out.push(Item::PastHead { worktree: worktree.clone(), count: past.len(), open });
+            if open {
+                let showing_all = shell.folds.contains(&fold_key("past-all", path));
+                let shown = if showing_all { past.len() } else { past.len().min(5) };
+                out.extend(past[..shown].iter().map(|session| Item::PastSession(worktree.clone(), session.clone())));
+                if past.len() > 5 {
+                    out.push(Item::PastMore { worktree: worktree.clone(), remaining: past.len() - 5, showing_all });
+                }
+            }
+        }
+        // What runs, last, under heads that say where; nothing at all when nothing runs.
+        let running = snapshot.running.get(path).map(Vec::as_slice).unwrap_or(&[]);
+        let hosted: Vec<&LiveItem> = running.iter().filter(|item| item.origin == Origin::Baboon).collect();
+        let elsewhere: Vec<&LiveItem> = running.iter().filter(|item| item.origin == Origin::Elsewhere).collect();
+        if !hosted.is_empty() {
+            let open = !shell.folds.contains(&fold_key("hosted-closed", path));
+            out.push(Item::RunningHead { worktree: worktree.clone(), hosted: true, count: hosted.len(), open });
+            if open {
+                out.extend(hosted.into_iter().map(|item| Item::Live(worktree.clone(), item.clone())));
+            }
+        }
+        if !elsewhere.is_empty() {
+            let open = shell.folds.contains(&fold_key("elsewhere", path));
+            out.push(Item::RunningHead { worktree: worktree.clone(), hosted: false, count: elsewhere.len(), open });
+            if open {
+                out.extend(elsewhere.into_iter().map(|item| Item::Live(worktree.clone(), item.clone())));
+            }
+        }
+    }
+    out
+}
+
+pub fn provider_tint(provider: Provider) -> Hsla {
+    crate::theme::hex(u32::from_str_radix(provider.accent(), 16).unwrap_or(0x888888))
+}
+
+/// A provider's mark: its colour, its initial.
+pub fn provider_mark(provider: Provider, size: f32) -> Div {
+    let tint = provider_tint(provider);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(pt(size))
+        .rounded(pt(size * 0.28))
+        .bg(tint.opacity(0.2))
+        .text_color(tint)
+        .text_size(pt(size * 0.62))
+        .font_weight(FontWeight::BOLD)
+        .child(provider.title().chars().next().unwrap_or('A').to_string())
+}
+
+pub fn state_tint(palette: &Palette, state: State) -> Hsla {
+    match state {
+        State::Working => palette.green(),
+        State::Waiting => palette.orange(),
+        State::Ended => palette.tertiary(),
+    }
+}
+
+/// The leading glyph of something running: the agent's mark with its state dot, else the
+/// terminal, network or shell symbol.
+pub fn live_glyph(palette: &Palette, item: &LiveItem, size: f32) -> AnyElement {
+    if let Some(session) = &item.session {
+        return div()
+            .relative()
+            .flex_none()
+            .child(provider_mark(session.provider, size + 3.0))
+            .child(
+                div()
+                    .absolute()
+                    .right(pt(-2.0))
+                    .bottom(pt(-1.0))
+                    .size(pt(7.0))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(palette.surface)
+                    .bg(state_tint(palette, session.state)),
+            )
+            .into_any_element();
+    }
+    let (glyph, tint) = if item.terminal.is_some() {
+        ("terminal", palette.accent)
+    } else if !item.servers.is_empty() {
+        ("globe", palette.green())
+    } else if item.process.as_ref().is_some_and(|process| process.is_shell()) {
+        ("terminal", palette.secondary())
+    } else {
+        ("gear", palette.secondary())
+    };
+    icon(glyph).size(pt(size)).text_color(tint).into_any_element()
+}
+
+/// A row's frame: the edge inset, the indent, the chevron slot, the glyph column, the body,
+/// and the trailing slot kept whether or not anything is in it.
+#[allow(clippy::too_many_arguments)]
+fn row(
+    palette: &Palette,
+    id: SharedString,
+    height: f32,
+    depth: usize,
+    chevron: Option<bool>,
+    glyph: AnyElement,
+    body: AnyElement,
+    trailing: Option<AnyElement>,
+    selected: bool,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .w_full()
+        .h(pt(height))
+        .pl(pt(m::EDGE + depth as f32 * m::INDENT))
+        .pr(pt(m::EDGE))
+        .gap(pt(m::GLYPH_GAP))
+        .rounded(pt(m::CORNER))
+        .cursor_pointer()
+        .when(selected, |this| this.bg(palette.accent.opacity(0.16)))
+        .when(!selected, |this| this.hover(|style| style.bg(palette.primary(0.07))))
+        .child(div().flex().flex_none().items_center().justify_center().w(pt(m::CHEVRON)).children(
+            chevron.map(|open| icon(if open { "chevron-down" } else { "chevron-right" }).size(pt(9.0)).text_color(palette.secondary())),
+        ))
+        .child(div().flex().flex_none().items_center().justify_center().w(pt(m::GLYPH)).child(glyph))
+        .child(div().flex().flex_1().min_w_0().items_center().child(body))
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .ml(pt(m::TRAILING_GAP - m::GLYPH_GAP))
+                .w(pt(m::ACTION))
+                .h_full()
+                .children(trailing),
+        )
+}
+
+fn one_line(palette: &Palette, title: impl Into<SharedString>, selected: bool) -> AnyElement {
+    div()
+        .truncate()
+        .text_color(palette.text())
+        .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+        .child(title.into())
+        .into_any_element()
+}
+
+fn two_lines(palette: &Palette, title: String, detail: String, selected: bool) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .gap(pt(1.0))
+        .child(div().truncate().font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }).child(title))
+        .child(div().truncate().text_size(pt(12.0)).text_color(palette.secondary()).child(detail))
+        .into_any_element()
+}
+
+fn count(palette: &Palette, value: impl ToString) -> AnyElement {
+    div().text_size(pt(11.0)).text_color(palette.secondary()).child(value.to_string()).into_any_element()
+}
+
+fn small_caps(palette: &Palette, title: &str) -> AnyElement {
+    div()
+        .truncate()
+        .text_size(pt(11.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(palette.secondary())
+        .child(title.to_uppercase())
+        .into_any_element()
+}
+
+pub fn sidebar(shell: &Shell, target: &Target, worktrees: &[Worktree], cx: &mut Context<Shell>) -> Div {
+    let palette = &shell.palette;
+    let layout = shell.selection.layout_for(Some(target));
+    let showing = layout.focused_page();
+    let now = shell.snapshot.minute as f64 * 60.0;
+
+    let overview = row(
+        palette,
+        "sidebar-overview".into(),
+        m::TWO_LINE_ROW,
+        0,
+        None,
+        icon("grid").size(pt(15.0)).text_color(palette.accent).into_any_element(),
+        two_lines(palette, "Overview".into(), shell.tab_title(target), showing == Page::Overview),
+        None,
+        showing == Page::Overview,
+    )
+    .on_click(cx.listener(|this, _, window, cx| this.run(Act::Open { page: Page::Overview, beside: false }, window, cx)));
+
+    let mut list = div().id("sidebar-rows").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().px(pt(8.0)).pb(pt(30.0));
+    for (index, item) in items(shell, worktrees).into_iter().enumerate() {
+        list = list.child(item_row(shell, &showing, item, index, now, cx));
+    }
+    if worktrees.is_empty() {
+        list = list.child(
+            div()
+                .p(pt(12.0))
+                .text_size(pt(12.0))
+                .text_color(palette.secondary())
+                .child("Nothing here yet: this pod's worktrees were not found on disk."),
+        );
+    }
+
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .w(pt(super::SIDEBAR_WIDTH))
+        .h_full()
+        .bg(palette.surface.opacity(0.6))
+        .child(div().flex().flex_none().items_center().h(pt(m::HEADER_BLOCK)).px(pt(8.0)).child(overview))
+        .child(crate::controls::divider(palette))
+        .child(list)
+}
+
+type Click = Box<dyn Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App)>;
+
+fn toggle(key: String, cx: &mut Context<Shell>) -> Click {
+    Box::new(cx.listener(move |this, _, window, cx| this.run(Act::ToggleFoldKey(key.clone()), window, cx)))
+}
+
+fn open(page: Page, cx: &mut Context<Shell>) -> Click {
+    Box::new(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+        // ⌥-click opens to the side, as in an editor.
+        let beside = event.modifiers().alt;
+        this.run(Act::Open { page: page.clone(), beside }, window, cx)
+    }))
+}
+
+fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, cx: &mut Context<Shell>) -> AnyElement {
+    let palette = &shell.palette;
+    let id = SharedString::from(format!("sidebar-row-{index}"));
+    match item {
+        Item::SectionHead(worktree) => {
+            let path = worktree.path.clone();
+            let open = !shell.folds.contains(&fold_key("collapsed", &path));
+            let branch = worktree.branch.clone().unwrap_or_else(|| "detached".into());
+            let body = div()
+                .flex()
+                .items_center()
+                .min_w_0()
+                .gap(pt(6.0))
+                .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(worktree.repo_name.clone()))
+                .child(div().truncate().text_size(pt(11.5)).text_color(palette.secondary()).child(branch))
+                .into_any_element();
+            let menu_path = path.clone();
+            let add = div()
+                .id(SharedString::from(format!("sidebar-add-{index}")))
+                .flex()
+                .items_center()
+                .justify_center()
+                .size_full()
+                .rounded(pt(5.0))
+                .hover(|style| style.bg(palette.primary(0.12)))
+                .child(icon("plus").size(pt(11.0)).text_color(palette.secondary()))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    let mut items: Vec<MenuItem> = Provider::ALL
+                        .into_iter()
+                        .map(|provider| {
+                            MenuItem::action(
+                                format!("New {} Session", provider.title()),
+                                Act::StartAgent { path: menu_path.clone(), provider },
+                            )
+                        })
+                        .collect();
+                    items.push(MenuItem::Separator);
+                    items.push(MenuItem::action("New Terminal", Act::NewTerminal { path: menu_path.clone() }));
+                    this.open_menu(window.mouse_position(), items, cx);
+                }))
+                .into_any_element();
+            row(
+                palette,
+                id,
+                m::SECTION_HEAD,
+                0,
+                Some(open),
+                icon("box").size(pt(13.0)).text_color(palette.accent).into_any_element(),
+                body,
+                Some(add),
+                false,
+            )
+            .mt(pt(if index == 0 { 6.0 } else { 10.0 }))
+            .on_click(toggle(fold_key("collapsed", &path), cx))
+            .into_any_element()
+        }
+        Item::Graph(worktree) => {
+            let page = Page::graph(&worktree.path);
+            let selected = *showing == page;
+            row(
+                palette,
+                id,
+                m::ONE_LINE_ROW,
+                1,
+                None,
+                icon("graph").size(pt(13.0)).text_color(palette.purple()).into_any_element(),
+                one_line(palette, "Commit Graph", selected),
+                None,
+                selected,
+            )
+            .on_click(open(page, cx))
+            .into_any_element()
+        }
+        Item::ChangesHead { worktree, files } => {
+            let page = Page::changes(&worktree.path);
+            let selected = *showing == page;
+            let trailing = (files > 0).then(|| {
+                div()
+                    .px(pt(5.0))
+                    .rounded_full()
+                    .bg(palette.orange().opacity(0.18))
+                    .text_size(pt(10.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(palette.orange())
+                    .child(files.to_string())
+                    .into_any_element()
+            });
+            row(
+                palette,
+                id,
+                m::ONE_LINE_ROW,
+                1,
+                None,
+                icon("brush").size(pt(13.0)).text_color(palette.orange()).into_any_element(),
+                one_line(palette, "Changes", selected),
+                trailing,
+                selected,
+            )
+            .on_click(open(page, cx))
+            .into_any_element()
+        }
+        Item::FilesHead(worktree) => {
+            let key = fold_key("files", &worktree.path);
+            let open = shell.folds.contains(&key);
+            row(
+                palette,
+                id,
+                m::ONE_LINE_ROW,
+                1,
+                Some(open),
+                icon("folder").size(pt(13.0)).text_color(palette.blue()).into_any_element(),
+                one_line(palette, "Files", false),
+                None,
+                false,
+            )
+            .on_click(toggle(key, cx))
+            .into_any_element()
+        }
+        Item::PastHead { worktree, count: sessions, open } => row(
+            palette,
+            id,
+            m::ONE_LINE_ROW,
+            1,
+            Some(open),
+            icon("clock").size(pt(13.0)).text_color(palette.secondary()).into_any_element(),
+            one_line(palette, "Past Sessions", false),
+            Some(count(palette, sessions)),
+            false,
+        )
+        .on_click(toggle(fold_key("history", &worktree.path), cx))
+        .into_any_element(),
+        Item::PastSession(worktree, session) => {
+            let page = Page::agent(&session.id());
+            let selected = *showing == page;
+            let detail = format!("{} · {}", session.provider.title(), baboon_core::live::relative(session.last_activity, now));
+            let title = if session.title.is_empty() { "Untitled session".to_string() } else { session.title.clone() };
+            let (path, key) = (worktree.path.clone(), session.id());
+            let (menu_path, menu_key) = (path.clone(), key.clone());
+            let menu_page = page.clone();
+            row(
+                palette,
+                id,
+                m::TWO_LINE_ROW,
+                2,
+                None,
+                provider_mark(session.provider, 16.0).into_any_element(),
+                two_lines(palette, title, detail, selected),
+                None,
+                selected,
+            )
+            .on_click(open(page, cx))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| {
+                    let items = vec![
+                        MenuItem::action("Open Conversation", Act::Open { page: menu_page.clone(), beside: false }),
+                        MenuItem::action("Open to the Side", Act::Open { page: menu_page.clone(), beside: true }),
+                        MenuItem::Separator,
+                        MenuItem::action("Resume in a Terminal", Act::Resume { path: menu_path.clone(), session: menu_key.clone() }),
+                    ];
+                    this.open_menu(window.mouse_position(), items, cx);
+                }),
+            )
+            .into_any_element()
+        }
+        Item::PastMore { worktree, remaining, showing_all } => {
+            let title = if showing_all { "Show fewer".to_string() } else { format!("Show {remaining} more") };
+            row(
+                palette,
+                id,
+                m::ONE_LINE_ROW,
+                2,
+                None,
+                div().into_any_element(),
+                div().truncate().text_size(pt(12.0)).text_color(palette.accent).child(title).into_any_element(),
+                None,
+                false,
+            )
+            .on_click(toggle(fold_key("past-all", &worktree.path), cx))
+            .into_any_element()
+        }
+        Item::RunningHead { worktree, hosted, count: running, open } => {
+            let (title, glyph, key) = if hosted {
+                ("Running in Baboon.sh", "terminal", "hosted-closed")
+            } else {
+                ("Running elsewhere on this Mac", "dock", "elsewhere")
+            };
+            row(
+                palette,
+                id,
+                m::ONE_LINE_ROW,
+                1,
+                Some(open),
+                icon(glyph).size(pt(12.0)).text_color(palette.secondary()).into_any_element(),
+                small_caps(palette, title),
+                Some(count(palette, running)),
+                false,
+            )
+            .on_click(toggle(fold_key(key, &worktree.path), cx))
+            .into_any_element()
+        }
+        Item::Live(_, item) => {
+            let page = item.primary_page();
+            let selected = item.face_for(showing).is_some();
+            let ring = item.session.as_ref().map(|session| {
+                div().size(pt(8.0)).rounded_full().border_2().border_color(state_tint(palette, session.state)).into_any_element()
+            });
+            let mut detail = item.subtitle(now);
+            if !item.servers.is_empty() {
+                let ports = item.servers.iter().map(|server| format!(":{}", server.port)).collect::<Vec<_>>().join(" ");
+                detail = if detail.is_empty() { ports } else { format!("{ports} · {detail}") };
+            }
+            let title = match item.title() {
+                title if title.is_empty() => "Untitled session".to_string(),
+                title => title,
+            };
+            let terminal = item.terminal.as_ref().map(|terminal| terminal.id.clone());
+            let menu_item = item.clone();
+            let built = row(
+                palette,
+                id,
+                m::TWO_LINE_ROW,
+                1,
+                None,
+                live_glyph(palette, &item, 13.0),
+                two_lines(palette, title, detail, selected),
+                ring,
+                selected,
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| {
+                    let mut items: Vec<MenuItem> = Vec::new();
+                    for face in menu_item.faces() {
+                        if let Some(page) = menu_item.page(face) {
+                            items.push(MenuItem::action(format!("Open {}", face.title()), Act::Open { page: page.clone(), beside: false }));
+                            items.push(MenuItem::action(format!("Open {} to the Side", face.title()), Act::Open { page, beside: true }));
+                        }
+                    }
+                    if let Some(id) = &terminal {
+                        items.push(MenuItem::Separator);
+                        items.push(MenuItem::action("Close Terminal", Act::CloseTerminal(id.clone())));
+                    }
+                    if !items.is_empty() {
+                        this.open_menu(window.mouse_position(), items, cx);
+                    }
+                }),
+            );
+            match page {
+                Some(page) => built.on_click(open(page, cx)).into_any_element(),
+                None => built.into_any_element(),
+            }
+        }
+    }
+}
+
+/// The tab strip's and the cards' word for one running thing's ports.
+pub fn server_chip(palette: &Palette, port: u16) -> Div {
+    div()
+        .px(pt(6.0))
+        .py(px(1.0))
+        .rounded_full()
+        .bg(palette.green().opacity(0.16))
+        .text_size(pt(11.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(palette.green())
+        .child(format!(":{port}"))
+}
