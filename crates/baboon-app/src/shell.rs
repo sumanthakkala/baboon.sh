@@ -113,6 +113,8 @@ pub enum Act {
     CloseOtherTabs(Target),
     CloseAllTabs,
     SelectProject(Uuid),
+    /// Several things one after the other: a project made current, then a sheet about it.
+    Chain(Vec<Act>),
     SetScope(ProjectScope),
     SetKind(PodKind),
     SetSort(PodSort),
@@ -1641,6 +1643,12 @@ impl Shell {
             Act::CloseAllTabs => {
                 self.selection.close_all_tabs();
                 self.keep_selection();
+            }
+            Act::Chain(acts) => {
+                for act in acts {
+                    self.run(act, window, cx);
+                }
+                return;
             }
             Act::SelectProject(id) => {
                 self.edit(|snapshot| snapshot.selected_project = Some(id));

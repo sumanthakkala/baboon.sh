@@ -111,7 +111,28 @@ pub fn page(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div 
         // A selection is of one kind of pod: the bar shows only where there are pods to choose.
         .when(shell.pod_selection.active() && kind != PodKind::Routines, |this| this.child(selection_bar(shell, cx)))
         .child(divider(palette))
-        .child(div().id("pods-scroll").flex_1().min_h_0().w_full().overflow_y_scroll().child(content))
+        .child(
+            div()
+                .id("pods-scroll")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_y_scroll()
+                // One project on screen: the page is its container, and a right-click in its
+                // empty space is about the project.
+                .when(!all && kind != PodKind::Routines, |this| {
+                    this.on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, _, window, cx| {
+                            let Some(items) = this.snapshot.selected().map(|project| crate::pod_menu::project(this, project)) else {
+                                return;
+                            };
+                            this.open_menu(window.mouse_position(), items, cx);
+                        }),
+                    )
+                })
+                .child(content),
+        )
 }
 
 /// Worktrees that are open and belong to no pod — main checkouts and ad-hoc worktrees — where
@@ -628,6 +649,16 @@ fn project_section(shell: &Shell, project: &Project, detail: &str, current: bool
         .bg(palette.accent.opacity(if current { 0.08 } else { 0.04 }))
         .border_1()
         .border_color(if current { palette.accent.opacity(0.4) } else { palette.border })
+        // The whole field is the project's: a right-click on its head, its empty space or
+        // between its tiles is about the project. A tile keeps its own menu.
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, _, window, cx| {
+                let Some(items) = this.snapshot.project(id).map(|project| crate::pod_menu::project(this, project)) else { return };
+                cx.stop_propagation();
+                this.open_menu(window.mouse_position(), items, cx);
+            }),
+        )
         .child(header)
 }
 
@@ -946,6 +977,8 @@ fn tile(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
             MouseButton::Right,
             cx.listener(move |this, _, window, cx| {
                 let Some(items) = this.pod(menu_project, &menu_slug).map(|pod| crate::pod_menu::pod(this, pod)) else { return };
+                // The tile's own menu: the project's, on the field around it, stays shut.
+                cx.stop_propagation();
                 this.open_menu(window.mouse_position(), items, cx);
             }),
         )

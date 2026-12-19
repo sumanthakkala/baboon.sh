@@ -47,7 +47,25 @@ pub struct Jump {
     pub path: Vec<Command>,
     pub selected: usize,
     pub extras: PaletteExtras,
+    /// The list's scrolling, and whether the selection is to be brought into view at the next
+    /// drawing: after the arrow keys, never after the pointer, which is already on its row.
+    pub scroll: gpui::ScrollHandle,
+    pub reveal: std::cell::Cell<bool>,
     _subscription: Subscription,
+}
+
+/// The colours the worktrees of a tab are told apart by, in their order there.
+pub const WORKTREE_TINTS: [u32; 7] = [0x4C8DFF, 0xC86DD7, 0x12B5CB, 0xF28C38, 0x2FBF71, 0xF06292, 0xE3B341];
+
+/// A worktree's colour: its place among the worktrees of the tab in front.
+pub fn worktree_tint(shell: &Shell, path: &str) -> gpui::Hsla {
+    let index = shell
+        .selection
+        .workbench
+        .as_ref()
+        .and_then(|target| crate::workbench::worktrees(&shell.snapshot, target).iter().position(|worktree| worktree.path == path))
+        .unwrap_or(0);
+    crate::theme::hex(WORKTREE_TINTS[index % WORKTREE_TINTS.len()])
 }
 
 impl Jump {
@@ -253,6 +271,8 @@ impl Shell {
             commands: Vec::new(),
             path: Vec::new(),
             selected: 0,
+            scroll: gpui::ScrollHandle::new(),
+            reveal: std::cell::Cell::new(false),
             extras: PaletteExtras::default(),
             _subscription: subscription,
         });
@@ -301,6 +321,7 @@ impl Shell {
                 let Some(jump) = &self.jump else { return };
                 let query = jump.input.read(cx).text().to_string();
                 let count = jump.listed(&query).iter().map(|(_, commands)| commands.len()).sum();
+                jump.reveal.set(true);
                 let selected = palette::moved(jump.selected, by, count);
                 if let Some(jump) = &mut self.jump {
                     jump.selected = selected;
@@ -518,7 +539,8 @@ fn glyph(symbol: &str) -> &'static str {
     }
 }
 
-fn mark(palette: &Palette, shown: &Icon) -> Div {
+fn mark(shell: &Shell, shown: &Icon) -> Div {
+    let palette = &shell.palette;
     let slot = div().flex().flex_none().items_center().justify_center().size(pt(22.0));
     match shown {
         Icon::Symbol(name) => slot.child(icon(glyph(name)).size(pt(14.0)).text_color(palette.secondary())),
@@ -526,7 +548,7 @@ fn mark(palette: &Palette, shown: &Icon) -> Div {
             Some(provider) => slot.child(provider_mark(provider, 16.0)),
             None => slot.child(icon("bubble").size(pt(14.0)).text_color(palette.secondary())),
         },
-        Icon::Tint(_) => slot.child(div().size(pt(9.0)).rounded_full().bg(palette.accent)),
+        Icon::Tint(path) => slot.child(div().size(pt(10.0)).rounded_full().bg(worktree_tint(shell, path))),
     }
 }
 
@@ -547,9 +569,13 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
     let palette = &shell.palette;
     let query = jump.input.read(cx).text().to_string();
     let sections = jump.listed(&query);
-    let mut list = div().flex().flex_col().gap(pt(2.0)).p(pt(8.0));
+    let mut list =
+        div().id("jump-list").flex().flex_col().flex_1().min_h_0().gap(pt(2.0)).p(pt(8.0)).track_scroll(&jump.scroll).overflow_y_scroll();
     let mut index = 0;
+    // Where the selected row is among the list's children, the section heads counted.
+    let (mut child, mut selected_child) = (0usize, None);
     for (section, commands) in &sections {
+        child += 1;
         list = list.child(
             div()
                 .px(pt(12.0))
@@ -563,6 +589,10 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
         for command in commands {
             let (at, id) = (index, command.id.clone());
             let selected = at == jump.selected;
+            if selected {
+                selected_child = Some(child);
+            }
+            child += 1;
             index += 1;
             list = list.child(
                 div()
@@ -580,7 +610,7 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
                         }
                     }))
                     .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Jump(JumpAct::Run(id.clone())), window, cx)))
-                    .child(mark(palette, &command.icon))
+                    .child(mark(shell, &command.icon))
                     .child(
                         div()
                             .flex()
@@ -655,8 +685,13 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
                 )
                 .into_any_element()
         } else {
-            div().id("jump-list").flex_1().min_h_0().overflow_y_scroll().child(list).into_any_element()
+            list.into_any_element()
         });
+    if jump.reveal.take() {
+        if let Some(child) = selected_child {
+            jump.scroll.scroll_to_item(child);
+        }
+    }
     Some(
         div()
             .id("jump-backdrop")

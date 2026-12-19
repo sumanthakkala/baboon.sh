@@ -53,6 +53,57 @@ pub enum PodAct {
     RenameSpace(Uuid),
 }
 
+/// A project's own menu, the same from its section's right-click and from the empty space of
+/// a page that shows one project: what can be started in it, its routines, the way to its
+/// folder, and its settings.
+pub fn project(shell: &Shell, project: &baboon_core::models::Project) -> Vec<MenuItem> {
+    use crate::project_sheet::ProjectAct;
+    use crate::repo_sheets::RepoAct;
+    use crate::routines::RoutinesAct;
+    let id = project.id;
+    let name = &project.name;
+    let current = shell.snapshot.selected_project == Some(id);
+    // A sheet that works on the current project is opened once this one is current.
+    let here = |act: Act| if current { act } else { Act::Chain(vec![Act::SelectProject(id), act]) };
+    let mut routines: Vec<MenuItem> = shell
+        .routines
+        .rows
+        .iter()
+        .filter(|row| row.routine.project_id == id)
+        .map(|row| {
+            let reason = row.unavailable.as_ref().map(|reason| format!(" — {reason}")).unwrap_or_default();
+            MenuItem::action(format!("Run “{}”{reason}", row.routine.name), Act::Routines(RoutinesAct::Run(row.routine.id)))
+                .enabled(row.unavailable.is_none())
+        })
+        .collect();
+    if !routines.is_empty() {
+        routines.push(MenuItem::Separator);
+    }
+    routines.push(MenuItem::action("New Routine…", here(Act::Routines(RoutinesAct::New))));
+    routines.push(MenuItem::action("Show Routines", here(Act::SetKind(baboon_core::pods_page::PodKind::Routines))));
+    let mut items = vec![
+        MenuItem::action(format!("New Pod in “{name}”…"), Act::Sheet(crate::sheets::SheetAct::NewPod(Some(id)))),
+        MenuItem::action(format!("New Repository in “{name}”…"), here(Act::Repo(RepoAct::New))),
+        MenuItem::action(format!("Clone from GitHub into “{name}”…"), here(Act::Repo(RepoAct::Explore))),
+        MenuItem::submenu("Routines", routines),
+        MenuItem::Separator,
+        MenuItem::action("Refresh", Act::Refresh),
+    ];
+    if !current {
+        items.push(MenuItem::action(format!("Switch to “{name}”"), Act::SelectProject(id)));
+    }
+    items.push(MenuItem::Separator);
+    items.push(MenuItem::action("Reveal Root in Finder", Act::RevealInFinder(project.root_path.clone())));
+    items.push(MenuItem::action("Copy Path", Act::CopyText(project.root_path.clone())));
+    items.push(MenuItem::Separator);
+    items.push(MenuItem::action(format!("Edit “{name}”…"), Act::Project(ProjectAct::Edit(id))));
+    items.push(MenuItem::action(
+        format!("Remove “{name}” from Baboon.sh…"),
+        Act::Chain(vec![Act::Project(ProjectAct::Edit(id)), Act::Project(ProjectAct::AskRemove)]),
+    ));
+    items
+}
+
 /// A pod being named again: a field where the menu was.
 pub struct Rename {
     /// A space being named rather than a pod: `project` and `slug` say nothing then.

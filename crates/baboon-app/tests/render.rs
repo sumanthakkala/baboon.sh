@@ -5409,6 +5409,39 @@ fn typing_in_the_filter_narrows_the_pods_and_escape_clears_it() {
 }
 
 #[test]
+fn a_projects_own_menu_starts_things_in_it_and_makes_it_current_first() {
+    let snapshot = fixture("cursor-dark", ProjectScope::All);
+    assert!(snapshot.projects.len() > 1, "the fixture has more than one project");
+    let current = snapshot.selected_project.unwrap();
+    let other = snapshot.projects.iter().find(|project| project.id != current).unwrap().clone();
+    let mut window = Driven::open(1280.0, 820.0, snapshot, |_| {});
+    let titles = |window: &mut Driven, id: uuid::Uuid| {
+        window.update(move |shell, _| {
+            let project = shell.snapshot.project(id).unwrap().clone();
+            baboon_app::pod_menu::project(shell, &project).iter().map(|item| item.title().to_string()).collect::<Vec<_>>()
+        })
+    };
+    // The current project: nothing to switch to.
+    let here = titles(&mut window, current);
+    assert!(here[0].starts_with("New Pod in “") && here[3] == "Routines", "{here:?}");
+    assert!(!here.iter().any(|title| title.starts_with("Switch to")), "{here:?}");
+    assert!(here.iter().any(|title| title == "Reveal Root in Finder") && here.last().unwrap().starts_with("Remove “"), "{here:?}");
+    // Another project offers the switch, and a sheet about it makes it current on the way.
+    let there = titles(&mut window, other.id);
+    assert!(there.contains(&format!("Switch to “{}”", other.name)), "{there:?}");
+    let new_repository = window.update(move |shell, _| {
+        let project = shell.snapshot.project(other.id).unwrap().clone();
+        match &baboon_app::pod_menu::project(shell, &project)[1] {
+            baboon_app::menu::MenuItem::Action { act, .. } => act.clone(),
+            _ => panic!("New Repository is an action"),
+        }
+    });
+    window.run(new_repository);
+    assert_eq!(window.read(|shell| shell.snapshot.selected_project), Some(other.id));
+    assert!(window.read(|shell| shell.repo_sheet.is_some()), "the New Repository sheet, on the project just made current");
+}
+
+#[test]
 fn jump_to_anything_finds_a_page_a_pod_a_theme_and_an_action_from_the_keys() {
     let snapshot = fixture("cursor-dark", ProjectScope::Current);
     let project = snapshot.projects[0].id;
@@ -5457,6 +5490,19 @@ fn jump_to_anything_finds_a_page_a_pod_a_theme_and_an_action_from_the_keys() {
     window.keys("up up");
     let count: usize = window.read(titles).iter().map(|(_, commands)| commands.len()).sum();
     assert_eq!(window.read(|shell| shell.jump.as_ref().unwrap().selected), count - 1, "it wraps");
+    // Wrapped to the last row, the list has scrolled down to it.
+    window.settle();
+    assert!(window.read(|shell| f32::from(shell.jump.as_ref().unwrap().scroll.offset().y)) < 0.0, "the last row is brought into view");
+    window.picture("jump-last-row");
+    // Each worktree of the tab has a colour of its own.
+    let tints = window.read(|shell| {
+        let target = shell.selection.workbench.clone().unwrap();
+        baboon_app::workbench::worktrees(&shell.snapshot, &target)
+            .iter()
+            .map(|worktree| baboon_app::jump::worktree_tint(shell, &worktree.path))
+            .collect::<Vec<_>>()
+    });
+    assert!(tints.len() > 1 && tints[0] != tints[1], "{tints:?}");
     window.keys("escape");
     assert!(window.read(|shell| shell.jump.is_none()));
 
