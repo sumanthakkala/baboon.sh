@@ -226,6 +226,23 @@ impl Hosting {
         }
     }
 
+    /// Ctrl-C into the hosted terminal a session runs in: what the agent is doing stops, the
+    /// session stays. False when the session is not hosted here.
+    pub fn interrupt(&self, session: &Session) -> bool {
+        let hosted = match &session.host {
+            Some(Host::Baboon { terminal_id, .. }) => self.store.terminal(terminal_id),
+            _ => None,
+        }
+        .or_else(|| self.store.for_session(&session.session_id));
+        match hosted {
+            Some(terminal) if terminal.is_running() => {
+                terminal.interrupt();
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Closes a terminal. Answers the sessions that were in it: the user is ending them, so
     /// their stopping is not news.
     pub fn close(&mut self, id: &str) -> Vec<String> {
@@ -482,6 +499,7 @@ mod tests {
             )
         );
         assert!(!hosting.send("hello", &elsewhere));
+        assert!(!hosting.interrupt(&elsewhere), "nor interrupted from here");
         // Stopped there and continued here: asked nicely, then killed when it will not go.
         let signals = std::sync::Mutex::new(Vec::new());
         let moved =

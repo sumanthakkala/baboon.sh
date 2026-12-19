@@ -8,10 +8,11 @@
 
 use crate::controls::{empty_state, pill_button};
 use crate::icons::icon;
-use crate::input::TextInput;
 use crate::markdown::{self, Block};
 use crate::shell::{Act, Shell};
+use crate::textarea::TextArea;
 use crate::theme::{pt, Palette};
+use crate::tip::Tipped;
 use baboon_core::changes::{Line, LineKind};
 use baboon_core::conversation::{self as model, Item, PatchChange, Step, StepStatus, ToolDetail, Turn};
 use baboon_core::models::Worktree;
@@ -51,7 +52,8 @@ pub struct Talk {
     pub folded: HashSet<String>,
     /// Steps opened to their detail.
     pub opened: HashSet<String>,
-    pub message: Entity<TextInput>,
+    /// What is being typed to the agent: several lines, Return sends, Shift-Return a new line.
+    pub message: Entity<TextArea>,
     /// The log as read so far; taken while a read is under way.
     snapshot: Option<transcript::Snapshot>,
     pub loaded: bool,
@@ -140,8 +142,19 @@ impl Shell {
         if !self.talks.contains_key(&id) {
             let palette = self.palette.clone();
             let message = cx.new(|cx| {
-                let mut field = TextInput::new("Message the agent", cx);
-                field.colors(palette.tertiary(), palette.accent, palette.accent.opacity(0.3));
+                let mut field = TextArea::new("Message the agent — Return sends, Shift-Return for a new line", cx);
+                field.inks = crate::textarea::Inks {
+                    placeholder: palette.tertiary(),
+                    caret: palette.accent,
+                    selection: palette.accent.opacity(0.3),
+                    accent: palette.accent,
+                    quiet: palette.tertiary(),
+                    code: palette.orange(),
+                    code_ground: palette.primary(0.07),
+                };
+                // What is typed goes to a terminal as it is: no formats, and a box that grows.
+                field.markdown = false;
+                field.max_rows = 8;
                 field
             });
             let sent = id.clone();
@@ -185,6 +198,17 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    /// Ctrl-C to the agent's own terminal: the turn stops, the session stays.
+    pub fn stop_agent(&mut self, id: &str) {
+        let session =
+            self.snapshot.running.values().flatten().filter_map(|item| item.session.as_ref()).find(|session| session.id() == id).cloned();
+        if let Some(session) = session {
+            self.ask(move |api| {
+                api.hosting.interrupt(&session);
+            });
+        }
     }
 
     /// Types what is in a conversation's field into the agent's own terminal.
@@ -766,11 +790,12 @@ pub fn page(shell: &Shell, id: &str, worktrees: &[Worktree], cx: &mut Context<Sh
         .flatten()
         .any(|item| item.terminal.is_some() && item.session.as_ref().is_some_and(|one| one.id() == id));
     let foot = if hosted {
-        let at = id.to_string();
+        let (at, stop_at) = (id.to_string(), id.to_string());
+        let working = session.state == State::Working;
         div()
             .flex()
             .flex_none()
-            .items_center()
+            .items_end()
             .gap(pt(8.0))
             .w_full()
             .px(pt(12.0))
@@ -781,10 +806,9 @@ pub fn page(shell: &Shell, id: &str, worktrees: &[Worktree], cx: &mut Context<Sh
                 div()
                     .flex_1()
                     .min_w_0()
-                    .h(pt(30.0))
+                    .min_h(pt(30.0))
                     .px(pt(10.0))
-                    .flex()
-                    .items_center()
+                    .py(pt(5.0))
                     .rounded(pt(7.0))
                     .bg(palette.primary(0.05))
                     .border_1()
@@ -792,19 +816,41 @@ pub fn page(shell: &Shell, id: &str, worktrees: &[Worktree], cx: &mut Context<Sh
                     .text_size(pt(13.0))
                     .child(talk.message.clone()),
             )
+            // While the agent works: Ctrl-C to its terminal, as Escape or ⌃C there would be.
+            .children(working.then(|| {
+                pill_button(palette, "talk-stop", Some("x"), "Stop", false)
+                    .tip(palette, "Interrupt what the agent is doing (Ctrl-C in its terminal); the session stays")
+                    .on_click(cx.listener(move |this, _, _, _| this.stop_agent(&stop_at)))
+            }))
             .child(
                 pill_button(palette, "talk-send", Some("chevron-up"), "Send", true)
                     .on_click(cx.listener(move |this, _, _, cx| this.send_to_agent(&at, cx))),
             )
     } else {
-        let words = match session.state {
-            State::Ended => "This session has ended. Resume it from its row to go on.",
-            _ => "This agent runs in another window; it is steered there.",
+        let ended = session.state == State::Ended;
+        let words = if ended { "This session has ended." } else { "This agent runs in another window; it is steered there." };
+        let key = session.id();
+        let act = if ended {
+            Act::Resume { path: session.cwd.clone(), session: key }
+        } else {
+            Act::Session(crate::session_acts::SessionAct::AskContinueHere(key))
         };
+        let go_on = pill_button(palette, "talk-continue", Some("play"), if ended { "Continue Here" } else { "Continue Here…" }, false)
+            .tip(
+                palette,
+                if ended {
+                    "Resume this conversation in a terminal inside Baboon.sh"
+                } else {
+                    "Stop it where it runs and resume it in a terminal inside Baboon.sh"
+                },
+            )
+            .on_click(cx.listener(move |this, _, window, cx| this.run(act.clone(), window, cx)));
         div()
             .flex()
             .flex_none()
             .items_center()
+            .justify_between()
+            .gap(pt(10.0))
             .w_full()
             .px(pt(14.0))
             .py(pt(8.0))
@@ -813,6 +859,7 @@ pub fn page(shell: &Shell, id: &str, worktrees: &[Worktree], cx: &mut Context<Sh
             .text_size(pt(11.5))
             .text_color(palette.tertiary())
             .child(words)
+            .child(go_on)
     };
     div()
         .flex()
