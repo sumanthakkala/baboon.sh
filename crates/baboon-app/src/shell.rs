@@ -269,6 +269,12 @@ pub enum Act {
         beside: bool,
         keep: bool,
     },
+    /// Opens a file as a page and shows where it lives: the Files tree unfolds down to it and
+    /// the sidebar scrolls to its row.
+    RevealFile {
+        path: String,
+        beside: bool,
+    },
     /// Settings → GitHub.
     GitHubPane(crate::github_pane::GitHubPaneAct),
     Setup(crate::setup_panes::SetupAct),
@@ -443,6 +449,10 @@ pub struct Shell {
     pub unfolded: HashSet<Uuid>,
     /// What is folded or unfolded in the Workbench's sidebar, by a key per head.
     pub folds: HashSet<String>,
+    /// The sidebar's rows, scrolled by hand and, once, to a file that was just revealed.
+    pub sidebar_scroll: gpui::ScrollHandle,
+    /// The file whose row the sidebar goes to the next time it is there to go to.
+    pub sidebar_reveal: std::cell::RefCell<Option<String>>,
     /// A screen per hosted terminal, kept while the terminal lives.
     pub screens: std::collections::HashMap<String, gpui::Entity<crate::terminal::TerminalView>>,
     /// The disk's own word of what changed, once the app has asked to hear it.
@@ -626,6 +636,8 @@ impl Shell {
             gitops: crate::gitops::GitOpsView::default(),
             // Git Ops opens on the pull requests across every project.
             pulls: crate::pulls::PullsView { all: true, ..Default::default() },
+            sidebar_scroll: gpui::ScrollHandle::new(),
+            sidebar_reveal: std::cell::RefCell::new(None),
             grotto: crate::grotto::GrottoView::default(),
             routines: crate::routines::RoutinesView::default(),
             pulse: crate::pulse::PulseView::default(),
@@ -1185,6 +1197,7 @@ impl Shell {
                     api.engine.set_setting(&["changesViewAsTree"], serde_json::json!(tree));
                 });
             }
+            Act::RevealFile { path, beside } => self.reveal_file(&path, beside, cx),
             Act::OpenFile { path, beside, keep } => {
                 self.load_file(&path, cx);
                 let page = Page::file(&path);

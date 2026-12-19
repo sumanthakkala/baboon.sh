@@ -690,12 +690,11 @@ pub(crate) fn head_button(palette: &Palette, id: &str, title: &str, selected: bo
 /// stands beside the Open File button already), in Cursor, in the Finder.
 pub fn file_menu(whole: &str, file: &ChangedFile, with_open: bool) -> Vec<crate::menu::MenuItem> {
     use crate::menu::MenuItem;
-    use baboon_core::panes::Page;
     let there = file.status != Status::Deleted;
     let mut items = Vec::new();
     if with_open {
-        items.push(MenuItem::action("Open File", Act::Open { page: Page::file(whole), beside: false }).enabled(there));
-        items.push(MenuItem::action("Open File to the Side", Act::Open { page: Page::file(whole), beside: true }).enabled(there));
+        items.push(MenuItem::action("Open File", Act::RevealFile { path: whole.to_string(), beside: false }).enabled(there));
+        items.push(MenuItem::action("Open File to the Side", Act::RevealFile { path: whole.to_string(), beside: true }).enabled(there));
     }
     items.push(MenuItem::action("Open in Cursor", Act::OpenFileInCursor(whole.to_string())).enabled(there));
     items.push(MenuItem::Separator);
@@ -804,7 +803,7 @@ pub fn page(shell: &Shell, path: &str, width: f32, cx: &mut Context<Shell>) -> A
                 .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                     if !gone {
                         let beside = event.modifiers().alt;
-                        this.run(Act::Open { page: baboon_core::panes::Page::file(&open), beside }, window, cx)
+                        this.run(Act::RevealFile { path: open.clone(), beside }, window, cx)
                     }
                 })),
         );

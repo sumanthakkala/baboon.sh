@@ -697,7 +697,7 @@ pub fn page(shell: &Shell, id: &str, width: f32, height: f32, window: &mut Windo
                 // After the click's own update is over: the window may be the one handling it.
                 let opens = opens.clone();
                 cx.defer(move |cx| {
-                    let _ = opens.update(cx, |shell, cx| shell.open_link(target, cx));
+                    let _ = opens.update(cx, |shell, cx| shell.open_terminal_link(target, cx));
                 });
             }));
         }

@@ -2097,6 +2097,58 @@ fn a_file_is_typed_into_saved_in_place_and_a_save_over_someone_elses_write_asks_
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// A file opened from somewhere that is not the tree (a change's Open File, a link ⌘-clicked
+/// in a terminal) is shown where it lives: the tree unfolds down to it, every folder on the
+/// way listed, and the sidebar goes to its row.
+#[test]
+fn a_file_opened_from_elsewhere_is_shown_where_it_lives_in_the_tree() {
+    let folder = repository("revealing");
+    let (snapshot, target, path) = on_repository("cursor-dark", &folder);
+    let deep = format!("{path}/zz/models/deep");
+    std::fs::create_dir_all(&deep).unwrap();
+    // Enough rows above it (folders sort first, by name) that the file is below the fold.
+    for index in 0..60 {
+        std::fs::create_dir_all(format!("{path}/a{index:02}")).unwrap();
+    }
+    let file = format!("{deep}/user.rs");
+    std::fs::write(&file, "pub struct User;\n").unwrap();
+    let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+    assert!(window.read(|shell| shell.files.listings.is_empty()), "nothing is read until asked");
+    window.run(baboon_app::Act::RevealFile { path: file.clone(), beside: false });
+    let (root, at) = (path.clone(), deep.clone());
+    window.until("every folder down to the file", move |shell| {
+        [root.clone(), format!("{root}/zz"), format!("{root}/zz/models"), at.clone()]
+            .iter()
+            .all(|folder| shell.files.listings.contains_key(folder))
+    });
+    window.until("the sidebar to go to the row", |shell| shell.sidebar_reveal.borrow().is_none());
+    window.settle();
+    assert_eq!(window.read(|shell| shell.selection.layout_for(None).focused_page()), Page::file(&file));
+    let at = path.clone();
+    let rows = window.update(move |shell, _| {
+        baboon_app::files::tree_rows(&shell.files, &at).unwrap_or_default().iter().map(|row| row.entry.path.clone()).collect::<Vec<_>>()
+    });
+    assert!(rows.contains(&file), "the file has a row");
+    assert!(window.read(|shell| shell.sidebar_scroll.offset().y) < gpui::px(0.0), "and the list scrolled down to it");
+    window.picture("file-revealed");
+
+    // A terminal's link opens beside its pane; a file outside the tab's folders just opens.
+    let other = format!("{path}/README.md");
+    std::fs::write(&other, "# Read me\n").unwrap();
+    window.update({
+        let other = other.clone();
+        move |shell, cx| shell.open_terminal_link(baboon_core::terminal_links::Target::File { path: other, line: None }, cx)
+    });
+    assert!(window.read(|shell| shell.selection.layout_for(None).is_split()), "beside, so the terminal stays");
+    let outside = std::env::temp_dir().join(format!("baboon-outside-{}.txt", std::process::id()));
+    std::fs::write(&outside, "elsewhere\n").unwrap();
+    let elsewhere = outside.to_string_lossy().into_owned();
+    window.run(baboon_app::Act::RevealFile { path: elsewhere.clone(), beside: false });
+    assert_eq!(window.read(|shell| shell.selection.layout_for(None).focused_page()), Page::file(&elsewhere));
+    assert!(window.read(|shell| shell.sidebar_reveal.borrow().is_none()));
+    let _ = std::fs::remove_file(&outside);
+}
+
 #[test]
 fn a_new_file_is_named_in_the_tree_made_with_its_folders_and_opened() {
     let folder = repository("naming");

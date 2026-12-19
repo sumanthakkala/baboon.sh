@@ -676,8 +676,25 @@ pub fn sidebar(shell: &Shell, target: &Target, worktrees: &[Worktree], width: f3
     )
     .on_click(cx.listener(|this, _, window, cx| this.run(Act::Open { page: Page::Overview, beside: false }, window, cx)));
 
-    let mut list = div().id("sidebar-rows").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().px(pt(8.0)).pb(pt(30.0));
+    let mut list = div()
+        .id("sidebar-rows")
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .track_scroll(&shell.sidebar_scroll)
+        .px(pt(8.0))
+        .pb(pt(30.0));
+    // A file just revealed: once its row is among the rows, the list goes to it, once.
+    let wanted = shell.sidebar_reveal.borrow().clone();
     for (index, item) in items(shell, worktrees).into_iter().enumerate() {
+        if let (Some(wanted), Item::FileRow { row, .. }) = (&wanted, &item) {
+            if row.entry.path == *wanted {
+                shell.sidebar_scroll.scroll_to_item(index);
+                shell.sidebar_reveal.borrow_mut().take();
+            }
+        }
         list = list.child(item_row(shell, &showing, item, index, now, cx));
     }
     if worktrees.is_empty() {
@@ -1175,7 +1192,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                             MenuItem::action("Open Changes to the Side", select(true)),
                             MenuItem::action(
                                 "Open File",
-                                Act::Open { page: Page::file(&format!("{}/{}", menu_at, menu_file.path)), beside: false },
+                                Act::RevealFile { path: format!("{}/{}", menu_at, menu_file.path), beside: false },
                             ),
                         ];
                         match menu_side {

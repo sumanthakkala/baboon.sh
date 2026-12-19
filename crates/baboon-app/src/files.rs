@@ -186,6 +186,38 @@ impl Shell {
         .detach();
     }
 
+    /// Opens a file as a page and shows where it lives: its worktree's Files tree unfolds
+    /// down to it, each folder on the way is listed, and the sidebar scrolls to its row once
+    /// the row is there. A file outside the tab's worktrees just opens.
+    pub fn reveal_file(&mut self, path: &str, beside: bool, cx: &mut Context<Self>) {
+        let root = self.sidebar_paths().into_iter().find(|root| path.starts_with(&format!("{root}/")));
+        if let Some(root) = root {
+            use crate::workbench::sidebar::fold_key;
+            self.folds.remove(&fold_key("collapsed", &root));
+            self.folds.insert(fold_key("files", &root));
+            // The folders down to the file, deepest first.
+            let mut chain = Vec::new();
+            let mut folder = path.rsplit_once('/').map(|(folder, _)| folder).unwrap_or(&root);
+            while folder.len() > root.len() {
+                chain.push(folder.to_string());
+                folder = folder.rsplit_once('/').map(|(folder, _)| folder).unwrap_or(&root);
+            }
+            for folder in &chain {
+                self.files.expanded.insert(folder.clone());
+            }
+            // The tree from its root, and each folder by itself in case the root is being read
+            // already with the folders that were open before.
+            self.read_tree(&root, cx);
+            for folder in chain.iter().rev() {
+                self.read_folders(&root, folder, false, cx);
+            }
+            *self.sidebar_reveal.borrow_mut() = Some(path.to_string());
+        }
+        self.load_file(path, cx);
+        self.panes(|layout| layout.display(&Page::file(path), beside, false));
+        cx.notify();
+    }
+
     /// Opens or folds one folder of a tree; opening reads it, and what is open inside it.
     pub fn toggle_folder(&mut self, worktree: &str, folder: &str, cx: &mut Context<Self>) {
         if !self.files.expanded.remove(folder) {
@@ -311,7 +343,7 @@ impl Shell {
                             shell.load_changes(&worktree, cx);
                         }
                         if !directory {
-                            shell.run(Act::OpenFile { path, beside: false, keep: true }, window, cx);
+                            shell.run(Act::RevealFile { path, beside: false }, window, cx);
                         }
                     }
                     Err(error) => {
@@ -367,6 +399,16 @@ impl Shell {
     /// Opens what a link leads to: a file in the focused pane, at its line and as its source;
     /// a web address in the browser.
     pub fn open_link(&mut self, target: baboon_core::terminal_links::Target, cx: &mut Context<Self>) {
+        self.open_link_in(target, false, cx);
+    }
+
+    /// As [`open_link`], for a file ⌘-clicked in a hosted terminal: it opens beside the
+    /// terminal's pane and is shown in the file tree when it is in one of the tab's worktrees.
+    pub fn open_terminal_link(&mut self, target: baboon_core::terminal_links::Target, cx: &mut Context<Self>) {
+        self.open_link_in(target, true, cx);
+    }
+
+    fn open_link_in(&mut self, target: baboon_core::terminal_links::Target, from_terminal: bool, cx: &mut Context<Self>) {
         match target {
             baboon_core::terminal_links::Target::Url(url) => cx.open_url(&url),
             baboon_core::terminal_links::Target::File { path, line } => {
@@ -380,9 +422,13 @@ impl Shell {
                         }
                     }
                 }
-                self.load_file(&path, cx);
-                self.panes(|layout| layout.display(&Page::file(&path), false, false));
-                cx.notify();
+                if from_terminal {
+                    self.reveal_file(&path, true, cx);
+                } else {
+                    self.load_file(&path, cx);
+                    self.panes(|layout| layout.display(&Page::file(&path), false, false));
+                    cx.notify();
+                }
             }
         }
     }
