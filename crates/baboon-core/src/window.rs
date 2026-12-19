@@ -686,6 +686,8 @@ pub struct WindowPrefs {
     pub workbench_sidebar: f32,
     pub git_ops_sidebar: f32,
     pub grotto_sidebar: f32,
+    /// How wide the Commit Graph's list of commits was last dragged.
+    pub graph_list: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -728,6 +730,7 @@ impl Default for WindowPrefs {
             workbench_sidebar: 360.0,
             git_ops_sidebar: 300.0,
             grotto_sidebar: 260.0,
+            graph_list: 520.0,
         }
     }
 }
@@ -749,6 +752,7 @@ impl crate::engine::Engine {
             workbench_sidebar: read("workbenchSidebarWidth").and_then(Value::as_f64).unwrap_or(360.0) as f32,
             git_ops_sidebar: read("gitOpsSidebarWidth").and_then(Value::as_f64).unwrap_or(300.0) as f32,
             grotto_sidebar: read("grotto").and_then(|grotto| grotto.get("sidebarWidth")).and_then(Value::as_f64).unwrap_or(260.0) as f32,
+            graph_list: read("graphListWidth").and_then(Value::as_f64).unwrap_or(520.0) as f32,
             click_opens: match read("clickOpens").and_then(Value::as_str) {
                 Some("terminal") => ClickOpens::Terminal,
                 Some("both") => ClickOpens::Both,

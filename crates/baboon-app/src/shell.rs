@@ -366,6 +366,11 @@ pub enum Act {
         path: String,
         scope: baboon_core::history::Scope,
     },
+    /// Shows a commit's diff inline or side by side.
+    SetGraphSideBySide {
+        path: String,
+        side_by_side: bool,
+    },
     /// Picks a commit of the graph; picked again, lets go of it.
     SelectCommit {
         path: String,
@@ -1446,6 +1451,12 @@ impl Shell {
                     graph.rescope(scope);
                     self.load_graph(&path, cx);
                 }
+            }
+            Act::SetGraphSideBySide { path, side_by_side } => {
+                let graph = self.graphs.entry(path).or_default();
+                graph.side_by_side = Some(side_by_side);
+                // The rows of one view are not the rows of the other.
+                graph.expanded.clear();
             }
             Act::SelectCommit { path, hash } => self.select_commit(&path, &hash, cx),
             Act::SelectCommitFile { path, file } => self.select_commit_file(&path, file, cx),

@@ -393,7 +393,7 @@ fn content(
         Page::Process { pid } => crate::process::page(shell, *pid, worktrees, cx),
         Page::Changes { path } => crate::changes::page(shell, path, width, cx),
         Page::File { path } => crate::files::page(shell, path, worktrees, cx),
-        Page::Graph { path } => crate::graph::page(shell, path, height, cx),
+        Page::Graph { path } => crate::graph::page(shell, path, width, height, cx),
     };
     match live {
         Some(item) => div()

@@ -2445,6 +2445,26 @@ fn the_commit_graph_draws_lanes_and_a_commit_shows_its_files_and_diff() {
         (3, 3)
     );
     window.picture("graph-commit");
+    // The diff is drawn inline or side by side, as asked; the choice outlives the file picked.
+    window.run(baboon_app::Act::SetGraphSideBySide { path: path.clone(), side_by_side: true });
+    let at = path.clone();
+    assert_eq!(window.read(move |shell| shell.graphs[&at].side_by_side), Some(true));
+    window.picture("graph-commit-side-by-side");
+    window.run(baboon_app::Act::SetGraphSideBySide { path: path.clone(), side_by_side: false });
+    // The commits' column drags: wider under the pointer, held to what the commit beside it
+    // must keep, and written to the settings once, on release.
+    use baboon_app::splits::Split;
+    let before = window.read(|shell| shell.split_width(Split::Graph, 1000.0));
+    assert_eq!(before, 520.0);
+    window.update(|shell, cx| shell.begin_split_drag(Split::Graph, 1000.0, 600.0, cx));
+    window.update(|shell, cx| shell.drag_split(660.0, cx));
+    assert_eq!(window.read(|shell| shell.split_width(Split::Graph, 1000.0)), 580.0);
+    window.update(|shell, cx| shell.drag_split(2000.0, cx));
+    assert_eq!(window.read(|shell| shell.split_width(Split::Graph, 1000.0)), 679.0, "the commit keeps 320 points");
+    window.update(|shell, cx| shell.drag_split(640.0, cx));
+    window.update(|shell, cx| shell.drop_split(cx));
+    assert_eq!(window.read(|shell| shell.snapshot.prefs.graph_list), 560.0);
+    window.picture("graph-commit-dragged");
     // Picked again, the commit is let go of.
     window.run(baboon_app::Act::SelectCommit { path: path.clone(), hash });
     let at = path.clone();

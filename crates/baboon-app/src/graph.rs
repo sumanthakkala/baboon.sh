@@ -36,6 +36,8 @@ pub struct Graph {
     pub expanded: HashSet<usize>,
     /// How far the commit's diff is slid sideways, in points.
     pub slide: f32,
+    /// Inline or side by side, once chosen; until then, whichever the width suits.
+    pub side_by_side: Option<bool>,
     detail_generation: u64,
 }
 
@@ -53,6 +55,7 @@ impl Default for Graph {
             shown: None,
             expanded: HashSet::new(),
             slide: 0.0,
+            side_by_side: None,
             detail_generation: 0,
         }
     }
@@ -83,8 +86,16 @@ impl Shell {
                     return;
                 }
                 graph.loading = false;
+                // A history seen for the first time opens on its newest commit.
+                let first = match (&graph.history, &graph.selected) {
+                    (None, None) => read.commits.first().map(|commit| commit.hash.clone()),
+                    _ => None,
+                };
                 if graph.history.as_deref() != Some(&read) {
                     graph.history = Some(Arc::new(read));
+                }
+                if let Some(hash) = first {
+                    shell.select_commit(&at, &hash, cx);
                 }
                 cx.notify();
             });
@@ -271,7 +282,11 @@ fn file_name(path: &str) -> (&str, &str) {
 }
 
 /// The graph's page for one worktree.
-pub fn page(shell: &Shell, path: &str, height: f32, cx: &mut Context<Shell>) -> AnyElement {
+/// Under this the page is too narrow for the commits and a commit side by side: the commit
+/// goes under the list instead.
+pub const WIDE: f32 = 720.0;
+
+pub fn page(shell: &Shell, path: &str, width: f32, height: f32, cx: &mut Context<Shell>) -> AnyElement {
     let palette = &shell.palette;
     let weak: WeakEntity<Shell> = cx.entity().downgrade();
     let Some(graph) = shell.graphs.get(path) else {
@@ -450,11 +465,38 @@ pub fn page(shell: &Shell, path: &str, height: f32, cx: &mut Context<Shell>) -> 
         .size_full()
     };
 
+    // Wide enough, the commits keep a column whose width drags and the commit picked stands
+    // beside them; narrower, the list keeps the upper part and the commit takes the rest.
+    let wide = width >= WIDE;
+    let list_width = shell.split_width(crate::splits::Split::Graph, width);
     let Some(commit) = graph.selected.as_ref().and_then(|hash| history.commits.iter().find(|commit| &commit.hash == hash)) else {
-        return div().flex().flex_col().size_full().child(head).child(div().flex_1().min_h_0().w_full().child(rows)).into_any_element();
+        if !wide {
+            return div().flex().flex_col().size_full().child(head).child(div().flex_1().min_h_0().w_full().child(rows)).into_any_element();
+        }
+        return div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(head)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(div().flex_none().w(pt(list_width)).h_full().child(rows))
+                    .child(crate::splits::divider(shell, crate::splits::Split::Graph, width, cx))
+                    .child(
+                        div().flex_1().min_w_0().h_full().child(
+                            empty_state(palette, "graph", "Pick a commit", "Its files and their diffs show here.", None).size_full(),
+                        ),
+                    ),
+            )
+            .into_any_element();
     };
-    // A commit is picked: the list keeps the upper part, the commit takes the rest.
     let upper = ((height - 38.0) * 0.42).max(120.0);
+    let diff_width = if wide { width - list_width - 1.0 } else { width - 270.0 };
+    let side_by_side = graph.side_by_side.unwrap_or(diff_width >= 760.0);
     let mut facts = vec![commit.author.clone(), format!("{} ago", ago(now, commit.date)).replace("now ago", "just now")];
     if commit.is_merge() {
         facts.push(format!(
@@ -593,9 +635,102 @@ pub fn page(shell: &Shell, path: &str, height: f32, cx: &mut Context<Shell>) -> 
                     });
                 }),
             };
-            diff_rows(palette, "commit-diff", shown.clone(), &graph.expanded, false, open, slide)
+            diff_rows(palette, "commit-diff", shown.clone(), &graph.expanded, side_by_side, open, slide)
         }
     };
+    // How many files, and how their diffs are drawn.
+    let count = graph.files.as_ref().map_or(0, |files| files.len());
+    let mut files_head = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(pt(8.0))
+        .w_full()
+        .h(pt(30.0))
+        .px(pt(14.0))
+        .child(div().flex_none().text_size(pt(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(palette.secondary()).child("FILES"))
+        .child(div().flex_1().text_size(pt(11.0)).text_color(palette.secondary()).child(match &graph.files {
+            Some(_) => count.to_string(),
+            None => "…".to_string(),
+        }));
+    for (wanted, id, title) in [(false, "graph-view-unified", "Inline"), (true, "graph-view-split", "Side by Side")] {
+        let at = path.to_string();
+        files_head =
+            files_head.child(head_button(palette, id, title, side_by_side == wanted).on_click(cx.listener(move |this, _, window, cx| {
+                this.run(Act::SetGraphSideBySide { path: at.clone(), side_by_side: wanted }, window, cx)
+            })));
+    }
+    if wide {
+        // The file whose diff shows, named over it.
+        let named = graph.picked.as_ref().map(|file| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(pt(8.0))
+                .w_full()
+                .h(pt(28.0))
+                .px(pt(14.0))
+                .border_y_1()
+                .border_color(palette.primary(0.1))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(pt(11.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(status_tint(palette, file.status))
+                        .child(file.status.letter()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w_full()
+                        .truncate()
+                        .text_size(pt(11.5))
+                        .font_family(crate::terminal::FONT)
+                        .child(file.path.clone()),
+                )
+                .children(file.previous_path.as_ref().map(|from| {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(pt(10.5))
+                        .font_family(crate::terminal::FONT)
+                        .text_color(palette.tertiary())
+                        .child(format!("← {from}"))
+                }))
+        });
+        let listed = (count.max(1) as f32 * 26.0 + 12.0).min(240.0);
+        return div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(head)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(div().flex_none().w(pt(list_width)).h_full().child(rows))
+                    .child(crate::splits::divider(shell, crate::splits::Split::Graph, width, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(about)
+                            .child(files_head)
+                            .child(div().flex_none().w_full().h(pt(listed)).child(files))
+                            .children(named)
+                            .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(diff)),
+                    ),
+            )
+            .into_any_element();
+    }
     div()
         .flex()
         .flex_col()
@@ -603,6 +738,7 @@ pub fn page(shell: &Shell, path: &str, height: f32, cx: &mut Context<Shell>) -> 
         .child(head)
         .child(div().flex_none().w_full().h(pt(upper)).child(rows))
         .child(about)
+        .child(files_head)
         .child(
             div()
                 .flex()

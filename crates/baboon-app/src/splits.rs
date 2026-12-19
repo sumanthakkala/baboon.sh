@@ -15,6 +15,8 @@ pub enum Split {
     Workbench,
     GitOps,
     Grotto,
+    /// The Commit Graph: its commits, and the commit picked beside them.
+    Graph,
 }
 
 impl Split {
@@ -24,6 +26,7 @@ impl Split {
             Split::Workbench => (260.0, 460.0),
             Split::GitOps => (240.0, 420.0),
             Split::Grotto => (220.0, 380.0),
+            Split::Graph => (380.0, 2000.0),
         }
     }
 
@@ -32,6 +35,7 @@ impl Split {
         match self {
             Split::Workbench | Split::GitOps => 420.0,
             Split::Grotto => 460.0,
+            Split::Graph => 320.0,
         }
     }
 
@@ -40,6 +44,7 @@ impl Split {
             Split::Workbench => &["workbenchSidebarWidth"],
             Split::GitOps => &["gitOpsSidebarWidth"],
             Split::Grotto => &["grotto", "sidebarWidth"],
+            Split::Graph => &["graphListWidth"],
         }
     }
 
@@ -48,6 +53,7 @@ impl Split {
             Split::Workbench => prefs.workbench_sidebar,
             Split::GitOps => prefs.git_ops_sidebar,
             Split::Grotto => prefs.grotto_sidebar,
+            Split::Graph => prefs.graph_list,
         }
     }
 
@@ -56,6 +62,7 @@ impl Split {
             Split::Workbench => prefs.workbench_sidebar = width,
             Split::GitOps => prefs.git_ops_sidebar = width,
             Split::Grotto => prefs.grotto_sidebar = width,
+            Split::Graph => prefs.graph_list = width,
         }
     }
 
@@ -128,6 +135,7 @@ pub fn divider(shell: &Shell, split: Split, total: f32, cx: &mut Context<Shell>)
         Split::Workbench => "split-workbench",
         Split::GitOps => "split-git-ops",
         Split::Grotto => "split-grotto",
+        Split::Graph => "split-graph",
     };
     div()
         .id(name)
