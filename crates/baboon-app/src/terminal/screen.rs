@@ -328,6 +328,27 @@ impl Screen {
 
     /// What is on screen, as rows of runs: neighbouring cells of one style are one run, and
     /// the blank end of a row on the terminal's own ground is left out.
+    /// One row on screen as text, and the column each character starts at (a wide character
+    /// takes two): read straight from the grid, the rest of the screen untouched. What a
+    /// pointer's move looks for a link in.
+    pub fn row_cells(&self, row: usize) -> Option<(String, Vec<usize>)> {
+        if row >= self.term.screen_lines() {
+            return None;
+        }
+        let line = Line(row as i32 - self.term.grid().display_offset() as i32);
+        let cells = &self.term.grid()[line];
+        let (mut text, mut columns) = (String::new(), Vec::new());
+        for column in 0..self.term.columns() {
+            let cell = &cells[Column(column)];
+            if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                continue;
+            }
+            text.push(cell.c);
+            columns.push(column);
+        }
+        Some((text, columns))
+    }
+
     pub fn frame(&self) -> Frame {
         let content = self.term.renderable_content();
         let (columns, rows) = (self.term.columns(), self.term.screen_lines());

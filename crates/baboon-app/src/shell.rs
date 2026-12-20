@@ -463,6 +463,9 @@ pub type LoginItem = std::sync::Arc<dyn Fn(bool) -> Result<(), String> + Send + 
 /// `menubar_native` in the app, a stand-in under test, nothing otherwise.
 pub type StatusItem = std::rc::Rc<dyn Fn(bool, gpui::Entity<Shell>, &mut gpui::App)>;
 
+/// Frames a view writes as it is painted, read by what measures from them.
+pub type Drawn<T> = std::rc::Rc<std::cell::RefCell<Vec<T>>>;
+
 pub struct Shell {
     pub snapshot: Arc<Snapshot>,
     /// The tab strip, the main page and the panes: what is showing.
@@ -540,6 +543,8 @@ pub struct Shell {
     pub strip_frames: std::rc::Rc<std::cell::RefCell<Vec<gpui::Bounds<Pixels>>>>,
     /// Where the last press on a strip tab was, across: how far a drag has come.
     pub strip_press: Option<Pixels>,
+    /// Where each pane of the Workbench was drawn last, in the window.
+    pub pane_frames: Drawn<(Uuid, gpui::Bounds<Pixels>)>,
     /// Set while a strip tab rides the pointer along the strip, which hides its label.
     pub strip_riding: std::rc::Rc<std::cell::Cell<bool>>,
     /// The pane and zone a dragged page is over.
@@ -712,6 +717,7 @@ impl Shell {
             strip_frames: Default::default(),
             strip_press: None,
             strip_riding: Default::default(),
+            pane_frames: Default::default(),
             pane_drop: None,
             quit_prompt: None,
             quit_allowed: false,

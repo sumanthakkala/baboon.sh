@@ -150,7 +150,12 @@ pub fn tree(
                 .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.drop_divider(cx))),
         );
     }
-    area
+    // Where each pane was drawn, in the window: the panes come first among the area's children.
+    let ids: Vec<uuid::Uuid> = geometry.panes.iter().map(|placement| placement.pane.id).collect();
+    let frames = shell.pane_frames.clone();
+    area.on_children_prepainted(move |bounds, _, _| {
+        *frames.borrow_mut() = ids.iter().copied().zip(bounds.iter().copied()).collect();
+    })
 }
 
 /// A pane's tabs, drawn as a tab bar: a shallow well, the tab showing cut out of it.

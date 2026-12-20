@@ -4451,9 +4451,16 @@ fn a_file_held_over_a_terminal_outlines_it() {
     send(&mut window, gpui::FileDropEvent::Entered { position, paths: gpui::ExternalPaths(vec![file.clone()].into()) });
     send(&mut window, gpui::FileDropEvent::Pending { position });
     window.picture("terminal-drop-over");
+    // The pane's own drop target is for the app's pages: a file from outside is not its.
+    assert_eq!(window.read(|shell| shell.pane_drop), None, "the pane does not take a file dragged in from outside");
+    let panes = |window: &mut Driven| {
+        window.read(|shell| shell.selection.layout_for(None).panes().iter().map(|pane| pane.tabs.clone()).collect::<Vec<_>>())
+    };
+    let before = panes(&mut window);
     // Let go: the path is typed where the cursor is, quoted for the shell, and nothing is run.
     send(&mut window, gpui::FileDropEvent::Submit { position });
     wait(&mut window, "notes for later.md'");
+    assert_eq!(panes(&mut window), before, "and the drop changes no pane");
     assert!(text(&mut window).contains(&format!("'{}'", file.display())), "the path is quoted: {}", text(&mut window));
     window.picture("terminal-drop-taken");
     terminal.terminate();
@@ -9227,4 +9234,122 @@ fn opening_a_page_folds_nothing_and_an_empty_list_has_no_head() {
     assert!(!quiet.is_empty(), "the repository itself is listed");
     assert!(!quiet.iter().any(|item| matches!(item, Item::PastHead { .. })), "no past sessions, no row");
     assert!(!quiet.iter().any(|item| matches!(item, Item::RunningHead { .. })), "nothing running, no head for it");
+}
+
+/// A press lands in the pane drawn under it at every zoom: the zoom is the size things are laid
+/// out at, so a pane answers where it is drawn, at 150% and at 75% as at 100%.
+#[test]
+fn a_click_focuses_the_pane_it_lands_in_at_every_zoom() {
+    use baboon_core::panes::Axis;
+    for zoom in [1.0, 1.5, 0.75] {
+        let mut snapshot = busy("cursor-dark");
+        snapshot.zoom = zoom;
+        let target = pod_target(&snapshot);
+        let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+        let first = window.read(|shell| shell.selection.layout_for(None).focused);
+        window.run(baboon_app::Act::SplitPane { pane: first, axis: Axis::Horizontal });
+        window.settle();
+        let frames = window.read(|shell| shell.pane_frames.borrow().clone());
+        assert_eq!(frames.len(), 2, "at {zoom}: two panes drawn");
+        let widths: Vec<f32> = frames.iter().map(|(_, bounds)| f32::from(bounds.size.width)).collect();
+        assert!((widths[0] - widths[1]).abs() < 2.0, "at {zoom}: side by side, as wide as each other: {widths:?}");
+        for (id, bounds) in &frames {
+            // The middle of the pane's strip, between its tab and its buttons: a press there is
+            // the pane's own and nothing else's.
+            let (x, y) = (f32::from(bounds.left()) + f32::from(bounds.size.width) / 2.0, f32::from(bounds.top()) + 14.0 * zoom as f32);
+            window.click(x, y);
+            assert_eq!(
+                window.read(|shell| shell.selection.layout_for(None).focused),
+                *id,
+                "at {}%: a press on a pane as drawn focuses it",
+                zoom * 100.0
+            );
+        }
+    }
+}
+
+/// The underline follows what is under the pointer when the screen moves beneath it: a scroll
+/// by the user and output both find the link there again, rather than leaving the old one's
+/// columns underlined on another line. Reading a screen's links stays far under a frame.
+#[test]
+fn a_terminal_underline_follows_a_scroll_by_the_user_and_one_by_output() {
+    let snapshot = busy("cursor-dark");
+    let target = pod_target(&snapshot);
+    let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| {
+        shell.selection.activate_workbench(&target);
+        shell.selection.change_layout(None, |layout| layout.display(&terminal_page(), false, false));
+    });
+    // Each line's address starts a column later once its number has two digits.
+    let printed: String = (0..120).map(|i| format!("line {i} see https://example.com/page/{i} now\r\n")).collect();
+    window.update(move |shell, cx| {
+        let view = cx.new(|cx| baboon_app::terminal::TerminalView::detached(&TERMINAL.to_uppercase(), 80, 24, cx));
+        view.update(cx, |view, cx| view.feed(printed.as_bytes(), cx));
+        shell.screens.insert(TERMINAL.to_uppercase(), view);
+        cx.notify();
+    });
+    window.settle();
+    let view = |shell: &Shell| shell.screens[&TERMINAL.to_uppercase()].clone();
+    let hovered = |window: &mut Driven| window.update(move |shell, cx| view(shell).read(cx).hovered());
+    let link = |window: &mut Driven, column: usize, row: usize| window.update(move |shell, cx| view(shell).read(cx).link_at(column, row));
+
+    // Column 12 of the top row is inside a two-digit line's address.
+    let (column, row) = (12, 0);
+    assert!(link(&mut window, column, row).is_some_and(|(columns, _)| columns.start == 12));
+    let (x, y) = window.update(move |shell, cx| view(shell).read(cx).place_of(column, row).unwrap());
+    window.hover(x, y);
+    assert_eq!(hovered(&mut window).map(|(row, columns)| (row, columns.start)), Some((0, 12)));
+
+    // The user scrolls back to the one-digit lines: the address there starts at column 11.
+    window
+        .cx
+        .update_window(window.window.into(), |_, w, cx| {
+            w.dispatch_event(
+                gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+                    position: gpui::point(px(x), px(y)),
+                    delta: gpui::ScrollDelta::Lines(gpui::point(0.0, 120.0)),
+                    modifiers: Default::default(),
+                    touch_phase: gpui::TouchPhase::Moved,
+                    source: Default::default(),
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+    window.settle();
+    let now = link(&mut window, column, row).map(|(columns, _)| columns);
+    assert_eq!(now.as_ref().map(|columns| columns.start), Some(11), "the top row is a one-digit line now");
+    assert_eq!(hovered(&mut window), Some((0, now.unwrap())), "the underline is the link under the pointer now, not the old columns");
+    window.picture("terminal-link-scrolled");
+
+    // Output moves the screen too: back at the bottom, what is under the pointer is found again.
+    window.update(move |shell, cx| view(shell).update(cx, |view, cx| view.feed(b"plain words with nothing to open\r\n", cx)));
+    window.settle();
+    let expected = link(&mut window, column, row).map(|(columns, _)| (row, columns));
+    assert_eq!(hovered(&mut window), expected, "after output the underline is what is under the pointer");
+
+    // A whole screen of links is read in a fraction of a frame: every row, as a move over each would.
+    let (found, per_screen) = window.update(move |shell, cx| {
+        let view = view(shell).read(cx);
+        let started = std::time::Instant::now();
+        let mut found = 0;
+        for _ in 0..20 {
+            for row in 0..24 {
+                found += usize::from(view.link_at(20, row).is_some());
+            }
+        }
+        (found, started.elapsed().as_secs_f64() * 1000.0 / 20.0)
+    });
+    eprintln!("PERF link read: {per_screen:.3} ms a screen of 24 rows");
+    assert!(found > 0);
+    // One row is read for each, not the whole screen: 1.8 ms a screen in a debug build, where
+    // building the screen for every look took 34.
+    assert!(per_screen < 10.0, "a screen of links read in {per_screen:.3} ms");
+
+    // A wide character takes two columns: the address after two of them starts at column 5.
+    let (columns, text) = window.update(|_, cx| {
+        let wide = cx.new(|cx| baboon_app::terminal::TerminalView::detached("wide", 80, 24, cx));
+        wide.update(cx, |view, cx| view.feed("漢字 https://example.com/x\r\n".as_bytes(), cx));
+        wide.read(cx).link_at(9, 0).unwrap()
+    });
+    assert_eq!((columns, text.as_str()), (5..26, "https://example.com/x"));
 }

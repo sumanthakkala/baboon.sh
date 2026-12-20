@@ -305,6 +305,7 @@ mod tests {
             assert!(offered.iter().any(|title| title == wanted), "{wanted}");
         }
         assert!(!offered.iter().any(|title| title == "Delete Session…"), "nothing to delete without a log");
+        assert!(!offered.iter().any(|title| title == "Show Terminal"), "nothing hosts it yet");
         ended.transcript = Some("/home/logs/abc.jsonl".into());
         assert_eq!(titles(&ended).last().map(String::as_str), Some("Delete Session…"));
 

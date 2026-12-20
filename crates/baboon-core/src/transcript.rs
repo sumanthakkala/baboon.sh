@@ -858,6 +858,20 @@ mod tests {
         assert_eq!(tool_summary("Unknown", &odd), r#"{"n":"a\/b"}"#);
     }
 
+    /// The field that says what a tool call did: a command's first line, the file, the pattern;
+    /// for a tool nobody knows, its input as it came.
+    #[test]
+    fn tool_summaries_pick_the_telling_field() {
+        let input = |json: serde_json::Value| json.as_object().cloned().unwrap();
+        assert_eq!(
+            tool_summary("Bash", &input(serde_json::json!({"command": "git status\ngit diff", "description": "Look"}))),
+            "git status"
+        );
+        assert_eq!(tool_summary("Edit", &input(serde_json::json!({"file_path": "/a/b.swift", "old_string": "x"}))), "/a/b.swift");
+        assert_eq!(tool_summary("Grep", &input(serde_json::json!({"pattern": "TODO", "path": "/a"}))), "TODO");
+        assert_eq!(tool_summary("Weird", &input(serde_json::json!({"zzz": 1}))), r#"{"zzz":1}"#);
+    }
+
     #[test]
     fn codex_and_droid_turns() {
         let codex = snapshot(

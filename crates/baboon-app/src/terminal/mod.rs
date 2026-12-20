@@ -110,34 +110,15 @@ pub struct TerminalView {
     drawn_from: Option<(usize, usize)>,
     /// The link under the pointer: its row and the columns it takes. Underlined, and only it.
     hover: Option<(usize, Range<usize>)>,
+    /// Where the pointer was last seen over the view with no button down: what is under it is
+    /// found again when the screen moves beneath it.
+    pointer: Option<gpui::Point<Pixels>>,
     /// What a ⌘-click on a link does with where it leads; the window sets it.
     pub on_open: Option<Opens>,
 }
 
 /// Where a link leads, handed to whoever opens things.
 pub type Opens = Rc<dyn Fn(LinkTarget, &mut App)>;
-
-/// A row as text, and the column each of its characters starts at: a wide character takes
-/// two columns, so a place in the text is not a place on the screen.
-fn row_cells(runs: &[screen::Run]) -> (String, Vec<usize>) {
-    let (mut text, mut columns) = (String::new(), Vec::new());
-    let mut next = 0;
-    for run in runs {
-        // A gap between runs is blank cells.
-        for column in next..run.column {
-            text.push(' ');
-            columns.push(column);
-        }
-        let count = run.text.chars().count().max(1);
-        let each = (run.columns / count).max(1);
-        for (index, character) in run.text.chars().enumerate() {
-            text.push(character);
-            columns.push(run.column + index * each);
-        }
-        next = run.column + run.columns;
-    }
-    (text, columns)
-}
 
 fn locked(screen: &Mutex<Screen>) -> std::sync::MutexGuard<'_, Screen> {
     screen.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -192,6 +173,7 @@ impl TerminalView {
             wheel: 0.0,
             drawn_from: None,
             hover: None,
+            pointer: None,
             on_open: None,
         }
     }
@@ -219,19 +201,33 @@ impl TerminalView {
 
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.answer();
-        // What was under the pointer may have scrolled away; the next move finds it again.
-        self.hover = None;
+        // Output may have moved what was under the pointer: what is there now is underlined.
+        self.rehover();
         cx.notify();
+    }
+
+    /// The link under the pointer, found again: one row looked at, nothing on the disk. Says
+    /// whether the underline changed.
+    fn rehover(&mut self) -> bool {
+        let hover = self.pointer.filter(|at| self.drawn.get().contains(at)).and_then(|at| {
+            let (column, row) = self.cell_at(at);
+            self.link_at(column, row).map(|(columns, _)| (row, columns))
+        });
+        let changed = hover != self.hover;
+        self.hover = hover;
+        changed
     }
 
     /// The link at a cell: the columns it takes on its row, and its text. Only that row is
     /// looked at, and nothing on the disk.
     pub fn link_at(&self, column: usize, row: usize) -> Option<(Range<usize>, String)> {
-        let frame = self.frame();
-        let (text, columns) = row_cells(frame.rows.get(row)?);
+        let screen = locked(&self.screen);
+        let (text, columns) = screen.row_cells(row)?;
+        let width = screen.size().0;
+        drop(screen);
         baboon_core::terminal_links::runs(&text).into_iter().find_map(|run| {
             let start = *columns.get(run.range.start)?;
-            let end = columns.get(run.range.end).copied().unwrap_or(frame.columns);
+            let end = columns.get(run.range.end).copied().unwrap_or(width);
             (start..end).contains(&column).then_some((start..end, run.text))
         })
     }
@@ -426,10 +422,8 @@ impl TerminalView {
         if event.pressed_button != Some(MouseButton::Left) {
             // No button down: the link under the pointer is the one underlined. Published
             // only when it changes, so a pointer crossing the page redraws nothing.
-            let inside = self.drawn.get().contains(&event.position);
-            let hover = inside.then(|| self.link_at(column, row)).flatten().map(|(columns, _)| (row, columns));
-            if hover != self.hover {
-                self.hover = hover;
+            self.pointer = Some(event.position);
+            if self.rehover() {
                 cx.notify();
             }
             return;
@@ -504,6 +498,10 @@ impl TerminalView {
             }
         } else {
             locked(&self.screen).scroll(lines);
+            // The text under the pointer is another line now: its link, if it has one, is the
+            // one underlined.
+            self.pointer = Some(event.position);
+            self.rehover();
             cx.notify();
         }
     }
