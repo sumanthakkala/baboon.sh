@@ -31,8 +31,9 @@ pub const BODY: f32 = 14.0;
 /// The roles, on anything that takes a text style.
 pub trait PageType: Styled + Sized {
     /// Medium-weight numerals at any size the roles need.
+    /// Its digits are of one width, as every number on these pages is.
     fn score(self, size: f32) -> Self {
-        self.text_size(pt(size)).font_weight(FontWeight::MEDIUM)
+        self.text_size(pt(size)).font_weight(FontWeight::MEDIUM).tabular()
     }
     fn hero(self) -> Self {
         self.score(HERO)
@@ -44,7 +45,7 @@ pub trait PageType: Styled + Sized {
         self.score(RECORD)
     }
     fn money(self) -> Self {
-        self.text_size(pt(MONEY)).font_weight(FontWeight::SEMIBOLD)
+        self.text_size(pt(MONEY)).font_weight(FontWeight::SEMIBOLD).tabular()
     }
     fn cell(self) -> Self {
         self.score(CELL)
@@ -58,6 +59,12 @@ pub trait PageType: Styled + Sized {
     fn body_text(self) -> Self {
         self.text_size(pt(BODY))
     }
+    /// Digits of one width (OpenType `tnum`): a number that
+    /// changes in place (a clock, a count, a reading) keeps its width, and numbers in a column
+    /// line up.
+    fn tabular(self) -> Self {
+        self.font_features(tabular_figures())
+    }
     /// A number's name, quiet: the text itself is written in capitals by `label`.
     fn tile_label(self, tint: Hsla) -> Self {
         self.text_size(pt(LABEL)).font_weight(FontWeight::SEMIBOLD).text_color(tint)
@@ -65,6 +72,14 @@ pub trait PageType: Styled + Sized {
 }
 
 impl<T: Styled> PageType for T {}
+
+/// The font features for digits of one width, made once and shared.
+pub fn tabular_figures() -> gpui::FontFeatures {
+    thread_local! {
+        static TNUM: gpui::FontFeatures = gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".to_string(), 1)]));
+    }
+    TNUM.with(Clone::clone)
+}
 
 /// A number's name as it is shown: in capitals.
 pub fn label(text: &str) -> String {

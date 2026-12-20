@@ -6,7 +6,7 @@ use crate::columns::DraggedTab;
 use crate::icons::icon;
 use crate::menu::MenuItem;
 use crate::shell::{Act, Shell};
-use crate::theme::pt;
+use crate::theme::{pt, Palette};
 use crate::tip::Tipped;
 use baboon_core::panes::Target;
 use gpui::{div, prelude::*, px, Context, Div, FontWeight, MouseButton, SharedString};
@@ -53,9 +53,12 @@ pub fn strip(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     };
 
     let mut row = div().flex().flex_none().w_full().h(pt(HEIGHT)).child(div().w(pt(8.0)).h_full().bg(well).border_b_1().border_color(rule));
+    // Everything waiting, wherever it is: the one number to glance at.
+    let waiting = shell.snapshot.attention.len();
     row = row.child(
         tab("tab-all".into(), "grid", "All".into(), active.is_none(), false)
             .pr(pt(12.0))
+            .children((waiting > 0).then(|| attention_badge(palette, waiting)))
             .on_click(cx.listener(|this, _, window, cx| this.run(Act::ShowAll, window, cx))),
     );
     let count = shell.selection.open.len();
@@ -373,6 +376,26 @@ impl StripDrag {
         let before: f32 = self.frames.iter().enumerate().filter(|(index, _)| *index != self.from).take(to).map(|(_, (l, r))| r - l).sum();
         (before, self.width())
     }
+}
+
+/// How many agents are waiting, on the accent: on the All tab, where there is no one row to
+/// pulse.
+pub fn attention_badge(palette: &Palette, count: usize) -> gpui::Stateful<Div> {
+    use crate::page_type::PageType;
+    use crate::tip::Tipped;
+    div()
+        .id("attention-count")
+        .flex_none()
+        .px(pt(5.0))
+        .py(pt(1.0))
+        .rounded_full()
+        .bg(palette.accent)
+        .text_color(palette.on_accent())
+        .text_size(pt(10.0))
+        .font_weight(gpui::FontWeight::BOLD)
+        .tabular()
+        .child(count.to_string())
+        .tip(palette, if count == 1 { "One agent is waiting for you".to_string() } else { format!("{count} agents are waiting for you") })
 }
 
 #[cfg(test)]

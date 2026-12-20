@@ -9950,3 +9950,172 @@ fn a_long_file_tree_lays_out_only_the_rows_on_screen() {
     assert!(shown, "the thousandth file's row is on screen once revealed");
     window.picture("long-tree-revealed");
 }
+
+/// What Git Ops → Pull Requests costs with a busy workspace's worth of pull requests: the
+/// board built from the engine, the page's first frame, scrolling it a step at a time, and a
+/// fast flick. With 210 pull requests, at 110% zoom.
+#[test]
+fn probe_scrolling_the_pull_requests() {
+    if !probing() {
+        return;
+    }
+    use baboon_core::github::{CheckSummary, PullRequest, PullRequestState};
+    use baboon_core::reviews::{People, RepoPullRequest, Review, ReviewQueue};
+    let (mut api, base) = live_project("perf-pulls");
+    git(&base.join("proj/api"), &["remote", "add", "origin", "https://github.com/acme/api.git"]);
+    api.engine.refresh();
+    let pull = |number: u64, state: PullRequestState| PullRequest {
+        number,
+        title: format!("A reasonably long pull request title number {number} that fills its cell"),
+        url: format!("https://github.com/acme/api/pull/{number}"),
+        state,
+        is_draft: number.is_multiple_of(9),
+        review_decision: Some(if number.is_multiple_of(3) { "APPROVED" } else { "REVIEW_REQUIRED" }.into()),
+        mergeable: None,
+        comments: number % 5,
+        checks: Some(CheckSummary { rollup: Some("SUCCESS".into()), ..Default::default() }),
+        base_ref_name: "main".into(),
+        updated_at: Some(baboon_core::time::from_unix(baboon_core::time::now_seconds() as i64 - number as i64 * 600)),
+        head_ref_name: format!("branch-{number}"),
+        additions: Some(number * 7),
+        deletions: Some(number * 2),
+        changed_files: Some(number % 12 + 1),
+    };
+    let mut pulls = Vec::new();
+    for group in 0..3u64 {
+        for k in 0..70u64 {
+            let number = group * 1000 + k + 1;
+            let people = People {
+                author: ["sam", "kim", "lee", "me"][k as usize % 4].into(),
+                requested: ["kim", "acme/eng"].iter().take(k as usize % 3).map(|one| one.to_string()).collect(),
+                requested_of_viewer: k % 7 == 0,
+                reviews: vec![Review { author: "ari".into(), state: "APPROVED".into(), submitted_at: None }],
+                ..Default::default()
+            };
+            let state = if k % 6 == 0 { PullRequestState::Merged } else { PullRequestState::Open };
+            pulls.push(RepoPullRequest { repo: "acme/api".into(), pr: pull(number, state), people });
+        }
+    }
+    api.engine.reviews.queue = Some(ReviewQueue { viewer: "me".into(), pull_requests: pulls, unread_repos: Vec::new() });
+    api.engine.update_review_settings(|settings| settings.mode = baboon_core::review_settings::Mode::Everyone);
+    let mut samples = Vec::new();
+    let mut rows = 0;
+    for _ in 0..20 {
+        let started = std::time::Instant::now();
+        let board = api.pull_board(baboon_core::board::Scope::All, None, None);
+        samples.push(started.elapsed().as_secs_f64() * 1000.0);
+        rows = board.bands.iter().map(|(_, rows)| rows.len()).sum();
+    }
+    report(&format!("board from the engine ({rows} rows)"), &samples);
+
+    let mut window = Driven::open_live(1400.0, 900.0, api);
+    window.run(baboon_app::Act::SetZoom(1.1));
+    window.until("the zoom", |shell| (shell.snapshot.zoom - 1.1).abs() < 1e-6);
+    window.run(baboon_app::Act::ShowMainView(MainView::GitOps));
+    let started = std::time::Instant::now();
+    window.run(baboon_app::Act::Pulls(baboon_app::pulls::PullsAct::Show { all: true }));
+    window.until("the board", |shell| shell.pulls.board.bands.iter().map(|(_, rows)| rows.len()).sum::<usize>() > 200);
+    println!("PERF the board read and drawn: {:.1}ms", started.elapsed().as_secs_f64() * 1000.0);
+    let first = window.frame();
+    println!("PERF first frame with the board: {first:.1}ms");
+    let list = window.read(|shell| shell.pulls.listed.list.clone());
+    let over = list.viewport_bounds().center();
+    let wheel = |window: &mut Driven, by: f32| {
+        window
+            .cx
+            .update_window(window.window.into(), |_, w, cx| {
+                w.dispatch_event(
+                    gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+                        position: over,
+                        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(by))),
+                        modifiers: Default::default(),
+                        touch_phase: gpui::TouchPhase::Moved,
+                        source: Default::default(),
+                    }),
+                    cx,
+                );
+            })
+            .unwrap();
+    };
+    let mut steps = Vec::new();
+    for _ in 0..80 {
+        let started = std::time::Instant::now();
+        wheel(&mut window, -90.0);
+        window.frame();
+        steps.append(&mut vec![started.elapsed().as_secs_f64() * 1000.0]);
+    }
+    report("scroll step (90 pt, about two new rows)", &steps);
+    let top = list.logical_scroll_top();
+    println!("PERF after 80 steps the top row is {} of {}", top.item_ix, list.item_count());
+    let mut flick = Vec::new();
+    for i in 0..240 {
+        let started = std::time::Instant::now();
+        wheel(&mut window, if (i / 60) % 2 == 0 { 24.0 } else { -24.0 });
+        window.frame();
+        flick.push(started.elapsed().as_secs_f64() * 1000.0);
+    }
+    let late = flick.iter().filter(|ms| **ms > 8.3).count();
+    report(&format!("flick frame (24 pt), {late} of {} over 8.3 ms", flick.len()), &flick);
+    window.picture("probe-pulls");
+}
+
+/// Digits of one width: with `tabular`, "1111" and "8888" take the same room in the
+/// interface's face; without it they do not, which is what made ticking numbers shift.
+#[test]
+fn tabular_digits_are_all_one_width() {
+    let mut window = Driven::open(400.0, 300.0, busy("cursor-dark"), |_| {});
+    let widths = window
+        .cx
+        .update_window(window.window.into(), |_, w, _| {
+            let text = w.text_system().clone();
+            let width = |digits: &str, features: gpui::FontFeatures| {
+                let mut font = gpui::font(".SystemUIFont");
+                font.features = features;
+                let run = gpui::TextRun {
+                    len: digits.len(),
+                    font,
+                    color: gpui::black(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                f32::from(text.shape_line(digits.to_string().into(), px(14.0), &[run], None).width)
+            };
+            let tabular = baboon_app::page_type::tabular_figures();
+            (width("1111", Default::default()), width("8888", Default::default()), width("1111", tabular.clone()), width("8888", tabular))
+        })
+        .unwrap();
+    let (ones, eights, tabular_ones, tabular_eights) = widths;
+    assert!((ones - eights).abs() > 0.5, "proportional digits differ: {ones} against {eights}");
+    assert!((tabular_ones - tabular_eights).abs() < 0.01, "tabular digits do not: {tabular_ones} against {tabular_eights}");
+}
+
+/// The All tab carries how many agents wait, wherever they are: the one number to glance at,
+/// and none while nothing waits.
+#[test]
+fn the_all_tab_counts_the_agents_waiting() {
+    use baboon_core::attention::{Event, Kind};
+    let mut snapshot = busy("cursor-dark");
+    let now = snapshot.minute as f64 * 60.0;
+    let api = snapshot.groups[0].pods[0].members[0].worktree.path.clone();
+    let event = |id: &str| Event {
+        session_id: id.into(),
+        kind: Kind::Finished,
+        provider: Provider::ClaudeCode,
+        title: "Fix the session refresh race".into(),
+        worktree_path: api.clone(),
+        at: now - 60.0,
+    };
+    snapshot.attention = vec![event("one"), event("two")];
+    let target = pod_target(&snapshot);
+    let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+    assert_eq!(window.read(|shell| shell.snapshot.attention.len()), 2);
+    window.picture("all-tab-waiting");
+    window.update(|shell, cx| {
+        let mut snapshot = (*shell.snapshot).clone();
+        snapshot.attention.clear();
+        shell.snapshot = std::sync::Arc::new(snapshot);
+        cx.notify();
+    });
+    window.picture("all-tab-quiet");
+}

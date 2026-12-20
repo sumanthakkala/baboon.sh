@@ -1438,5 +1438,6 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         Page::Overview => overview(shell, cx),
         Page::Provider(provider) => provider_page(shell, provider, cx),
     };
-    div().flex().size_full().child(sidebar(shell, cx)).child(content)
+    // Every figure on the page keeps its width as it changes.
+    div().flex().size_full().tabular().child(sidebar(shell, cx)).child(content)
 }

@@ -4,6 +4,7 @@
 
 use crate::icons::icon;
 use crate::menu::MenuItem;
+use crate::page_type::PageType;
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
 use crate::tip::Tipped;
@@ -51,8 +52,16 @@ pub enum PullStyle {
 fn pull_facts(palette: &Palette, pr: &PullRequest, compact: bool, small: bool) -> Div {
     let tint = pull_tint(palette, pr);
     let (text, detail) = if small { (11.0, 10.0) } else { (12.0, 11.0) };
-    let mut row =
-        div().flex().items_center().gap(pt(6.0)).min_w_0().text_size(pt(text)).text_color(tint).font_weight(FontWeight::SEMIBOLD).child(
+    let mut row = div()
+        .flex()
+        .items_center()
+        .gap(pt(6.0))
+        .min_w_0()
+        .text_size(pt(text))
+        .text_color(tint)
+        .font_weight(FontWeight::SEMIBOLD)
+        .tabular()
+        .child(
             div()
                 .flex()
                 .flex_none()
@@ -167,6 +176,7 @@ pub fn pull_badge(
 pub fn pull_pill(palette: &Palette, pr: &PullRequest) -> Div {
     let tint = pull_tint(palette, pr);
     div()
+        .tabular()
         .flex()
         .items_center()
         .min_w_0()

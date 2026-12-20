@@ -505,6 +505,7 @@ pub fn bar_stats(shell: &Shell) -> Vec<Stat> {
 fn bar_capsule(palette: &Palette, id: &'static str) -> gpui::Stateful<Div> {
     div()
         .id(id)
+        .tabular()
         .flex()
         .flex_none()
         .items_center()
@@ -1466,7 +1467,8 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let snapshot = &view.state.snapshot;
     let live = view.state.monitoring;
     let history = &view.state.history;
-    let mut body = div().flex().flex_col().gap(pt(18.0)).w_full().px(pt(20.0)).py(pt(16.0));
+    // Every reading keeps its width as it changes.
+    let mut body = div().flex().flex_col().gap(pt(18.0)).w_full().px(pt(20.0)).py(pt(16.0)).tabular();
     if view.settings.show_clock {
         body = body.child(crate::pulse_clock::clock_card(shell, cx));
     }

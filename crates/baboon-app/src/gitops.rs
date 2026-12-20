@@ -11,6 +11,7 @@
 use crate::controls::{card, empty_state, icon_button, pill_button};
 use crate::icons::icon;
 use crate::menu::MenuItem;
+use crate::page_type::PageType;
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
 use crate::tip::Tipped;
@@ -306,6 +307,7 @@ fn chip(id: String, tint: Hsla, glyph: Option<&'static str>, text: String, url: 
         .bg(tint.opacity(0.15))
         .text_size(pt(11.5))
         .font_weight(FontWeight::MEDIUM)
+        .tabular()
         .text_color(tint)
         .cursor_pointer()
         .hover(|style| style.bg(tint.opacity(0.24)))

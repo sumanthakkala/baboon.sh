@@ -6,6 +6,7 @@
 use crate::controls::{card, chip, divider, empty_state, icon_button, pill_button, segment, segmented_well, Segment};
 use crate::icons::icon;
 use crate::menu::MenuItem;
+use crate::page_type::PageType;
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
 use crate::tip::Tipped;
@@ -426,7 +427,7 @@ fn selection_bar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         .py(pt(6.0))
         .bg(palette.accent.opacity(0.07))
         .child(icon("check").size(pt(12.0)).text_color(palette.accent))
-        .child(div().text_size(pt(12.5)).font_weight(FontWeight::MEDIUM).child(PodSelection::caption(chosen, on_screen.len())))
+        .child(div().text_size(pt(12.5)).font_weight(FontWeight::MEDIUM).tabular().child(PodSelection::caption(chosen, on_screen.len())))
         .child(
             div()
                 .id("pods-choose-all")
@@ -687,7 +688,7 @@ fn arranged(shell: &Shell, project: &Project, pods: &[Pod], columns: usize, sear
             .text_color(palette.secondary())
             .child(icon(glyph).size(pt(10.0)).text_color(palette.secondary()))
             .child(div().text_size(pt(10.5)).font_weight(FontWeight::SEMIBOLD).child(title.to_uppercase()))
-            .child(div().text_size(pt(10.5)).child(count.to_string()))
+            .child(div().text_size(pt(10.5)).tabular().child(count.to_string()))
     };
     let mut column = div().flex().flex_col().gap(pt(12.0)).w_full();
     if !arrangement.pinned.is_empty() {
@@ -738,7 +739,7 @@ fn arranged(shell: &Shell, project: &Project, pods: &[Pod], columns: usize, sear
 }
 
 pub(crate) fn status_summary(palette: &Palette, status: Option<&WorktreeStatus>) -> Div {
-    let mut row = div().flex().flex_none().items_center().gap(pt(6.0)).text_size(pt(12.0));
+    let mut row = div().flex().flex_none().items_center().gap(pt(6.0)).text_size(pt(12.0)).tabular();
     let Some(status) = status else { return row };
     let counted = |glyph: &'static str, count: u64, tint: gpui::Hsla| {
         div()

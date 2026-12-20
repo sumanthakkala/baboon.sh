@@ -7,6 +7,7 @@
 
 use crate::controls::{empty_state, pill_button};
 use crate::icons::icon;
+use crate::page_type::PageType;
 use crate::shell::{Act, Shell};
 use crate::textarea::TextArea;
 use crate::theme::{pt, Palette};
@@ -885,8 +886,8 @@ pub fn page(shell: &Shell, path: &str, width: f32, cx: &mut Context<Shell>) -> A
             );
         if let Some(shown) = &state.shown {
             head = head
-                .child(div().flex_none().text_size(pt(12.0)).text_color(palette.green()).child(format!("+{}", shown.added)))
-                .child(div().flex_none().text_size(pt(12.0)).text_color(palette.red()).child(format!("−{}", shown.removed)));
+                .child(div().flex_none().text_size(pt(12.0)).tabular().text_color(palette.green()).child(format!("+{}", shown.added)))
+                .child(div().flex_none().text_size(pt(12.0)).tabular().text_color(palette.red()).child(format!("−{}", shown.removed)));
         }
     } else {
         head = head.child(div().font_weight(FontWeight::SEMIBOLD).child("Changes"));

@@ -8,6 +8,7 @@
 
 use crate::icons::icon;
 use crate::menu::MenuItem;
+use crate::page_type::PageType;
 use crate::pane_drag::{Dragged, PaneDraggable};
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
@@ -708,7 +709,7 @@ fn two_lines(palette: &Palette, title: String, detail: String, selected: bool) -
 }
 
 fn count(palette: &Palette, value: impl ToString) -> AnyElement {
-    div().text_size(pt(11.0)).text_color(palette.secondary()).child(value.to_string()).into_any_element()
+    div().text_size(pt(11.0)).tabular().text_color(palette.secondary()).child(value.to_string()).into_any_element()
 }
 
 fn small_caps(palette: &Palette, title: &str) -> AnyElement {

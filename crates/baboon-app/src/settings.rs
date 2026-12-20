@@ -9,6 +9,7 @@ use crate::controls::{card, pill_button};
 use crate::icons::icon;
 use crate::input::{InputEvent, TextInput};
 use crate::menu::MenuItem;
+use crate::page_type::PageType;
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
 use crate::tip::Tipped;
@@ -838,6 +839,7 @@ fn appearance(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         let on = (snapshot.zoom - level).abs() < 0.005;
         zoom = zoom.child(
             pill_button(palette, format!("zoom-{level}"), None, format!("{:.0}%", level * 100.0), on)
+                .tabular()
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::SetZoom(level), window, cx))),
         );
     }

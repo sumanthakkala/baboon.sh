@@ -7,6 +7,7 @@
 //! scan. The sentences are plain functions, so they are tested as text.
 
 use crate::icons::{icon, RING_STEPS};
+use crate::page_type::PageType;
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
 use crate::workbench::sidebar::{provider_mark, provider_tint};
@@ -220,6 +221,7 @@ pub fn context_glance(palette: &Palette, session: &Session, size: f32) -> Option
             .flex_none()
             .items_center()
             .gap(pt(5.0))
+            .tabular()
             .children((session.compactions > 0).then(|| {
                 div()
                     .flex()
@@ -236,6 +238,7 @@ pub fn context_glance(palette: &Palette, session: &Session, size: f32) -> Option
 fn button(palette: &Palette, id: &str) -> Stateful<Div> {
     div()
         .id(SharedString::from(id.to_string()))
+        .tabular()
         .flex()
         .flex_none()
         .items_center()
@@ -318,6 +321,7 @@ pub fn spend_label(palette: &Palette, pod: &PodSpend, size: f32) -> Option<Div> 
             .items_center()
             .gap(pt(4.0))
             .text_size(pt(size))
+            .tabular()
             .text_color(palette.accent)
             .child(icon(glyph).size(pt(size - 0.5)).text_color(palette.accent))
             .child(text),
@@ -381,7 +385,8 @@ fn spend_account(palette: &Palette, spend: &SessionSpend, session: Option<&Sessi
     let tokens = total.tokens.total();
     let only_money = money_only(spend);
     let teal = crate::theme::hex(COMPACTION);
-    let mut out = div().flex().flex_col().gap(pt(14.0));
+    // Every figure in the account keeps its width as it changes.
+    let mut out = div().flex().flex_col().gap(pt(14.0)).tabular();
 
     // Whose it is.
     let mut head = div().flex().flex_col().gap(pt(4.0)).child(div().text_size(pt(14.0)).font_weight(FontWeight::SEMIBOLD).child("Spent"));
@@ -565,7 +570,7 @@ fn spend_account(palette: &Palette, spend: &SessionSpend, session: Option<&Sessi
 
 fn context_account(palette: &Palette, session: &Session, turns: Option<&[baboon_core::conversation::Turn]>, now: f64) -> Div {
     let provider = session.provider;
-    let mut out = div().flex().flex_col().gap(pt(14.0)).child(
+    let mut out = div().flex().flex_col().gap(pt(14.0)).tabular().child(
         div()
             .flex()
             .flex_col()
@@ -788,7 +793,7 @@ fn activity_list(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                 .on_click(cx.listener(|this, _, window, cx| this.run(Act::Sheet(SheetAct::ClearFinished), window, cx))),
         );
     }
-    let mut out = div().flex().flex_col().gap(pt(8.0)).child(head);
+    let mut out = div().flex().flex_col().gap(pt(8.0)).tabular().child(head);
     if operations.is_empty() {
         return out.child(quiet(palette, "Nothing is running.".to_string()));
     }

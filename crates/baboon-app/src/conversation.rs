@@ -10,6 +10,7 @@ use crate::controls::{empty_state, pill_button};
 use crate::icons::icon;
 use crate::markdown::{self, Block};
 use crate::menu::MenuItem;
+use crate::page_type::PageType;
 use crate::shell::{Act, Shell};
 use crate::textarea::TextArea;
 use crate::theme::{pt, Palette};
@@ -1130,7 +1131,7 @@ fn step_row(palette: &Palette, session: &str, step: &Step, live: bool, opened: b
             note.map(|note| div().flex_none().max_w(pt(260.0)).truncate().text_size(pt(11.5)).text_color(palette.secondary()).child(note)),
         )
         .child(div().flex_1())
-        .children(trailing.map(|(text, tint)| div().flex_none().text_size(pt(11.0)).text_color(tint).child(text)))
+        .children(trailing.map(|(text, tint)| div().flex_none().text_size(pt(11.0)).tabular().text_color(tint).child(text)))
         .child(icon(if opened { "chevron-down" } else { "chevron-right" }).size(pt(9.0)).text_color(palette.tertiary()))
         .on_mouse_down(gpui::MouseButton::Right, {
             let (run, at, id) = (run.clone(), at.clone(), id.clone());
@@ -1168,6 +1169,7 @@ fn steps_row(palette: &Palette, session: &str, turn: &Turn, run: Run) -> AnyElem
         .w_full()
         .px(pt(EDGE))
         .pb(pt(6.0))
+        .tabular()
         .child(
             div()
                 .id(SharedString::from(format!("steps-{}", turn.id)))
@@ -1532,7 +1534,9 @@ fn find_bar(shell: &Shell, id: &str, talk: &Talk, cx: &mut Context<Shell>) -> Di
         .bg(palette.primary(0.03))
         .child(icon("search").size(pt(12.0)).text_color(palette.secondary()))
         .child(div().flex_1().min_w_0().text_size(pt(13.0)).child(talk.find.clone()))
-        .child(div().flex_none().text_size(pt(11.5)).text_color(if none { palette.red() } else { palette.secondary() }).child(count))
+        .child(
+            div().flex_none().text_size(pt(11.5)).tabular().text_color(if none { palette.red() } else { palette.secondary() }).child(count),
+        )
         .child(
             crate::controls::icon_button(palette, "talk-find-close", "x", 11.0)
                 .tip(palette, "Close (Esc)")

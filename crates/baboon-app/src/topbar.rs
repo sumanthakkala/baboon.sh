@@ -5,6 +5,7 @@
 use crate::controls::{icon_button, segmented_well, Segment};
 use crate::icons::icon;
 use crate::menu::MenuItem;
+use crate::page_type::PageType;
 use crate::shell::{Act, Shell};
 use crate::theme::pt;
 use crate::tip::Tipped;
@@ -208,6 +209,7 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
                         .bg(palette.accent)
                         .text_size(pt(10.0))
                         .font_weight(FontWeight::BOLD)
+                        .tabular()
                         .text_color(palette.on_accent())
                         .child(if waiting > 99 { "99+".to_string() } else { waiting.to_string() }),
                 )
@@ -309,7 +311,7 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
                 .size(pt(12.5))
                 .text_color(if actual { palette.secondary() } else { palette.text() }),
             )
-            .child(selection::zoom_percent(zoom))
+            .child(div().tabular().child(selection::zoom_percent(zoom)))
             .on_click(cx.listener(|this, _, window, cx| {
                 let current = this.snapshot.zoom;
                 let mut items: Vec<MenuItem> = selection::ZOOM_STEPS
@@ -369,6 +371,7 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
                             .justify_center()
                             .text_size(pt(9.5))
                             .font_weight(FontWeight::BOLD)
+                            .tabular()
                             .text_color(tint)
                             .map(|this| match (running, failed) {
                                 (0, true) => this.child("!"),

@@ -8,6 +8,7 @@
 use crate::controls::{empty_state, segment, segmented_well, Segment};
 use crate::icons::icon;
 use crate::menu::MenuItem;
+use crate::page_type::PageType;
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
 use crate::tip::Tipped;
@@ -566,6 +567,7 @@ fn changes(palette: &Palette, pr: &PullRequest) -> AnyElement {
         .gap(pt(3.0))
         .w(pt(columns_now().changes))
         .text_size(pt(11.5))
+        .tabular()
         .child(
             div()
                 .flex()
@@ -814,6 +816,10 @@ fn row(shell: &Shell, row: &PullRow, all_projects: bool, cx: &mut Context<Shell>
                 .text_right()
                 .text_size(pt(12.5))
                 .font_weight(FontWeight::SEMIBOLD)
+                .tabular()
+                // One line: a four-digit number at a narrow width
+                // wrapped its last digit under the rest.
+                .truncate()
                 .child(format!("#{}", pr.number)),
         )
         .child(title)
@@ -822,7 +828,14 @@ fn row(shell: &Shell, row: &PullRow, all_projects: bool, cx: &mut Context<Shell>
         .child(checks(palette, pr))
         .child(changes(palette, pr))
         .child(
-            div().flex_none().w(pt(columns_now().updated)).text_right().text_size(pt(11.0)).text_color(palette.tertiary()).child(updated),
+            div()
+                .flex_none()
+                .w(pt(columns_now().updated))
+                .text_right()
+                .text_size(pt(11.0))
+                .tabular()
+                .text_color(palette.tertiary())
+                .child(updated),
         )
         .child(div().flex().flex_none().justify_end().w(pt(REVIEW)).children(reviewable.then(|| {
             crate::controls::pill_button(palette, format!("review-{review}"), None, "Review", false).on_click(cx.listener(
@@ -1004,7 +1017,7 @@ fn board_item(shell: &Shell, index: usize, cx: &mut Context<Shell>) -> AnyElemen
                 .px(pt(12.0))
                 .child(div().size(pt(7.0)).rounded_full().bg(tint))
                 .child(div().text_size(pt(12.5)).font_weight(FontWeight::SEMIBOLD).child(group.title()))
-                .child(div().text_size(pt(11.0)).text_color(palette.tertiary()).child(rows.len().to_string()))
+                .child(div().text_size(pt(11.0)).tabular().text_color(palette.tertiary()).child(rows.len().to_string()))
                 .into_any_element()
         }
         Some(at) => match rows.get(at) {

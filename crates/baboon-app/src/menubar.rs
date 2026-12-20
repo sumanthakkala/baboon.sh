@@ -13,6 +13,7 @@
 use crate::controls::{divider, icon_button};
 use crate::icons::icon;
 use crate::menu::MenuItem;
+use crate::page_type::PageType;
 use crate::pod_menu::PodAct;
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
@@ -1033,9 +1034,10 @@ fn content(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
         // No commit timeline at this width: the window has it, and the deploys with it.
         MainView::GitOps => crate::gitops::menu_bar_section(shell, cx),
         // The charts, sessions and per-model breakdowns need room the popover does not have.
-        MainView::SiliconBurn => crate::burn::menu_bar_section(shell, cx),
+        // Figures of one width, so a changing number does not move its neighbours.
+        MainView::SiliconBurn => div().tabular().child(crate::burn::menu_bar_section(shell, cx)).into_any_element(),
         MainView::Grotto => crate::grotto::menu_bar_section(shell, cx),
-        MainView::PulseDeck => crate::pulse::menu_bar_section(shell, cx),
+        MainView::PulseDeck => div().tabular().child(crate::pulse::menu_bar_section(shell, cx)).into_any_element(),
         // The docked apps live in the window: each one's own window is kept over the tab there.
         MainView::DockedApps => {
             let mut body = in_the_window(
@@ -1188,6 +1190,7 @@ fn attention_band(shell: &Shell, cx: &mut Context<Shell>) -> Option<Div> {
                     .text_color(palette.editor)
                     .text_size(pt(11.0))
                     .font_weight(FontWeight::BOLD)
+                    .tabular()
                     .child(events.len().to_string()),
             )
             .child(div().text_size(pt(13.0)).font_weight(FontWeight::SEMIBOLD).child(if events.len() == 1 {
