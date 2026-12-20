@@ -9353,3 +9353,548 @@ fn a_terminal_underline_follows_a_scroll_by_the_user_and_one_by_output() {
     });
     assert_eq!((columns, text.as_str()), (5..26, "https://example.com/x"));
 }
+
+// ---- Probes: measurements, not assertions. Each returns at once unless BABOON_PERF_PROBE is
+// set, and then prints one PERF line per case:
+//
+//     BABOON_PERF_PROBE=1 cargo test --release -p baboon-app --test render -- probe --nocapture --test-threads=1 2>&1 | grep PERF
+
+fn probing() -> bool {
+    std::env::var_os("BABOON_PERF_PROBE").is_some()
+}
+
+impl Driven {
+    /// One frame drawn after whatever was just changed, in milliseconds: the layout and paint
+    /// of the whole window, as the app's own frame would be.
+    fn frame(&mut self) -> f64 {
+        self.cx.run_until_parked();
+        let started = std::time::Instant::now();
+        self.cx.update_window(self.window.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+        started.elapsed().as_secs_f64() * 1000.0
+    }
+}
+
+fn report(label: &str, samples: &[f64]) {
+    let mut sorted = samples.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let average = samples.iter().sum::<f64>() / samples.len() as f64;
+    println!(
+        "PERF {label}: n={} avg={average:.1}ms median={:.1}ms max={:.1}ms",
+        samples.len(),
+        sorted[sorted.len() / 2],
+        sorted.last().copied().unwrap_or(0.0)
+    );
+}
+
+/// What a pane resize, a split and a close cost with a long Markdown page beside a terminal.
+#[test]
+fn probe_pane_resize_split_and_close() {
+    if !probing() {
+        return;
+    }
+    let folder = repository("perf-panes");
+    let mut body = String::from("# Long document\n\n");
+    for i in 1..=270 {
+        body += &format!(
+            "## Section {i}\n\nA paragraph {i} of ordinary prose that wraps at narrow widths and re-wraps as the pane changes.\n\n- item one\n- item two\n\n"
+        );
+    }
+    std::fs::write(folder.join("README.md"), &body).unwrap();
+    println!("PERF markdown bytes={} lines={}", body.len(), body.lines().count());
+    let (snapshot, target, path) = on_repository("cursor-dark", &folder);
+    let readme = format!("{path}/README.md");
+    let page = Page::file(&readme);
+    let mut window = Driven::open(1500.0, 900.0, snapshot, move |shell| {
+        shell.selection.activate_workbench(&target);
+        shell.selection.change_layout(None, |layout| layout.display(&terminal_page(), false, false));
+    });
+    window.update(|shell, cx| {
+        let view = cx.new(|cx| baboon_app::terminal::TerminalView::detached(&TERMINAL.to_uppercase(), 80, 24, cx));
+        view.update(cx, |view, cx| view.feed(AGENT_SCREEN.as_bytes(), cx));
+        shell.screens.insert(TERMINAL.to_uppercase(), view);
+        cx.notify();
+    });
+    window.run(baboon_app::Act::OpenFile { path: readme.clone(), beside: true, keep: true });
+    let at = readme.clone();
+    window.until("the document", move |shell| shell.files.docs.contains_key(&at));
+    let root = window.read(|shell| match &shell.selection.layout_for(None).root {
+        baboon_core::panes::PaneLayout::Split { id, .. } => *id,
+        _ => panic!("the document opens beside the terminal"),
+    });
+    let shares = |window: &mut Driven, split: Uuid, share: f64| {
+        window.update(move |shell, cx| {
+            shell.selection.change_layout(None, |layout| layout.set_shares(&[share, 1.0 - share], split));
+            cx.notify();
+        })
+    };
+
+    let idle: Vec<f64> = (0..10).map(|_| window.frame()).collect();
+    report("idle frame", &idle);
+
+    // A divider drag: the Markdown pane's width changes every frame.
+    let mut widths = Vec::new();
+    for i in 0..24 {
+        shares(&mut window, root, 0.5 + (i % 12) as f64 * 0.01);
+        widths.push(window.frame());
+    }
+    report("width change (markdown pane, terminal pane)", &widths);
+    window.picture("probe-panes-width");
+    shares(&mut window, root, 0.5);
+    window.frame();
+
+    // Splitting the Markdown pane down, then closing the new pane: the first pane only moves.
+    let markdown = window.read(|shell| shell.selection.layout_for(None).panes()[1].id);
+    let mut splits = Vec::new();
+    for _ in 0..5 {
+        let page = page.clone();
+        let new = window.update(move |shell, cx| {
+            let mut new = None;
+            shell
+                .selection
+                .change_layout(None, |layout| new = Some(layout.split(markdown, baboon_core::panes::Axis::Vertical, &page, false)));
+            cx.notify();
+            new.unwrap()
+        });
+        splits.push(window.frame());
+        window.update(move |shell, cx| {
+            shell.selection.change_layout(None, |layout| {
+                layout.close(new);
+            });
+            cx.notify();
+        });
+        window.frame();
+    }
+    report("split down (markdown duplicated)", &splits);
+
+    // Height-only changes: a divider under the Markdown pane.
+    let page_again = page.clone();
+    window.update(move |shell, cx| {
+        shell.selection.change_layout(None, |layout| {
+            layout.split(markdown, baboon_core::panes::Axis::Vertical, &page_again, false);
+        });
+        cx.notify();
+    });
+    window.settle();
+    let column = window.read(|shell| match &shell.selection.layout_for(None).root {
+        baboon_core::panes::PaneLayout::Split { children, .. } => match &children[1] {
+            baboon_core::panes::PaneLayout::Split { id, .. } => *id,
+            _ => panic!("a column under the document"),
+        },
+        _ => panic!("still split"),
+    });
+    let mut heights = Vec::new();
+    for i in 0..24 {
+        shares(&mut window, column, 0.5 + (i % 12) as f64 * 0.01);
+        heights.push(window.frame());
+    }
+    report("height change (two markdown panes)", &heights);
+
+    // The Overview instead of the Markdown, for scale.
+    window.update(move |shell, cx| {
+        shell.selection.change_layout(None, |layout| {
+            let third = layout.panes()[2].id;
+            layout.close(third);
+            let second = layout.panes()[1].id;
+            layout.focus(second);
+            layout.display(&Page::Overview, false, false);
+        });
+        cx.notify();
+    });
+    window.settle();
+    let mut overview = Vec::new();
+    for i in 0..24 {
+        shares(&mut window, root, 0.5 + (i % 12) as f64 * 0.01);
+        overview.push(window.frame());
+    }
+    report("width change (overview pane, terminal pane)", &overview);
+}
+
+/// A Claude Code log of many long turns: each
+/// turn 25 steps (a test run with 6 KB of output, a read, an edit, a search, a failing lint)
+/// and a long reply with a list, a table and a code block.
+fn long_log(worktree: &str, turns: usize) -> String {
+    let start = baboon_core::time::now_seconds() as i64 - 7200;
+    let stamp = |seconds: i64| baboon_core::time::from_unix(start + seconds);
+    let assistant = |content: serde_json::Value, stop: &str, at: i64| {
+        json!({"type": "assistant", "message": {"model": "claude-opus-5", "role": "assistant", "content": content, "stop_reason": stop}, "timestamp": stamp(at), "sessionId": "s1"}).to_string()
+    };
+    let result = |id: &str, content: serde_json::Value, error: bool, at: i64| {
+        let mut block = json!({"tool_use_id": id, "type": "tool_result", "content": content});
+        if error {
+            block["is_error"] = json!(true);
+        }
+        json!({"type": "user", "message": {"role": "user", "content": [block]}, "timestamp": stamp(at), "sessionId": "s1"}).to_string()
+    };
+    let output: String = (1..=110)
+        .map(|i| format!("  ✓ test case {i} passed in 0.0{i}s — src/module{}/thing.test.ts (renders, hydrates, and settles)", i % 7))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut lines = Vec::new();
+    let mut t = 0i64;
+    for turn in 0..turns {
+        let module = turn % 7;
+        let ask =
+            format!("Turn {turn}: please fix the failing tests in module {module}, then run the whole suite and lint what you touched");
+        lines.push(
+            json!({"type": "user", "message": {"role": "user", "content": ask}, "timestamp": stamp(t), "cwd": worktree, "sessionId": "s1"})
+                .to_string(),
+        );
+        t += 2;
+        for step in 0..25 {
+            let id = format!("t{turn}_{step}");
+            let file = format!("{worktree}/src/module{module}/thing.ts");
+            match step % 5 {
+                0 => {
+                    lines.push(assistant(json!([
+                        {"type": "thinking", "thinking": format!("Looking at module {module} first; the failure is probably in the setup.")},
+                        {"type": "tool_use", "id": id, "name": "Bash", "input": {"command": format!("npm test -- src/module{module}"), "description": "Run the module's tests"}}
+                    ]), "tool_use", t));
+                    lines.push(result(&id, json!(output), false, t + 3));
+                }
+                1 => {
+                    lines.push(assistant(
+                        json!([{"type": "tool_use", "id": id, "name": "Read", "input": {"file_path": file}}]),
+                        "tool_use",
+                        t,
+                    ));
+                    let read: String =
+                        (1..=40).map(|i| format!("    {i}\texport const value{i} = compute({i})")).collect::<Vec<_>>().join("\n");
+                    lines.push(result(&id, json!(read), false, t + 1));
+                }
+                2 => {
+                    lines.push(assistant(json!([{"type": "tool_use", "id": id, "name": "Edit", "input": {
+                        "file_path": file,
+                        "old_string": "export const value = compute(1)\nexport const other = compute(2)",
+                        "new_string": "export const value = compute(1, { retries: 3 })\nexport const other = compute(2, { retries: 3 })\nexport const third = compute(3)",
+                        "replace_all": false
+                    }}]), "tool_use", t));
+                    lines.push(result(&id, json!("The file has been updated."), false, t + 1));
+                }
+                3 => {
+                    lines.push(assistant(json!([{"type": "tool_use", "id": id, "name": "Grep", "input": {"pattern": "compute\\(", "path": format!("{worktree}/src"), "glob": "*.ts"}}]), "tool_use", t));
+                    let found: String = (1..=15)
+                        .map(|i| format!("src/module{}/thing.ts:{}:export const value{i} = compute({i})", i % 7, i * 3))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    lines.push(result(&id, json!(found), false, t + 1));
+                }
+                _ => {
+                    lines.push(assistant(json!([{"type": "tool_use", "id": id, "name": "Bash", "input": {"command": format!("npm run lint -- src/module{module}"), "description": "Lint"}}]), "tool_use", t));
+                    let lint = format!("Exit code 1\nsrc/module{module}/thing.ts\n  12:3  error  Unexpected any  @typescript-eslint/no-explicit-any\n\n1 problem");
+                    lines.push(result(&id, json!(lint), true, t + 2));
+                }
+            }
+            t += 4;
+        }
+        let mut reply = format!("Module {module} is fixed. What changed:\n\n");
+        reply += &(1..=12)
+            .map(|i| format!("- `src/module{module}/thing{i}.ts`: `compute` now retries **three times** before giving up, and the setup no longer awaits a promise that never settles when the fixture is missing"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        reply += "\n\n| File | Before | After |\n| --- | --- | --- |\n";
+        reply += &(1..=8).map(|i| format!("| thing{i}.ts | {} failing | 0 failing |", i * 3)).collect::<Vec<_>>().join("\n");
+        reply += "\n\n```ts\n";
+        reply += &(1..=30)
+            .map(|i| format!("export const value{i} = compute({i}, {{ retries: 3, backoff: 'exponential' }})"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        reply += &format!("\n```\n\nNext I would look at module {}, whose tests share the same fixture and will fail the same way once the retry lands there.", (turn + 1) % 7);
+        lines.push(assistant(json!([{"type": "text", "text": reply}]), "end_turn", t));
+        lines.push(
+            json!({"type": "system", "subtype": "turn_duration", "durationMs": 40000, "timestamp": stamp(t), "sessionId": "s1"})
+                .to_string(),
+        );
+        t += 60;
+    }
+    lines.join("\n") + "\n"
+}
+
+/// What scrolling a long conversation costs, frame by frame: opening it, scrolling to the top
+/// and back a third of a viewport a frame, a width change, and the log growing while it shows.
+#[test]
+fn probe_scrolling_a_long_conversation() {
+    if !probing() {
+        return;
+    }
+    let folder = std::env::temp_dir().join(format!("baboon-probe-talk-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let log = folder.join("s1.jsonl");
+    let mut snapshot = busy("cursor-dark");
+    let api = snapshot.running.keys().next().unwrap().clone();
+    std::fs::write(&log, long_log(&api, 80)).unwrap();
+    let bytes = std::fs::metadata(&log).unwrap().len();
+    let session = snapshot.running.get_mut(&api).unwrap()[0].session.as_mut().unwrap();
+    session.transcript = Some(log.clone());
+    let id = session.id();
+    let target = pod_target(&snapshot);
+    let mut window = Driven::open(1500.0, 940.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+
+    // Opening: frame by frame until the log has been read and laid out.
+    let started = std::time::Instant::now();
+    window.update({
+        let id = id.clone();
+        move |shell, cx| {
+            shell.selection.change_layout(None, |layout| layout.display(&Page::Agent { id }, false, false));
+            cx.notify();
+        }
+    });
+    let mut opening = Vec::new();
+    loop {
+        opening.push(window.frame());
+        let at = id.clone();
+        if window.read(move |shell| shell.talks.get(&at).is_some_and(|talk| talk.loaded)) {
+            break;
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(30), "the conversation opens");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    opening.push(window.frame());
+    let rows = window.read({
+        let at = id.clone();
+        move |shell| shell.talks[&at].rows.len()
+    });
+    println!(
+        "PERF log: 80 turns, {:.1} MB, {rows} rows; read and laid out after {:.0} ms",
+        bytes as f64 / 1_048_576.0,
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+    report("opening frames", &opening);
+    let list = window.read({
+        let at = id.clone();
+        move |shell| shell.talks[&at].list.clone()
+    });
+    let viewport = f32::from(list.viewport_bounds().size.height);
+    println!("PERF viewport {viewport:.0} pt");
+    let idle: Vec<f64> = (0..10).map(|_| window.frame()).collect();
+    report("idle frame", &idle);
+
+    // From the end, where it opens, to the top a third of a viewport a frame, then back down.
+    // A wheel over the list, as the hand would turn it: the list's own handler moves it.
+    let bounds = list.viewport_bounds();
+    let over = bounds.center();
+    let wheel = |window: &mut Driven, lines: f32| {
+        window
+            .cx
+            .update_window(window.window.into(), |_, w, cx| {
+                w.dispatch_event(
+                    gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+                        position: over,
+                        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(lines))),
+                        modifiers: Default::default(),
+                        touch_phase: gpui::TouchPhase::Moved,
+                        source: Default::default(),
+                    }),
+                    cx,
+                );
+            })
+            .unwrap();
+    };
+    let at_top = |list: &gpui::ListState| {
+        let top = list.logical_scroll_top();
+        top.item_ix == 0 && top.offset_in_item == px(0.0)
+    };
+    let mut up = Vec::new();
+    while !at_top(&list) && up.len() < 20_000 {
+        wheel(&mut window, viewport / 3.0);
+        up.push(window.frame());
+    }
+    report("scroll up, one step per frame", &up);
+    window.picture("probe-talk-top");
+    let mut down = Vec::new();
+    let mut last = None;
+    while down.len() < 20_000 {
+        wheel(&mut window, -viewport / 3.0);
+        down.push(window.frame());
+        let top = list.logical_scroll_top();
+        if last == Some((top.item_ix, top.offset_in_item)) {
+            break;
+        }
+        last = Some((top.item_ix, top.offset_in_item));
+    }
+    report("scroll down, one step per frame", &down);
+
+    // The window narrows and widens, as a divider drag does: every row on screen re-wraps.
+    let mut widths = Vec::new();
+    for i in 0..8 {
+        let width = if i % 2 == 0 { 1380.0 } else { 1500.0 };
+        window.cx.update_window(window.window.into(), |_, w, _| w.resize(size(px(width), px(940.0)))).unwrap();
+        widths.push(window.frame());
+    }
+    report("width change (window ±120 pt)", &widths);
+
+    // The log grows while the page shows: the worst frame while the addition is read and drawn.
+    use std::io::Write;
+    let mut growth = Vec::new();
+    for i in 0..6 {
+        let mut file = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+        let line = json!({"type": "assistant", "message": {"model": "claude-opus-5", "role": "assistant", "content": [{"type": "text", "text": format!("Growth line {i}: still working on it.")}], "stop_reason": "end_turn"}, "timestamp": baboon_core::time::now(), "sessionId": "s1"});
+        writeln!(file, "{line}").unwrap();
+        drop(file);
+        window.window.update(&mut window.cx, |shell, w, cx| shell.run(baboon_app::Act::Tick, w, cx)).unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(400);
+        let mut worst = 0f64;
+        while std::time::Instant::now() < until {
+            worst = worst.max(window.frame());
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        growth.push(worst);
+    }
+    report("worst frame in the 400 ms after the log grew", &growth);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+fn measure(label: &str, count: usize, mut body: impl FnMut()) {
+    body();
+    let mut samples = Vec::with_capacity(count);
+    for _ in 0..count {
+        let started = std::time::Instant::now();
+        body();
+        samples.push(started.elapsed().as_secs_f64() * 1000.0);
+    }
+    samples.sort_by(f64::total_cmp);
+    println!("PERF {label}: median={:.3}ms max={:.3}ms", samples[samples.len() / 2], samples.last().unwrap());
+}
+
+/// What editing costs the rest of the app: the sidebar's rows with a tree of a thousand files,
+/// a keystroke's text arriving from the editor, the moment a file becomes unsaved, a save, a
+/// file made, and files dropped on a terminal.
+#[test]
+fn probe_editing_costs() {
+    if !probing() {
+        return;
+    }
+    let folder = repository("perf-editing");
+    for module in 1..=20 {
+        std::fs::create_dir_all(folder.join(format!("src/module{module}"))).unwrap();
+        for file in 1..=50 {
+            std::fs::write(folder.join(format!("src/module{module}/file{file}.swift")), format!("let value{file} = {file}\n")).unwrap();
+        }
+    }
+    let source: String = (1..=400).map(|i| format!("let value{i} = compute({i}, retries: 3)")).collect::<Vec<_>>().join("\n");
+    std::fs::write(folder.join("src/module1/file1.swift"), &source).unwrap();
+    let (snapshot, target, path) = on_repository("cursor-dark", &folder);
+    let file = format!("{path}/src/module1/file1.swift");
+    let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+    let frames: Vec<f64> = (0..10).map(|_| window.frame()).collect();
+    report("a frame with the tree closed", &frames);
+    window.run(baboon_app::Act::ToggleFiles { path: path.clone() });
+    let at = path.clone();
+    window.until("the tree", move |shell| shell.files.listings.contains_key(&at));
+    let mut folders = vec![format!("{path}/src")];
+    folders.extend((1..=20).map(|module| format!("{path}/src/module{module}")));
+    for opened in folders {
+        window.run(baboon_app::Act::ToggleFolder { worktree: path.clone(), folder: opened.clone() });
+        window.until("the folder", move |shell| shell.files.listings.contains_key(&opened));
+    }
+    let tree = path.clone();
+    let count = window.read(move |shell| baboon_app::files::tree_rows(&shell.files, &tree).map_or(0, |rows| rows.len()));
+    let tree = path.clone();
+    window.update(move |shell, _| {
+        measure(&format!("file tree rows, {count} rows"), 30, || {
+            std::hint::black_box(baboon_app::files::tree_rows(&shell.files, &tree));
+        });
+        let worktrees: Vec<Worktree> = shell.snapshot.worktrees.values().cloned().collect();
+        measure("sidebar items", 30, || {
+            std::hint::black_box(baboon_app::workbench::sidebar::items(shell, &worktrees));
+        });
+    });
+    let frames: Vec<f64> = (0..10).map(|_| window.frame()).collect();
+    report(&format!("a frame with the {count}-row tree on show"), &frames);
+
+    // A row being named and a file unsaved.
+    window.run(baboon_app::Act::NewEntry { worktree: path.clone(), parent: format!("{path}/src"), directory: false });
+    let stamp = baboon_core::files::FileStamp::of(std::path::Path::new(&file));
+    let (typed_file, saved) = (file.clone(), source.clone());
+    window.update(move |shell, _| {
+        shell.files.edits.edited(&format!("{saved}\nlet more = 1"), &typed_file, &saved, stamp);
+        let worktrees: Vec<Worktree> = shell.snapshot.worktrees.values().cloned().collect();
+        measure("sidebar items, one file unsaved and a row being named", 30, || {
+            std::hint::black_box(baboon_app::workbench::sidebar::items(shell, &worktrees));
+        });
+    });
+    let frames: Vec<f64> = (0..10).map(|_| window.frame()).collect();
+    report("a frame with a file unsaved and a row being named", &frames);
+    window.keys("escape");
+
+    // A keystroke's text arriving from the editor, on a file already unsaved, and the flip.
+    let (typed_file, saved) = (file.clone(), source.clone());
+    window.update(move |shell, _| {
+        let edits = &mut shell.files.edits;
+        let mut typed = format!("{saved}\nlet more = 1");
+        measure("one keystroke's text (16 KB file) into the app", 200, || {
+            typed.push('x');
+            edits.edited(&typed, &typed_file, &saved, stamp);
+        });
+        let unsaved = format!("{saved}!");
+        measure("becoming unsaved, and saved again", 200, || {
+            edits.edited(&unsaved, &typed_file, &saved, stamp);
+            edits.edited(&saved, &typed_file, &saved, stamp);
+        });
+    });
+    // A keystroke in the editor itself: the buffer changes and the page is drawn again.
+    window.run(baboon_app::Act::OpenFile { path: file.clone(), beside: false, keep: true });
+    let at = file.clone();
+    window.until("the editor", move |shell| shell.files.editors.contains_key(&at));
+    let at = file.clone();
+    let handle = window.update(move |shell, cx| shell.files.editors[&at].read(cx).focus_handle(cx));
+    window.focus(&handle);
+    let at = file.clone();
+    let lines_before = window.update(move |shell, cx| shell.files.editors[&at].read(cx).text().len());
+    let mut keystrokes = Vec::new();
+    for _ in 0..40 {
+        let started = std::time::Instant::now();
+        let key = gpui::Keystroke::parse("x").unwrap();
+        window.cx.update_window(window.window.into(), |_, w, cx| w.dispatch_keystroke(key, cx)).unwrap();
+        let drawn = window.frame();
+        keystrokes.push(started.elapsed().as_secs_f64() * 1000.0);
+        let _ = drawn;
+    }
+    let at = file.clone();
+    let lines_after = window.update(move |shell, cx| shell.files.editors[&at].read(cx).text().len());
+    assert_eq!(lines_after, lines_before + 40, "the keys reached the editor");
+    report("a key typed in a 400-line file, and its frame (1,024-row tree open)", &keystrokes);
+    window.run(baboon_app::Act::ToggleFiles { path: path.clone() });
+    window.focus(&handle);
+    let mut keystrokes = Vec::new();
+    for _ in 0..40 {
+        let started = std::time::Instant::now();
+        let key = gpui::Keystroke::parse("x").unwrap();
+        window.cx.update_window(window.window.into(), |_, w, cx| w.dispatch_keystroke(key, cx)).unwrap();
+        window.frame();
+        keystrokes.push(started.elapsed().as_secs_f64() * 1000.0);
+    }
+    report("a key typed in a 400-line file, and its frame (tree closed)", &keystrokes);
+    let idle: Vec<f64> = (0..10).map(|_| window.frame()).collect();
+    report("an idle frame with the file open (tree closed)", &idle);
+
+    // One send of a document the size of a vendored file.
+    let large = "const value = compute(1, { retries: 3 });\n".repeat(24_000);
+    let large_path = folder.join("src/large.js");
+    std::fs::write(&large_path, &large).unwrap();
+    let large_path = large_path.to_string_lossy().to_string();
+    let large_stamp = baboon_core::files::FileStamp::of(std::path::Path::new(&large_path));
+    window.update(move |shell, _| {
+        let mut typed = format!("{large}\n");
+        measure("one send of a 1 MB document into the app", 50, || {
+            typed.push('x');
+            shell.files.edits.edited(&typed, &large_path, &large, large_stamp);
+        });
+    });
+
+    let save = format!("{source}\nlet saved = 1");
+    measure("saving a 16 KB file", 20, || {
+        baboon_core::files::write(&save, &file, None).unwrap();
+    });
+    let parent = format!("{path}/src");
+    let mut made = 0;
+    measure("making a file", 20, || {
+        made += 1;
+        baboon_core::files::create(&format!("made{made}.swift"), &parent, false).unwrap();
+    });
+    let dropped: Vec<String> = (1..=5).map(|i| format!("{path}/src/module1/file{i}.swift")).collect();
+    let dropped: Vec<&str> = dropped.iter().map(String::as_str).collect();
+    measure("five files dropped on a terminal, as text", 200, || {
+        std::hint::black_box(baboon_core::terminal_drop::text(&dropped));
+    });
+}
