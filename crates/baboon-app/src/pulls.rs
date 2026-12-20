@@ -241,12 +241,16 @@ impl Shell {
         cx.notify();
     }
 
-    fn pulls_scope(&self) -> Scope {
-        // A project picked and since removed is no scope: the selected one stands in.
-        let picked = self.pulls.project.filter(|id| self.snapshot.project(*id).is_some()).or(self.snapshot.selected_project);
-        match picked.filter(|_| !self.pulls.all) {
-            Some(id) => Scope::Project(id),
-            None => Scope::All,
+    /// The projects the board shows: every one, a project picked, or the one showing. A project
+    /// picked and since removed reads as every project.
+    pub fn pulls_scope(&self) -> Scope {
+        if self.pulls.all {
+            return Scope::All;
+        }
+        match self.pulls.project {
+            Some(id) if self.snapshot.project(id).is_some() => Scope::Project(id),
+            Some(_) => Scope::All,
+            None => self.snapshot.selected_project.map_or(Scope::All, Scope::Project),
         }
     }
 

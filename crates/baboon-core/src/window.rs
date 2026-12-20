@@ -1052,6 +1052,7 @@ mod tests {
             ["Pods", "Repositories", "Git Ops", "Silicon Burn", "Pulse Deck", "Grotto", "Docked Apps"]
         );
         assert_eq!(MainView::ALL.iter().filter(|view| view.has_filter()).count(), 2);
+        assert!(!MainView::SiliconBurn.has_filter(), "Silicon Burn has no filter field");
         assert_eq!(MainView::ALL.iter().filter(|view| view.needs_project()).count(), 4);
         assert_eq!(MainView::from_raw("hologram"), None);
     }

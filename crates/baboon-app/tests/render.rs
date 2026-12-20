@@ -3233,9 +3233,9 @@ fn git_ops_reads_a_repositorys_deploys_and_ships_one_after_asking() {
         shell.menu_bar.section = MainView::GitOps;
         shell.panel_tick(cx);
     });
-    window.until("the panel's read", move |shell| shell.gitops.loading.is_empty());
-    let after = server.asked().len();
-    assert!(after > before, "read again from the panel");
+    // Waited on what the panel asked, not on the loading flag: the read can still be on its
+    // way when the flag first reads empty.
+    window.until("the panel's read", |shell| server.asked().len() > before && shell.gitops.loading.is_empty());
     // Pinned from the panel, the tab says so; nothing comes forward in the window for it.
     window.run(baboon_app::Act::GitOps(GitOpsAct::Pin { repo: "api".into(), pinned: true }));
     window.until("pinned", |shell| shell.repo_is_pinned("api"));
@@ -8925,4 +8925,25 @@ fn the_deck_never_leaves_a_lone_summary_card_on_a_second_row() {
         window.picture(&format!("pulse-rows-{}", width as i32));
         let _ = std::fs::remove_dir_all(&base);
     }
+}
+
+/// Git Ops' board: every project unless one is picked; a picked project since removed reads as
+/// every project.
+#[test]
+fn the_pull_request_board_falls_back_to_every_project_when_its_project_is_gone() {
+    use baboon_core::board::Scope;
+    let snapshot = busy("cursor-dark");
+    let demo = snapshot.projects[0].id;
+    let mut window = Driven::open(1200.0, 800.0, snapshot, |_| {});
+    let scope = |window: &mut Driven| window.read(|shell| shell.pulls_scope());
+    assert_eq!(scope(&mut window), Scope::All, "the board opens on every project");
+    window.update(move |shell, _| {
+        shell.pulls.all = false;
+        shell.pulls.project = Some(demo);
+    });
+    assert_eq!(scope(&mut window), Scope::Project(demo));
+    window.update(|shell, _| shell.pulls.project = Some(uuid::Uuid::from_u128(7)));
+    assert_eq!(scope(&mut window), Scope::All, "a scope whose project is gone reads as every project");
+    window.update(|shell, _| shell.pulls.project = None);
+    assert_eq!(scope(&mut window), Scope::Project(demo), "no project picked: the one showing");
 }

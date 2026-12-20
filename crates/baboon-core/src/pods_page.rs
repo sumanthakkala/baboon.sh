@@ -293,11 +293,11 @@ impl Engine {
     }
 
     pub fn project_scope(&self) -> ProjectScope {
-        ProjectScope::from_raw(self.page_setting("projectScope").unwrap_or(""))
+        ProjectScope::from_raw(self.page_setting("podsScope").unwrap_or(""))
     }
 
     pub fn set_project_scope(&mut self, scope: ProjectScope) -> bool {
-        self.write_page_setting("projectScope", scope.raw())
+        self.write_page_setting("podsScope", scope.raw())
     }
 
     pub fn pods_kind(&self) -> PodKind {

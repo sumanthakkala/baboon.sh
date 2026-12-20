@@ -1,0 +1,225 @@
+{
+  "activeWorkbench": {
+    "pod": {
+      "projectID": "11111111-1111-1111-1111-111111111111",
+      "slug": "demo-63"
+    }
+  },
+  "mainView": "pulseDeck",
+  "openWorkbenches": [
+    {
+      "pod": {
+        "projectID": "11111111-1111-1111-1111-111111111111",
+        "slug": "demo-63"
+      }
+    },
+    {
+      "worktree": {
+        "path": "/Users/someone/Projects/Acme/baboon"
+      }
+    }
+  ],
+  "pods": [
+    {
+      "branch": "demo-50-fix-login",
+      "createdAt": "2026-09-28T02:41:52Z",
+      "id": "22222222-2222-2222-2222-222222222222",
+      "issues": [
+        {
+          "assigneeName": "Someone",
+          "branchName": "demo-50-fix-login",
+          "id": "abc",
+          "identifier": "DEMO-50",
+          "stateColor": "#f2c94c",
+          "stateName": "In Progress",
+          "stateType": "started",
+          "title": "Fix login",
+          "tracker": "linear",
+          "url": "https://linear.app/x/DEMO-50"
+        }
+      ],
+      "name": "Fix the login flow",
+      "pinned": true,
+      "projectID": "11111111-1111-1111-1111-111111111111",
+      "slug": "demo-63"
+    },
+    {
+      "createdAt": "2026-09-28T02:41:52Z",
+      "id": "3F3D0180-92C0-438F-AF0F-36273A45693C",
+      "issues": [],
+      "name": "Review baboon#42",
+      "pinned": false,
+      "projectID": "11111111-1111-1111-1111-111111111111",
+      "review": {
+        "number": 42,
+        "repo": "acme/baboon"
+      },
+      "slug": "review-baboon-42"
+    }
+  ],
+  "projects": [
+    {
+      "copyEnvFiles": true,
+      "createdAt": "2026-09-28T02:41:52Z",
+      "fetchBeforeCreate": true,
+      "id": "11111111-1111-1111-1111-111111111111",
+      "name": "Acme",
+      "repos": [
+        {
+          "baseBranch": "main",
+          "includeByDefault": true,
+          "name": "baboon",
+          "pinned": true,
+          "setupCommand": "npm install"
+        },
+        {
+          "baseBranch": "",
+          "includeByDefault": false,
+          "name": "acme-api",
+          "pinned": false,
+          "setupCommand": ""
+        }
+      ],
+      "rootPath": "/Users/someone/Projects/Acme",
+      "worktreesSuffix": ".worktrees"
+    }
+  ],
+  "selectedProjectID": "11111111-1111-1111-1111-111111111111",
+  "settings": {
+    "adoptedPets": [
+      "octopus"
+    ],
+    "agentAPIEnabled": true,
+    "agentAlertNotify": false,
+    "agentAlertSound": false,
+    "agentAlertSoundName": "Baboon chime",
+    "aiHistoryWindow": 90,
+    "autoCloseOperationLog": true,
+    "awake": {
+      "activateOnLaunch": false,
+      "batteryFloor": 20,
+      "durationMinutes": 0,
+      "keepDisplayAwake": true,
+      "launchDefaultApplied": true,
+      "onlyOnPower": false
+    },
+    "backstagePets": [],
+    "checkForUpdatesOnLaunch": true,
+    "claudeLimitsEnabled": true,
+    "clickOpens": "both",
+    "commitMessageAI": true,
+    "commitMessagePrompt": "Write it short.",
+    "cursorAppPath": "/Applications/Cursor.app",
+    "cursorDarkDefaultApplied": true,
+    "cursorWindowSize": "extraLarge",
+    "deleteBranchOnPodDelete": false,
+    "deleteSessionsOnPodDelete": false,
+    "disabledAIProviders": [
+      "droid"
+    ],
+    "favoriteThemes": [
+      "nord",
+      "ember"
+    ],
+    "gitOpsSidebarWidth": 300,
+    "graphListWidth": 520,
+    "hostedRowOpens": "conversation",
+    "jira": {
+      "auth": "cloud",
+      "baseURL": "https://team.atlassian.net",
+      "email": "someone@example.com"
+    },
+    "launchAtLogin": true,
+    "openTerminalOnLaunch": true,
+    "paletteRecents": [],
+    "petSize": "medium",
+    "petSoundsEnabled": true,
+    "petVolume": 0.45,
+    "petsEnabled": true,
+    "petsReactToPointer": true,
+    "podsScope": "all",
+    "pulseDeck": {
+      "enabled": true,
+      "refreshSeconds": 2,
+      "showClock": true,
+      "showClocksInToolbar": true,
+      "showSeconds": true,
+      "showWeather": true,
+      "use24HourClock": true,
+      "worldTimeZoneIDs": [
+        "Asia/Kolkata"
+      ]
+    },
+    "review": {
+      "acknowledged": [],
+      "addOns": [
+        {
+          "id": "verdict",
+          "onByDefault": true,
+          "text": "When the review is done, post it on GitHub as a review of this pull request: if you found no blocking issues, approve it; if you found any blocking issues, request changes. In both cases, put your findings in the review.",
+          "title": "Post the verdict"
+        }
+      ],
+      "announced": [],
+      "badge": true,
+      "loopByDefault": true,
+      "loops": [],
+      "mode": "mine",
+      "notify": true,
+      "reviewerAction": "ask",
+      "seeded": false,
+      "seen": [],
+      "skills": [],
+      "watch": {
+        "me": true,
+        "people": [],
+        "teams": [],
+        "unassigned": false
+      }
+    },
+    "showInMenuBar": false,
+    "showPetDock": true,
+    "siliconBurnPage": "overview",
+    "terminalBundleID": "com.mitchellh.ghostty",
+    "terminalScrollback": "huge",
+    "terminalWindowSize": "medium",
+    "themeID": "nord",
+    "uiZoom": 1.1,
+    "workbenchSidebarWidth": 360
+  },
+  "workbenchLayouts": [
+    {
+      "layout": {
+        "focused": "814FD3AB-5A19-4380-AE4B-B74C3F737658",
+        "recent": [
+          "814FD3AB-5A19-4380-AE4B-B74C3F737658"
+        ],
+        "root": {
+          "pane": {
+            "_0": {
+              "id": "814FD3AB-5A19-4380-AE4B-B74C3F737658",
+              "page": {
+                "file": {
+                  "path": "/Users/someone/Projects/Acme/baboon.worktrees/baboon.demo-50/README.md"
+                }
+              },
+              "tabs": [
+                {
+                  "file": {
+                    "path": "/Users/someone/Projects/Acme/baboon.worktrees/baboon.demo-50/README.md"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "target": {
+        "pod": {
+          "projectID": "11111111-1111-1111-1111-111111111111",
+          "slug": "demo-63"
+        }
+      }
+    }
+  ]
+}

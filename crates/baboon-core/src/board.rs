@@ -1161,6 +1161,24 @@ pub(crate) mod tests {
         assert_eq!(engine.review_request_counts().0, 2);
     }
 
+    /// The same pull request reachable through two worktrees is one row, and the row is the one
+    /// that knows the pod, whichever worktree is met first.
+    #[test]
+    fn the_same_pull_request_through_two_worktrees_is_one_row() {
+        let (mut engine, _home) = engine("twins", true);
+        let demo = Uuid::parse_str(DEMO).unwrap();
+        let twin = worktree("api", "/p/api.worktrees/api.twin", "feat-1", false);
+        engine.scans.get_mut(&demo).unwrap().worktrees.get_mut("api").unwrap().insert(0, twin);
+        for path in ["/p/api.worktrees/api.twin", "/p/api.worktrees/api.work"] {
+            engine.reviews.pull_request_lists.insert(path.into(), vec![pr(1, PullRequestState::Open, "feat-1", "2026-09-02T00:00:00Z")]);
+        }
+        let board = engine.pull_request_board(Scope::All);
+        let ones: Vec<&Entry> = board.iter().filter(|entry| entry.pr.number == 1).collect();
+        assert_eq!(ones.len(), 1, "one pull request, one row");
+        assert_eq!(ones[0].pod.as_ref().map(|pod| pod.slug.as_str()), Some("work"), "and the row that knows the pod wins");
+        assert_eq!(ones[0].worktree.as_ref().map(|w| w.path.as_str()), Some("/p/api.worktrees/api.work"));
+    }
+
     #[test]
     fn a_review_pod_is_found_for_its_pull_request_and_a_row_knows_where_its_review_happens() {
         let (mut engine, _home) = engine("place", false);
