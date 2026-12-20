@@ -160,6 +160,8 @@ mod tests {
         // Not line editing: the menu's, or nobody's.
         assert_eq!(command("up", NONE), None);
         assert_eq!(command("w", NONE), None);
+        assert_eq!((command("c", NONE), command("v", NONE)), (None, None), "⌘C copies and ⌘V pastes: the menu's");
+        assert_eq!(command("backspace", SHIFT), None);
         // With another modifier the key is not this one.
         assert_eq!(command("left", Held { shift: true, ..NONE }), None);
         assert_eq!(command("backspace", Held { alt: true, ..NONE }), None);

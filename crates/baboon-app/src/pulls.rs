@@ -447,7 +447,7 @@ impl Shell {
                     items.push(MenuItem::Separator);
                     items.push(MenuItem::action(
                         format!("Open {}", worktree.folder_name()),
-                        Act::OpenWorktree { path: worktree.path.clone() },
+                        Act::OpenAround { path: worktree.path.clone() },
                     ));
                 }
                 for issue in &entry.issues {
@@ -761,7 +761,7 @@ fn row(shell: &Shell, row: &PullRow, all_projects: bool, cx: &mut Context<Shell>
             .child(worktree.folder_name())
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.run(Act::OpenWorktree { path: path.clone() }, window, cx)
+                this.run(Act::OpenAround { path: path.clone() }, window, cx)
             }))
             .into_any_element()
     } else {

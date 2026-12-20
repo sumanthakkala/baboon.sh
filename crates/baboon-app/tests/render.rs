@@ -1025,7 +1025,7 @@ fn a_strip_tab_dragged_along_the_strip_moves_and_down_into_the_window_opens_besi
     assert_eq!(open(&mut window), [worktree.clone(), pod.clone()]);
     // The pod's tab let go on the leading half of the first tab goes before it.
     window.hold((300.0, 60.0), &[(280.0, 62.0), (90.0, 60.0)]);
-    assert_eq!(window.read(|shell| shell.tab_drop), Some(0));
+    assert_eq!(window.read(|shell| shell.strip_drag.as_ref().map(|drag| drag.slot())), Some(0));
     window.release((90.0, 60.0));
     assert_eq!(open(&mut window), [pod.clone(), worktree.clone()]);
     assert_eq!(window.read(|shell| shell.selection.workbench.clone()), Some(pod.clone()), "moving a tab selects nothing");
@@ -8946,4 +8946,285 @@ fn the_pull_request_board_falls_back_to_every_project_when_its_project_is_gone()
     assert_eq!(scope(&mut window), Scope::All, "a scope whose project is gone reads as every project");
     window.update(|shell, _| shell.pulls.project = None);
     assert_eq!(scope(&mut window), Scope::Project(demo), "no project picked: the one showing");
+}
+
+/// A menu on screen is the entries it was given: a divider, a greyed entry that does nothing, a
+/// submenu that opens beside it, and a click that runs what an entry says and puts the menu
+/// away. Every act here is a copy, so a click reaches nothing outside the test.
+#[test]
+fn a_menu_on_screen_shows_its_entries_and_a_click_runs_one() {
+    use baboon_app::menu::MenuItem;
+    use baboon_app::Act;
+    let mut window = Driven::open(1200.0, 800.0, busy("cursor-dark"), |_| {});
+    let copy = |what: &str| Act::CopyText(what.into());
+    let items = vec![
+        MenuItem::action("Open", copy("open")),
+        MenuItem::Separator,
+        MenuItem::action("Gone", copy("gone")).enabled(false),
+        MenuItem::submenu("More", vec![MenuItem::action("Inner", copy("inner"))]),
+        MenuItem::action("Delete…", copy("delete")),
+    ];
+    let copied = |window: &mut Driven| window.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    let open = |window: &mut Driven| {
+        let shown = items.clone();
+        window.update(move |shell, cx| shell.open_menu(gpui::point(px(300.0), px(200.0)), shown, cx));
+    };
+    // The rows from the top of the menu: 5 of padding, 24 a row, 9 a divider.
+    let (x, open_y, gone_y, more_y, delete_y) = (340.0, 217.0, 250.0, 274.0, 298.0);
+    let click = |window: &mut Driven, y: f32| {
+        window.click(x, y);
+        window.release((x, y));
+    };
+
+    open(&mut window);
+    window.picture("menu-entries");
+    click(&mut window, open_y);
+    assert_eq!(copied(&mut window).as_deref(), Some("open"));
+    assert!(window.read(|shell| shell.menu.is_none()), "a click puts the menu away");
+
+    open(&mut window);
+    click(&mut window, gone_y);
+    assert_eq!(copied(&mut window).as_deref(), Some("open"), "a greyed entry does nothing");
+    assert!(window.read(|shell| shell.menu.is_some()), "and leaves the menu up");
+
+    window.click(x, more_y);
+    assert_eq!(window.read(|shell| shell.menu.as_ref().and_then(|menu| menu.open)), Some(3), "a press opens the submenu");
+    window.picture("menu-submenu");
+    // Its one row sits beside the submenu's row, level with it.
+    window.click(x + 200.0, more_y);
+    assert_eq!(copied(&mut window).as_deref(), Some("inner"));
+    assert!(window.read(|shell| shell.menu.is_none()));
+
+    open(&mut window);
+    click(&mut window, delete_y);
+    assert_eq!(copied(&mut window).as_deref(), Some("delete"));
+}
+
+/// A worktree's own menu, and the Finder's words wherever a path is shown.
+#[test]
+fn a_worktrees_menu_never_offers_the_main_checkout_for_deletion() {
+    use baboon_app::pod_menu::{self, finder};
+    use baboon_core::models::Worktree;
+    let window = Driven::open(1200.0, 800.0, busy("cursor-dark"), |_| {});
+    let titles = |items: &[baboon_app::menu::MenuItem]| items.iter().map(|item| item.title().to_string()).collect::<Vec<_>>();
+    let tree = |path: &str, branch: &str, is_main: bool| Worktree {
+        repo_name: "api".into(),
+        path: path.into(),
+        head: "abc".into(),
+        branch: Some(branch.into()),
+        is_main,
+        is_locked: false,
+        is_prunable: false,
+        is_repository: true,
+    };
+    let main = tree("/tmp/p/api", "main", true);
+    let member = tree("/tmp/p/api.worktrees/api.demo-1", "me/demo-1", false);
+    let mut window = window;
+    let (main, member) = window.read(move |shell| (titles(&pod_menu::worktree(shell, &main)), titles(&pod_menu::worktree(shell, &member))));
+    assert!(main.contains(&"Copy Branch Name".to_string()) && main.contains(&"Reveal in Finder".to_string()));
+    assert!(!main.contains(&"Delete Worktree…".to_string()), "the main checkout is never offered for deletion: {main:?}");
+    assert_eq!(member.last().map(String::as_str), Some("Delete Worktree…"));
+
+    assert_eq!(titles(&finder("/tmp/p/api/src/main.rs", None)), ["Reveal in Finder", "Copy Path"]);
+    assert_eq!(titles(&finder("/tmp/p/api/src/main.rs", Some("/tmp/p/api"))), ["Reveal in Finder", "Copy Path", "Copy Relative Path"]);
+    assert_eq!(
+        titles(&finder("/elsewhere/main.rs", Some("/tmp/p/api"))),
+        ["Reveal in Finder", "Copy Path"],
+        "no relative form outside the root"
+    );
+    assert_eq!(
+        titles(&finder("/tmp/p/api2/x.rs", Some("/tmp/p/api"))),
+        ["Reveal in Finder", "Copy Path"],
+        "a sibling with a longer name is not inside"
+    );
+}
+
+/// A strip tab dragged along the strip, as in a browser: it rides the pointer, the tab it passes
+/// makes room, and it takes a place once its leading edge passes that tab's middle. A drag begun
+/// on the × moves the tab and closes nothing; the × still closes on a click, and a click on a
+/// tab is still a click.
+#[test]
+fn a_strip_tab_rides_the_pointer_and_the_one_it_passes_makes_room() {
+    let names = ["alpha", "bravo", "charlie"];
+    let targets: Vec<Target> = names.iter().map(|name| Target::Worktree { path: format!("/tmp/p/{name}") }).collect();
+    let opened = targets.clone();
+    let mut window = Driven::open(1400.0, 880.0, busy("cursor-dark"), move |shell| {
+        for target in &opened {
+            shell.selection.activate_workbench(target);
+        }
+    });
+    let open = |window: &mut Driven| window.read(|shell| shell.selection.open.clone());
+    let frames = |window: &mut Driven| {
+        window.settle();
+        window.read(|shell| shell.strip_frames.borrow().iter().map(|b| (f32::from(b.left()), f32::from(b.right()))).collect::<Vec<_>>())
+    };
+    assert_eq!(open(&mut window), targets);
+    let y = 60.0;
+
+    // Charlie's leading edge just past bravo's middle: one place to the left.
+    let tabs = frames(&mut window);
+    let ((_, _), (bravo_l, bravo_r), (charlie_l, charlie_r)) = (tabs[0], tabs[1], tabs[2]);
+    let middle = (charlie_l + charlie_r) / 2.0;
+    let distance = charlie_l - (bravo_l + bravo_r) / 2.0 + 6.0;
+    window.hold((middle, y), &[(middle - 8.0, y), (middle - distance, y)]);
+    let (to, room) = window.read(|shell| {
+        let drag = shell.strip_drag.as_ref().expect("a drag along the strip");
+        (drag.destination(), drag.offset(1))
+    });
+    assert_eq!(to, 1);
+    assert_eq!(room, charlie_r - charlie_l, "bravo moves aside by charlie's width");
+    assert!(window.read(|shell| shell.strip_riding.get()), "the tab itself rides the pointer: no second label");
+    window.picture("strip-drag-room");
+    window.release((middle - distance, y));
+    assert_eq!(open(&mut window), [targets[0].clone(), targets[2].clone(), targets[1].clone()]);
+    assert!(window.read(|shell| !shell.strip_riding.get()));
+
+    // Pressed on alpha's ×, dragged past charlie: moved, and not closed.
+    let tabs = frames(&mut window);
+    let ((alpha_l, alpha_r), (_, next_r)) = (tabs[0], tabs[1]);
+    let close = alpha_r - 16.0;
+    let far = close + (next_r - alpha_r);
+    window.hold((close, y), &[(close + 8.0, y), (far, y)]);
+    window.release((far, y));
+    assert_eq!(open(&mut window), [targets[2].clone(), targets[0].clone(), targets[1].clone()], "moved, and not closed");
+
+    // A click is still a click: it shows the tab and moves nothing.
+    let tabs = frames(&mut window);
+    let (first_l, first_r) = tabs[0];
+    let at = ((first_l + first_r) / 2.0, y);
+    window.click(at.0, at.1);
+    window.release(at);
+    assert_eq!(window.read(|shell| shell.selection.workbench.clone()), Some(targets[2].clone()));
+    assert_eq!(open(&mut window), [targets[2].clone(), targets[0].clone(), targets[1].clone()]);
+
+    // And alpha's × still closes it.
+    let (_, alpha_r) = frames(&mut window)[1];
+    window.click(alpha_r - 16.0, y);
+    window.release((alpha_r - 16.0, y));
+    assert_eq!(open(&mut window), [targets[2].clone(), targets[1].clone()]);
+    let _ = alpha_l;
+
+    // At a zoom the tabs are laid out larger, not drawn larger: the same short drag takes one
+    // place there too.
+    let mut zoomed = busy("cursor-dark");
+    zoomed.zoom = 1.1;
+    let opened = targets.clone();
+    let mut window = Driven::open(1400.0, 880.0, zoomed, move |shell| {
+        for target in &opened {
+            shell.selection.activate_workbench(target);
+        }
+    });
+    let tabs = frames(&mut window);
+    let ((bravo_l, bravo_r), (charlie_l, charlie_r)) = (tabs[1], tabs[2]);
+    let y = 60.0 * 1.1;
+    let middle = (charlie_l + charlie_r) / 2.0;
+    let distance = charlie_l - (bravo_l + bravo_r) / 2.0 + 6.0;
+    window.hold((middle, y), &[(middle - 8.0, y), (middle - distance, y)]);
+    window.release((middle - distance, y));
+    assert_eq!(open(&mut window), [targets[0].clone(), targets[2].clone(), targets[1].clone()], "at 110% too");
+}
+
+/// A repository's row and a pull request's worktree open "around" the folder: a pod's worktree
+/// opens its pod, in whichever project; a folder of a space opens the space; anything else is
+/// a tab of its own, from any project, in the one strip. What is open outside the pods is
+/// listed until its tab is closed.
+#[test]
+fn a_folder_opens_its_pod_or_its_space_and_tabs_from_every_project_share_the_strip() {
+    use baboon_app::Act;
+    let mut snapshot = fixture("cursor-dark", ProjectScope::All);
+    let fix = snapshot.groups[0].pods.iter().find(|pod| pod.slug == "fix-login").cloned().unwrap();
+    let spike = snapshot.groups.iter().flat_map(|group| &group.pods).find(|pod| pod.slug == "spike").cloned().unwrap();
+    let side_main = "/Users/someone/Projects/side/app".to_string();
+    snapshot.worktrees.insert(
+        side_main.clone(),
+        baboon_core::models::Worktree {
+            repo_name: "app".into(),
+            path: side_main.clone(),
+            head: "0123456789abcdef".into(),
+            branch: Some("main".into()),
+            is_main: true,
+            is_locked: false,
+            is_prunable: false,
+            is_repository: true,
+        },
+    );
+    let space = baboon_core::spaces::Space::new("Notes", vec!["/Users/someone/notes".into()], 0.0);
+    let space_id = space.id;
+    snapshot.spaces.push((space, vec![]));
+    let mut window = Driven::open(1400.0, 880.0, snapshot, |_| {});
+    let showing = |window: &mut Driven| window.read(|shell| shell.selection.workbench.clone());
+
+    window.run(Act::OpenAround { path: fix.members[0].worktree.path.clone() });
+    assert_eq!(
+        showing(&mut window),
+        Some(Target::Pod { project_id: fix.project_id, slug: "fix-login".into() }),
+        "a pod's worktree opens its pod"
+    );
+    window.run(Act::OpenAround { path: spike.members[0].worktree.path.clone() });
+    assert_eq!(showing(&mut window), Some(Target::Pod { project_id: spike.project_id, slug: "spike".into() }), "in another project too");
+    window.run(Act::OpenAround { path: side_main.clone() });
+    let side = Target::Worktree { path: side_main.clone() };
+    assert_eq!(showing(&mut window), Some(side.clone()), "a main checkout opens on its own, not as a pod");
+    assert_eq!(window.read(|shell| shell.tab_title(&Target::Worktree { path: "/Users/someone/Projects/side/app".into() })), "app");
+    window.run(Act::OpenAround { path: "/Users/someone/notes/drafts".into() });
+    assert_eq!(showing(&mut window), Some(Target::Space { id: space_id }), "a folder inside a space opens the space");
+    window.run(Act::OpenAround { path: "/tmp/elsewhere/scratch".into() });
+    let stray = Target::Worktree { path: "/tmp/elsewhere/scratch".into() };
+    assert_eq!(showing(&mut window), Some(stray.clone()));
+    assert_eq!(window.read(|shell| shell.tab_title(&stray)), "scratch", "a folder no scan lists is named by its folder");
+    assert_eq!(window.read(|shell| shell.selection.open.len()), 5, "every project's tabs are in the one strip");
+    window.picture("strip-every-project");
+
+    let listed =
+        |window: &mut Driven| window.read(|shell| baboon_app::pods::also_open(shell).into_iter().map(|w| w.path).collect::<Vec<_>>());
+    assert_eq!(
+        listed(&mut window),
+        ["/Users/someone/Projects/side/app", "/tmp/elsewhere/scratch"],
+        "a pod's member is the pod's, not listed"
+    );
+    window.run(Act::CloseTab(side));
+    window.run(Act::CloseTab(stray));
+    assert!(listed(&mut window).is_empty(), "closing the tabs takes them off the list");
+}
+
+/// Opening a page folds nothing: the changes it opens are unfolded, and the other heads stay as
+/// they were. With nothing running and no past sessions, the sidebar has no head for either.
+#[test]
+fn opening_a_page_folds_nothing_and_an_empty_list_has_no_head() {
+    use baboon_app::workbench::sidebar::{fold_key, items, Item};
+    let snapshot = busy("cursor-dark");
+    let target = pod_target(&snapshot);
+    let pod = snapshot.groups[0].pods.iter().find(|pod| pod.slug == "fix-login").cloned().unwrap();
+    let (api, web) = (pod.members[0].worktree.path.clone(), pod.members[1].worktree.path.clone());
+    let opened = target.clone();
+    let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| shell.selection.activate_workbench(&opened));
+    let (files, history, changes) = (fold_key("files", &api), fold_key("history", &api), fold_key("changes", &api));
+    window.update({
+        let (files, history) = (files.clone(), history.clone());
+        move |shell, _| {
+            shell.folds.insert(files);
+            shell.folds.insert(history);
+        }
+    });
+    window.run(baboon_app::Act::Open { page: baboon_core::panes::Page::changes(&api), beside: false });
+    let folds = |window: &mut Driven| window.read(|shell| shell.folds.clone());
+    let now = folds(&mut window);
+    assert!(now.contains(&files) && now.contains(&history), "the file tree and the history stay open");
+    assert!(now.contains(&changes), "the changes it opened are unfolded");
+    window.run(baboon_app::Act::Open { page: baboon_core::panes::Page::file(&format!("{web}/src/index.ts")), beside: false });
+    assert_eq!(folds(&mut window), now, "a file opened elsewhere folds nothing");
+
+    // A worktree where nothing runs and nothing has run: no Running head, no Past Sessions.
+    window.update(move |shell, _| {
+        let snapshot = std::sync::Arc::make_mut(&mut shell.snapshot);
+        snapshot.past.insert(web.clone(), vec![]);
+        snapshot.running.remove(&web);
+    });
+    let quiet = window.read(move |shell| {
+        let worktrees = baboon_app::workbench::worktrees(&shell.snapshot, &target);
+        items(shell, &worktrees[1..])
+    });
+    assert!(!quiet.is_empty(), "the repository itself is listed");
+    assert!(!quiet.iter().any(|item| matches!(item, Item::PastHead { .. })), "no past sessions, no row");
+    assert!(!quiet.iter().any(|item| matches!(item, Item::RunningHead { .. })), "nothing running, no head for it");
 }

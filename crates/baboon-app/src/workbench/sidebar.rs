@@ -217,7 +217,7 @@ pub fn items(shell: &Shell, worktrees: &[Worktree]) -> Vec<Item> {
             out.push(Item::ChangeNote("No package.json with scripts in this worktree".into()));
         }
         // Past sessions, folded by default; no sessions, no row.
-        if let Some(past) = snapshot.past.get(path) {
+        if let Some(past) = snapshot.past.get(path).filter(|past| !past.is_empty()) {
             let open = shell.folds.contains(&fold_key("history", path));
             out.push(Item::PastHead { worktree: worktree.clone(), count: past.len(), open });
             if open {

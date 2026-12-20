@@ -248,7 +248,7 @@ pub(crate) fn worktree_row(shell: &Shell, worktree: &Worktree, show_repo: bool, 
             ),
         )
         .child(trailing)
-        .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenWorktree { path: open.clone() }, window, cx)))
+        .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenAround { path: open.clone() }, window, cx)))
         .on_mouse_down(
             gpui::MouseButton::Right,
             cx.listener(move |this, _, window, cx| {

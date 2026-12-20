@@ -51,10 +51,16 @@ pub struct Label {
     ink: Hsla,
     fill: Hsla,
     edge: Hsla,
+    /// Set while what is dragged is drawn riding the pointer itself (a strip tab along the
+    /// strip): the label would be a second copy of it.
+    hidden: Option<std::rc::Rc<std::cell::Cell<bool>>>,
 }
 
 impl Render for Label {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        if self.hidden.as_ref().is_some_and(|hidden| hidden.get()) {
+            return div();
+        }
         // Beside the pointer, not under it, so the zone it is over stays in view.
         div().pl(self.at.x + px(12.0)).pt(self.at.y + px(10.0)).child(
             div()
@@ -93,7 +99,21 @@ pub fn label(palette: &Palette) -> impl Fn(&str, &'static str, &mut App) -> gpui
     let (ink, fill, edge) = (palette.text(), palette.editor, palette.primary(0.2));
     move |title: &str, glyph: &'static str, cx: &mut App| {
         let title = SharedString::from(title.to_string());
-        cx.new(|_| Label { title, glyph, at: Point::default(), ink, fill, edge })
+        cx.new(|_| Label { title, glyph, at: Point::default(), ink, fill, edge, hidden: None })
+    }
+}
+
+/// The label for something that is drawn riding the pointer for part of its drag: it stands
+/// aside while `hidden` is set.
+pub fn label_unless(
+    palette: &Palette,
+    hidden: std::rc::Rc<std::cell::Cell<bool>>,
+) -> impl Fn(&str, &'static str, &mut App) -> gpui::Entity<Label> + 'static {
+    let (ink, fill, edge) = (palette.text(), palette.editor, palette.primary(0.2));
+    move |title: &str, glyph: &'static str, cx: &mut App| {
+        let title = SharedString::from(title.to_string());
+        let hidden = Some(hidden.clone());
+        cx.new(|_| Label { title, glyph, at: Point::default(), ink, fill, edge, hidden })
     }
 }
 

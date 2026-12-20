@@ -105,6 +105,11 @@ pub enum Act {
     OpenWorktree {
         path: String,
     },
+    /// The tab for a folder: the pod its worktree is in, else the space it is a folder of,
+    /// else the worktree alone. What a repository's row and a pull request's worktree open.
+    OpenAround {
+        path: String,
+    },
     /// Goes to what an agent did: its tab, its conversation. Seeing it clears the mark.
     OpenAttention(String),
     Session(crate::session_acts::SessionAct),
@@ -529,8 +534,14 @@ pub struct Shell {
     pub terminals: Option<baboon_server::api::TerminalChoices>,
     /// The column (none: the unsplit window) and half a dragged strip tab is over.
     pub column_drop: Option<(Option<Uuid>, bool)>,
-    /// The slot of the strip a dragged tab is over.
-    pub tab_drop: Option<usize>,
+    /// A strip tab dragged along the strip: where it rides and where it would land.
+    pub strip_drag: Option<crate::tabstrip::StripDrag>,
+    /// Where each strip tab was drawn last, in the strip's order: what a drag measures from.
+    pub strip_frames: std::rc::Rc<std::cell::RefCell<Vec<gpui::Bounds<Pixels>>>>,
+    /// Where the last press on a strip tab was, across: how far a drag has come.
+    pub strip_press: Option<Pixels>,
+    /// Set while a strip tab rides the pointer along the strip, which hides its label.
+    pub strip_riding: std::rc::Rc<std::cell::Cell<bool>>,
     /// The pane and zone a dragged page is over.
     pub pane_drop: Option<(Uuid, baboon_core::panes::DropZone)>,
     /// The unsaved files the app is asking about before it quits.
@@ -697,7 +708,10 @@ impl Shell {
             pulse: crate::pulse::PulseView::default(),
             terminals: None,
             column_drop: None,
-            tab_drop: None,
+            strip_drag: None,
+            strip_frames: Default::default(),
+            strip_press: None,
+            strip_riding: Default::default(),
             pane_drop: None,
             quit_prompt: None,
             quit_allowed: false,
@@ -1145,6 +1159,28 @@ impl Shell {
         self.snapshot.groups.iter().filter(|group| group.project.id == project).flat_map(|group| &group.pods).find(|pod| pod.slug == slug)
     }
 
+    /// The tab for a folder, from what is on screen: the pod one of whose worktrees it is, in
+    /// any project; else, with the Grotto on, the space it is a folder of (or inside); else the
+    /// worktree alone. Paths are matched as the scan wrote them: nothing here reads the disk.
+    pub fn target_around(&self, path: &str) -> Target {
+        let pod = self
+            .snapshot
+            .groups
+            .iter()
+            .flat_map(|group| &group.pods)
+            .find(|pod| pod.members.iter().any(|member| member.worktree.path == path));
+        if let Some(pod) = pod {
+            return Target::Pod { project_id: pod.project_id, slug: pod.slug.clone() };
+        }
+        let inside = |folder: &String| path == folder || path.starts_with(&format!("{folder}/"));
+        if self.selection.available.contains(&baboon_core::window::MainView::Grotto) {
+            if let Some((space, _)) = self.snapshot.spaces.iter().find(|(space, _)| space.folders.iter().any(inside)) {
+                return Target::Space { id: space.id };
+            }
+        }
+        Target::Worktree { path: path.to_string() }
+    }
+
     /// What a tab says: the pod's name, or the folder's.
     pub fn tab_title(&self, target: &Target) -> String {
         match target {
@@ -1181,6 +1217,7 @@ impl Shell {
                     | Act::SelectTab(_)
                     | Act::OpenPod { .. }
                     | Act::OpenWorktree { .. }
+                    | Act::OpenAround { .. }
                     | Act::OpenAttention(_)
                     | Act::ShowPage(_)
                     | Act::StepTab(_)
@@ -1236,7 +1273,12 @@ impl Shell {
             }
             Act::Open { page, beside } => {
                 match &page {
-                    Page::Changes { path } => self.load_changes(path, cx),
+                    // The changes opened are unfolded in the sidebar, as their head's own click
+                    // would; nothing else is folded or unfolded by opening a page.
+                    Page::Changes { path } => {
+                        self.folds.insert(crate::workbench::sidebar::fold_key("changes", path));
+                        self.load_changes(path, cx)
+                    }
                     Page::File { path } => self.load_file(path, cx),
                     Page::Graph { path } => self.load_graph(path, cx),
                     _ => {}
@@ -1784,6 +1826,11 @@ impl Shell {
             }
             Act::OpenWorktree { path } => {
                 self.selection.activate_workbench(&Target::Worktree { path });
+                self.keep_selection();
+            }
+            Act::OpenAround { path } => {
+                let target = self.target_around(&path);
+                self.selection.activate_workbench(&target);
                 self.keep_selection();
             }
             Act::OpenAttention(session) => self.open_attention(session, cx),

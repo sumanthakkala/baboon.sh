@@ -239,7 +239,7 @@ pub fn pod(shell: &Shell, pod: &Pod) -> Vec<MenuItem> {
 /// One worktree on its own: a row of the Repositories page.
 pub fn worktree(shell: &Shell, worktree: &Worktree) -> Vec<MenuItem> {
     let path = worktree.path.clone();
-    let mut items = vec![MenuItem::action("Open Workbench", Act::OpenWorktree { path: path.clone() }), MenuItem::Separator];
+    let mut items = vec![MenuItem::action("Open Workbench", Act::OpenAround { path: path.clone() }), MenuItem::Separator];
     items.extend(window_entries(shell, std::slice::from_ref(&path), true));
     items.push(MenuItem::Separator);
     items.push(MenuItem::action("Reveal in Finder", Act::RevealInFinder(path.clone())));

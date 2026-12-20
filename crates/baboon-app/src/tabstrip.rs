@@ -58,34 +58,17 @@ pub fn strip(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             .pr(pt(12.0))
             .on_click(cx.listener(|this, _, window, cx| this.run(Act::ShowAll, window, cx))),
     );
-    let dropping = shell.tab_drop.filter(|_| cx.has_active_drag());
     let count = shell.selection.open.len();
-    let label = std::rc::Rc::new(crate::pane_drag::label(palette));
-    // A tab dragged along the strip: before a tab over its leading half, after it over the other.
-    let hears = |element: gpui::Stateful<Div>, index: Option<usize>, cx: &mut Context<Shell>| {
-        element
-            .on_drag_move::<DraggedTab>(cx.listener(move |this, event: &gpui::DragMoveEvent<DraggedTab>, _, cx| {
-                let next = match (crate::columns::half(event.bounds, event.event.position), index) {
-                    (Some(leading), Some(index)) => Some(if leading { index } else { index + 1 }),
-                    (Some(_), None) => Some(count),
-                    // Each part of the strip speaks for itself; the well past the last tab is
-                    // as tall as the strip, and clears the mark once the pointer is above or
-                    // below it.
-                    (None, None) if event.event.position.y < event.bounds.top() || event.event.position.y >= event.bounds.bottom() => None,
-                    (None, _) => return,
-                };
-                if this.tab_drop != next {
-                    this.tab_drop = next;
-                    cx.notify();
-                }
-            }))
-            .on_drop(cx.listener(|this, dragged: &DraggedTab, window, cx| {
-                if let Some(slot) = this.tab_drop.take() {
-                    let target = dragged.target.clone();
-                    this.run(Act::Column(crate::columns::ColumnAct::MoveTab { target, slot }), window, cx);
-                }
-            }))
-    };
+    // A drag along the strip, while one is under way: the tabs are drawn where it puts them.
+    let riding = shell.strip_drag.as_ref().filter(|_| cx.has_active_drag());
+    shell.strip_riding.set(riding.is_some());
+    let label = std::rc::Rc::new(crate::pane_drag::label_unless(palette, shell.strip_riding.clone()));
+    let mut tabs = div().relative().flex().flex_none().h_full();
+    // The room the others have made, drawn as a tab's ground, where the dragged one lands.
+    if let Some(drag) = riding {
+        let (at, width) = drag.gap();
+        tabs = tabs.child(div().absolute().top_0().left(px(at)).w(px(width)).h_full().bg(well).border_b_1().border_color(rule));
+    }
     for (index, target) in shell.selection.open.iter().enumerate() {
         let selected = active.as_ref() == Some(target);
         let (glyph, dashed) = match target {
@@ -101,15 +84,18 @@ pub fn strip(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             && shell.wants_attention(crate::workbench::worktrees(&shell.snapshot, target).iter().map(|worktree| &worktree.path));
         let dragged = DraggedTab { target: target.clone(), title: title.clone(), glyph };
         let make = label.clone();
-        row = row.child(
-            hears(
-                tab(SharedString::from(format!("tab-{index}")), glyph, title, selected, dashed)
-                    .when(marked, |this| crate::motion::tab_halo(this.child(crate::motion::mark(shell)), shell, 7.0)),
-                Some(index),
-                cx,
-            )
+        let element = tab(SharedString::from(format!("tab-{index}")), glyph, title, selected, dashed)
+            .when(marked, |this| crate::motion::tab_halo(this.child(crate::motion::mark(shell)), shell, 7.0))
+            .when_some(riding.filter(|drag| drag.from != index).map(|drag| drag.offset(index)), |this, offset| this.left(px(offset)))
             .on_drag(dragged, move |dragged: &DraggedTab, _, _, cx| make(&dragged.title, dragged.glyph, cx))
-            .when(dropping == Some(index), |this| this.child(crate::pane_drag::insertion_bar(palette)))
+            // Where a drag is measured from.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &gpui::MouseDownEvent, _, _| {
+                    this.strip_press = Some(event.position.x);
+                    this.strip_drag = None;
+                }),
+            )
             .on_click(cx.listener(move |this, _, window, cx| this.run(Act::SelectTab(select.clone()), window, cx)))
             // A middle click closes a tab, as in a browser.
             .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.run(Act::CloseTab(middle.clone()), window, cx)))
@@ -136,20 +122,72 @@ pub fn strip(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                         cx.stop_propagation();
                         this.run(Act::CloseTab(close.clone()), window, cx)
                     })),
-            ),
-        );
+            );
+        // The dragged tab floats over the others it passes, on a ground of its own: a tab's own
+        // is see-through (the one showing has none, being cut out of the well).
+        tabs = match riding.filter(|drag| drag.from == index) {
+            Some(drag) => tabs.child(gpui::deferred(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_none()
+                    .h_full()
+                    .left(px(drag.translation))
+                    .rounded_t(pt(7.0))
+                    .bg(palette.background.first().copied().unwrap_or(gpui::black()))
+                    .shadow_md()
+                    .child(element),
+            )),
+            None => tabs.child(element),
+        };
     }
+    let frames = shell.strip_frames.clone();
+    let tabs = tabs.on_children_prepainted(move |bounds, _, _| {
+        // The ground of the gap, when there is one, is the first child and not a tab.
+        let skip = bounds.len().saturating_sub(count);
+        *frames.borrow_mut() = bounds[skip..].to_vec();
+    });
+    row = row.child(tabs);
     // The well runs on to the window's edge, so the rule along its foot is never cut short.
-    row.child(
-        hears(div().id("tab-strip-end"), None, cx)
-            .relative()
-            .flex_1()
-            .h_full()
-            .bg(well)
-            .border_b_1()
-            .border_color(rule)
-            .when(dropping == Some(count), |this| this.child(crate::pane_drag::insertion_bar(palette))),
-    )
+    let row = row.child(div().id("tab-strip-end").flex_1().h_full().bg(well).border_b_1().border_color(rule));
+    // A tab dragged along the strip rides the pointer; dragged off it, down into the window,
+    // the tabs settle back and the window's columns take the drag.
+    row.on_drag_move::<DraggedTab>(cx.listener(move |this, event: &gpui::DragMoveEvent<DraggedTab>, _, cx| {
+        let at = event.event.position;
+        let on_strip = at.y >= event.bounds.top() && at.y < event.bounds.bottom();
+        if !on_strip {
+            if this.strip_drag.take().is_some() {
+                cx.notify();
+            }
+            return;
+        }
+        let target = event.drag(cx).target.clone();
+        if this.strip_drag.as_ref().is_none_or(|drag| drag.target != target) {
+            let Some(from) = this.selection.open.iter().position(|open| *open == target) else { return };
+            let frames: Vec<(f32, f32)> = this.strip_frames.borrow().iter().map(|b| (f32::from(b.left()), f32::from(b.right()))).collect();
+            // A press not seen (it began elsewhere): measured from the tab's middle.
+            if this.strip_press.is_none() {
+                this.strip_press = frames.get(from).map(|(l, r)| px((l + r) / 2.0));
+            }
+            this.strip_drag = StripDrag::new(target, from, frames);
+        }
+        let press = this.strip_press.unwrap_or(at.x);
+        if let Some(drag) = this.strip_drag.as_mut() {
+            let before = drag.translation;
+            drag.move_by(f32::from(at.x - press));
+            if drag.translation != before || this.column_drop.is_some() {
+                this.column_drop = None;
+                cx.notify();
+            }
+        }
+    }))
+    .on_drop(cx.listener(|this, dragged: &DraggedTab, window, cx| {
+        if let Some(drag) = this.strip_drag.take().filter(|drag| drag.target == dragged.target) {
+            let slot = drag.slot();
+            this.run(Act::Column(crate::columns::ColumnAct::MoveTab { target: drag.target, slot }), window, cx);
+        }
+        cx.notify();
+    }))
 }
 
 /// A tab's right-click: beside, its column, closing — this one, the others, all — where it is
@@ -242,4 +280,138 @@ pub fn help(shell: &Shell, target: &Target, attention: bool) -> String {
         lines.push(live);
     }
     lines.join("\n")
+}
+
+/// A tab dragged along the strip, as in a browser: it rides the pointer, the tabs it passes
+/// ease aside to make room where it will land, and the move is made on release. The frames are
+/// the ones the tabs stood in when the drag began; what is drawn shifted is measured from them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StripDrag {
+    pub target: Target,
+    /// Where it was in the strip.
+    pub from: usize,
+    /// Every tab's left and right edge when the drag began, in the strip's order.
+    pub frames: Vec<(f32, f32)>,
+    /// How far it has been dragged, kept within the tabs.
+    pub translation: f32,
+}
+
+impl StripDrag {
+    pub fn new(target: Target, from: usize, frames: Vec<(f32, f32)>) -> Option<StripDrag> {
+        (from < frames.len()).then_some(StripDrag { target, from, frames, translation: 0.0 })
+    }
+
+    fn start(&self) -> (f32, f32) {
+        self.frames[self.from]
+    }
+
+    pub fn width(&self) -> f32 {
+        let (left, right) = self.start();
+        right - left
+    }
+
+    /// Dragged `dx` from where it was pressed: never past the first tab's left edge or the last
+    /// one's right.
+    pub fn move_by(&mut self, dx: f32) {
+        let (left, right) = self.start();
+        let first = self.frames.iter().map(|frame| frame.0).fold(f32::INFINITY, f32::min);
+        let last = self.frames.iter().map(|frame| frame.1).fold(f32::NEG_INFINITY, f32::max);
+        self.translation = dx.max(first - left).min(last - right);
+    }
+
+    /// Its index among the other tabs where it would land. It changes places with a tab as soon
+    /// as its edge going that way passes that tab's middle, as in a browser: waiting for the
+    /// middles to cross would take a whole tab's width of dragging.
+    pub fn destination(&self) -> usize {
+        let (left, right) = self.start();
+        let (left, right) = (left + self.translation, right + self.translation);
+        self.frames
+            .iter()
+            .enumerate()
+            .filter(|(index, (l, r))| {
+                let middle = (l + r) / 2.0;
+                match index.cmp(&self.from) {
+                    std::cmp::Ordering::Less => middle <= left,
+                    std::cmp::Ordering::Greater => middle < right,
+                    std::cmp::Ordering::Equal => false,
+                }
+            })
+            .count()
+    }
+
+    /// The slot of the strip to let it go at (the count of tabs before the gap, itself
+    /// included when it lands after where it was), as `ColumnAct::MoveTab` takes it.
+    pub fn slot(&self) -> usize {
+        let to = self.destination();
+        if to > self.from {
+            to + 1
+        } else {
+            to
+        }
+    }
+
+    /// How far a tab is drawn from its place: the dragged one by the drag, one it has passed by
+    /// the dragged one's width, back the way it came.
+    pub fn offset(&self, index: usize) -> f32 {
+        if index == self.from {
+            return self.translation;
+        }
+        let to = self.destination();
+        let among = if index > self.from { index - 1 } else { index };
+        if index > self.from && among < to {
+            -self.width()
+        } else if index < self.from && among >= to {
+            self.width()
+        } else {
+            0.0
+        }
+    }
+
+    /// The room the others have made, from the first tab's left edge: where it lands.
+    pub fn gap(&self) -> (f32, f32) {
+        let to = self.destination();
+        let before: f32 = self.frames.iter().enumerate().filter(|(index, _)| *index != self.from).take(to).map(|(_, (l, r))| r - l).sum();
+        (before, self.width())
+    }
+}
+
+#[cfg(test)]
+mod drag_tests {
+    use super::*;
+
+    fn drag(from: usize) -> StripDrag {
+        // Three tabs, 100, 120 and 80 wide, from x = 10.
+        StripDrag::new(Target::Worktree { path: "/w".into() }, from, vec![(10.0, 110.0), (110.0, 230.0), (230.0, 310.0)]).unwrap()
+    }
+
+    #[test]
+    fn a_tab_takes_a_place_once_its_leading_edge_passes_the_middle() {
+        let mut third = drag(2);
+        // Its left edge at 230; the second tab's middle is 170.
+        third.move_by(-60.0);
+        assert_eq!((third.destination(), third.slot()), (2, 2), "on the middle, not past it: it stays");
+        third.move_by(-61.0);
+        assert_eq!((third.destination(), third.slot()), (1, 1), "past it: one place to the left");
+        assert_eq!(third.offset(1), 80.0, "the tab it passed makes room, its own width over");
+        assert_eq!((third.offset(0), third.offset(2)), (0.0, -61.0));
+        assert_eq!(third.gap(), (100.0, 80.0), "the room is after the first tab");
+
+        let mut first = drag(0);
+        first.move_by(61.0);
+        assert_eq!(first.destination(), 1, "its right edge, 171, passed the second's middle");
+        assert_eq!(first.slot(), 2, "let go, it lands after the second tab");
+        assert_eq!(first.offset(1), -100.0);
+        assert_eq!(first.gap(), (120.0, 100.0));
+    }
+
+    #[test]
+    fn a_drag_is_kept_within_the_tabs() {
+        let mut first = drag(0);
+        first.move_by(-500.0);
+        assert_eq!(first.translation, 0.0);
+        first.move_by(500.0);
+        assert_eq!(first.translation, 200.0, "its right edge at the last tab's");
+        assert_eq!((first.destination(), first.slot()), (2, 3));
+        assert!(StripDrag::new(Target::Worktree { path: "/w".into() }, 3, vec![]).is_none());
+    }
 }

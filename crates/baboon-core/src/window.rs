@@ -1056,6 +1056,18 @@ mod tests {
         assert_eq!(MainView::ALL.iter().filter(|view| view.needs_project()).count(), 4);
         assert_eq!(MainView::from_raw("hologram"), None);
     }
+    /// A restored tab shows only when it is still open: an active tab missing from the strip is
+    /// the All tab.
+    #[test]
+    fn a_restored_tab_only_shows_when_it_is_still_open() {
+        let mut extra = Map::new();
+        extra.insert("openWorkbenches".into(), json!([{ "worktree": { "path": "/tmp/p/a" } }]));
+        extra.insert("activeWorkbench".into(), json!({ "worktree": { "path": "/tmp/p/gone" } }));
+        let window = Window::from_state(&extra, MainView::ALL.to_vec(), &[]);
+        assert_eq!(window.open, [Target::Worktree { path: "/tmp/p/a".into() }]);
+        assert_eq!(window.workbench, None, "an active tab not in the strip is ignored");
+    }
+
     #[test]
     fn the_zoom_steps_from_the_nearest_size_and_stays_in_range() {
         assert_eq!(zoom_stepped(1.0, 1), 1.1);
