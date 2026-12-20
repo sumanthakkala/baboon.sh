@@ -484,7 +484,8 @@ pub struct Shell {
     /// The explorer's icon theme, when the app was built with it.
     pub file_icons: Option<crate::files::FileIcons>,
     /// The sidebar's rows, scrolled by hand and, once, to a file that was just revealed.
-    pub sidebar_scroll: gpui::ScrollHandle,
+    /// Each tab's sidebar list, by what the tab is open on.
+    pub sidebar_lists: std::cell::RefCell<std::collections::HashMap<Target, crate::workbench::sidebar::SidebarList>>,
     /// The file whose row the sidebar goes to the next time it is there to go to.
     pub sidebar_reveal: std::cell::RefCell<Option<String>>,
     /// A screen per hosted terminal, kept while the terminal lives.
@@ -706,7 +707,7 @@ impl Shell {
             pulls: crate::pulls::PullsView { all: true, ..Default::default() },
             faces: crate::pulls::Faces::default(),
             file_icons: None,
-            sidebar_scroll: gpui::ScrollHandle::new(),
+            sidebar_lists: Default::default(),
             sidebar_reveal: std::cell::RefCell::new(None),
             grotto: crate::grotto::GrottoView::default(),
             routines: crate::routines::RoutinesView::default(),

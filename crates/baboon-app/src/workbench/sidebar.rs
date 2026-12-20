@@ -142,6 +142,78 @@ pub enum Item {
     Live(Worktree, LiveItem),
 }
 
+/// What a row is, said so that the same row says it again on the next pass however its
+/// contents moved: the list keeps the heights of rows off screen by these, and only a row
+/// whose key is new is measured.
+pub fn item_key(item: &Item) -> String {
+    match item {
+        Item::SectionHead(worktree) => format!("head:{}", worktree.path),
+        Item::Graph(worktree) => format!("graph:{}", worktree.path),
+        Item::Pull(pull) => format!("pull:{}", pull.url),
+        Item::Spinoff { project, slug, .. } => format!("spinoff:{project}:{slug}"),
+        Item::ChangesHead { worktree, .. } => format!("changes:{}", worktree.path),
+        Item::ChangeGroup { worktree, side, .. } => format!("group:{worktree}:{side:?}"),
+        Item::ChangeFolder { worktree, path, .. } => format!("change-folder:{}:{path}", worktree.path),
+        Item::ChangeFile { worktree, file, side, tree, .. } => format!("change:{}:{side:?}:{tree}:{}", worktree.path, file.path),
+        Item::ChangeNote(note) => format!("change-note:{note}"),
+        Item::FilesHead { worktree, .. } => format!("files:{}", worktree.path),
+        Item::FileRow { row, .. } => format!("file:{}", row.entry.path),
+        Item::FileNote(note) => format!("file-note:{note}"),
+        Item::NewEntry { level, directory } => format!("new-entry:{level}:{directory}"),
+        Item::ScriptsHead { worktree, .. } => format!("scripts:{}", worktree.path),
+        Item::ScriptPackage { package, .. } => format!("package:{}", package.directory),
+        Item::Script { package, script, .. } => format!("script:{}:{}", package.directory, script.name),
+        Item::PastHead { worktree, .. } => format!("past:{}", worktree.path),
+        Item::PastSession(worktree, session) => format!("past-session:{}:{}", worktree.path, session.id()),
+        Item::PastMore { worktree, .. } => format!("past-more:{}", worktree.path),
+        Item::RunningHead { worktree, hosted, .. } => format!("running:{}:{hosted}", worktree.path),
+        Item::Live(worktree, item) => format!("live:{}:{}", worktree.path, item.id),
+    }
+}
+
+/// One sidebar's list: only the rows on screen are built and laid out, the rest kept as the
+/// heights they had, so a tree of a thousand files open costs a frame what the thirty on show
+/// do. Each tab's sidebar has its own, so two columns on two pods scroll apart.
+pub struct SidebarList {
+    pub state: gpui::ListState,
+    keys: Vec<String>,
+    rows: std::rc::Rc<Rows>,
+}
+
+/// What the rows on screen are built from, made once a pass.
+struct Rows {
+    items: Vec<Item>,
+    showing: Page,
+    now: f64,
+}
+
+impl SidebarList {
+    fn new() -> SidebarList {
+        SidebarList {
+            state: gpui::ListState::new(0, gpui::ListAlignment::Top, px(400.0)),
+            keys: Vec::new(),
+            rows: std::rc::Rc::new(Rows { items: Vec::new(), showing: Page::Overview, now: 0.0 }),
+        }
+    }
+
+    /// Where the row with this key is in the list, as last drawn.
+    pub fn position(&self, key: &str) -> Option<usize> {
+        self.keys.iter().position(|one| one == key)
+    }
+
+    /// Puts this pass's rows in place of the last pass's, telling the list only where they
+    /// differ. The last of the list is the room under the rows.
+    fn set(&mut self, items: Vec<Item>, showing: Page, now: f64) {
+        let mut keys: Vec<String> = items.iter().map(item_key).collect();
+        keys.push("end".into());
+        if let Some((range, count)) = crate::conversation::splice(&self.keys, &keys) {
+            self.state.splice(range, count);
+        }
+        self.keys = keys;
+        self.rows = std::rc::Rc::new(Rows { items, showing, now });
+    }
+}
+
 /// The whole list, in order, from the snapshot and what is folded.
 pub fn items(shell: &Shell, worktrees: &[Worktree]) -> Vec<Item> {
     let snapshot = &shell.snapshot;
@@ -669,27 +741,44 @@ pub fn sidebar(shell: &Shell, target: &Target, worktrees: &[Worktree], width: f3
     )
     .on_click(cx.listener(|this, _, window, cx| this.run(Act::Open { page: Page::Overview, beside: false }, window, cx)));
 
-    let mut list = div()
-        .id("sidebar-rows")
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .track_scroll(&shell.sidebar_scroll)
-        .px(pt(8.0))
-        .pb(pt(30.0));
+    let items = items(shell, worktrees);
     // A file just revealed: once its row is among the rows, the list goes to it, once.
     let wanted = shell.sidebar_reveal.borrow().clone();
-    for (index, item) in items(shell, worktrees).into_iter().enumerate() {
-        if let (Some(wanted), Item::FileRow { row, .. }) = (&wanted, &item) {
-            if row.entry.path == *wanted {
-                shell.sidebar_scroll.scroll_to_item(index);
-                shell.sidebar_reveal.borrow_mut().take();
-            }
+    let revealed =
+        wanted.and_then(|wanted| items.iter().position(|item| matches!(item, Item::FileRow { row, .. } if row.entry.path == wanted)));
+    let state = {
+        let mut lists = shell.sidebar_lists.borrow_mut();
+        if lists.len() > 32 && !lists.contains_key(target) {
+            lists.clear();
         }
-        list = list.child(item_row(shell, &showing, item, index, now, cx));
+        let sidebar = lists.entry(target.clone()).or_insert_with(SidebarList::new);
+        sidebar.set(items, showing.clone(), now);
+        sidebar.state.clone()
+    };
+    if let Some(index) = revealed {
+        // A row already drawn inside the list stays where it is; any other is brought to a
+        // few rows under the top. By index: rows just added have no height yet to scroll by.
+        let viewport = state.viewport_bounds();
+        let shown = state.bounds_for_item(index).is_some_and(|row| row.top() >= viewport.top() && row.bottom() <= viewport.bottom());
+        if !shown {
+            state.scroll_to(gpui::ListOffset { item_ix: index.saturating_sub(3), offset_in_item: px(0.0) });
+        }
+        shell.sidebar_reveal.borrow_mut().take();
     }
+    let key = target.clone();
+    let rows = gpui::list(
+        state,
+        cx.processor(move |shell: &mut Shell, index: usize, _window, cx| {
+            let rows = shell.sidebar_lists.borrow().get(&key).map(|list| list.rows.clone());
+            let Some(rows) = rows else { return div().into_any_element() };
+            match rows.items.get(index) {
+                Some(item) => div().px(pt(8.0)).child(item_row(shell, &rows.showing, item.clone(), index, rows.now, cx)).into_any_element(),
+                None => div().h(pt(30.0)).into_any_element(),
+            }
+        }),
+    )
+    .size_full();
+    let mut list = div().id("sidebar-rows").flex().flex_col().flex_1().min_h_0().child(rows);
     if worktrees.is_empty() {
         list = list.child(
             div()

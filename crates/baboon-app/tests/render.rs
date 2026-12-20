@@ -2279,7 +2279,13 @@ fn a_file_opened_from_elsewhere_is_shown_where_it_lives_in_the_tree() {
         baboon_app::files::tree_rows(&shell.files, &at).unwrap_or_default().iter().map(|row| row.entry.path.clone()).collect::<Vec<_>>()
     });
     assert!(rows.contains(&file), "the file has a row");
-    assert!(window.read(|shell| shell.sidebar_scroll.offset().y) < gpui::px(0.0), "and the list scrolled down to it");
+    let (top, index) = window.read(move |shell| {
+        let lists = shell.sidebar_lists.borrow();
+        let list = lists.values().next().unwrap();
+        let index = list.position(&format!("file:{file}")).expect("the file's row is in the list");
+        (list.state.logical_scroll_top().item_ix, index)
+    });
+    assert!(top > 0 && top <= index && index < top + 40, "and the list scrolled down to it: row {index} under a top of {top}");
     window.picture("file-revealed");
 
     // A terminal's link opens beside its pane; a file outside the tab's folders just opens.
@@ -9897,4 +9903,50 @@ fn probe_editing_costs() {
     measure("five files dropped on a terminal, as text", 200, || {
         std::hint::black_box(baboon_core::terminal_drop::text(&dropped));
     });
+}
+
+/// The sidebar builds only the rows on screen: a folder of a thousand files open lays out the
+/// rows that show and keeps the rest unmeasured until they are scrolled to, so a frame costs
+/// what thirty rows do.
+#[test]
+fn a_long_file_tree_lays_out_only_the_rows_on_screen() {
+    let folder = repository("long-tree");
+    std::fs::create_dir_all(folder.join("many")).unwrap();
+    for file in 0..1000 {
+        std::fs::write(folder.join(format!("many/file{file:04}.txt")), "x\n").unwrap();
+    }
+    let (snapshot, target, path) = on_repository("cursor-dark", &folder);
+    let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+    window.run(baboon_app::Act::ToggleFiles { path: path.clone() });
+    let at = path.clone();
+    window.until("the tree", move |shell| shell.files.listings.contains_key(&at));
+    let many = format!("{path}/many");
+    window.run(baboon_app::Act::ToggleFolder { worktree: path.clone(), folder: many.clone() });
+    let at = many.clone();
+    window.until("the folder", move |shell| shell.files.listings.contains_key(&at));
+    window.settle();
+    let key = |index: usize| format!("file:{many}/file{index:04}.txt");
+    let (first, last) = (key(0), key(999));
+    let (first, last, measured) = window.read(move |shell| {
+        let lists = shell.sidebar_lists.borrow();
+        let list = lists.values().next().unwrap();
+        let (first, last) = (list.position(&first).unwrap(), list.position(&last).unwrap());
+        (first, last, (list.state.bounds_for_item(first).is_some(), list.state.bounds_for_item(last).is_some()))
+    });
+    assert!(last > first + 900, "a thousand rows in the list");
+    assert_eq!(measured, (true, false), "the first file's row is laid out, the thousandth is not");
+
+    // Revealing the last file scrolls the list to it, and then it is laid out.
+    let file = format!("{many}/file0999.txt");
+    window.run(baboon_app::Act::RevealFile { path: file.clone(), beside: false });
+    window.until("the sidebar to go to the row", |shell| shell.sidebar_reveal.borrow().is_none());
+    window.settle();
+    let shown = window.read(move |shell| {
+        let lists = shell.sidebar_lists.borrow();
+        let list = lists.values().next().unwrap();
+        let viewport = list.state.viewport_bounds();
+        list.state.bounds_for_item(last).is_some_and(|row| row.top() >= viewport.top() && row.bottom() <= viewport.bottom())
+    });
+    assert!(shown, "the thousandth file's row is on screen once revealed");
+    window.picture("long-tree-revealed");
 }
