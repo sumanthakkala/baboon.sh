@@ -137,6 +137,14 @@ fn rows(tab: Tab, view: &SettingsView) -> Vec<Row> {
 }
 
 /// The titles of a pane's lines, as drawn: for a test, and anything that must read the pane.
+/// What a terminal 200 columns wide holds in memory once its scrollback is full, in megabytes:
+/// each line of history is a row of cells at the full width, whatever was written on it.
+/// `tests/scrollback_cost.rs` measures a filled terminal against the same sum.
+pub fn scrollback_megabytes(size: baboon_core::hosted::Scrollback) -> u64 {
+    let cell = std::mem::size_of::<alacritty_terminal::term::cell::Cell>();
+    ((size.lines() * 200 * cell) as f64 / 1e6).round() as u64
+}
+
 pub fn titles(shell: &Shell, tab: Tab) -> Vec<String> {
     rows(tab, &shell.settings)
         .into_iter()
@@ -187,7 +195,11 @@ fn pane_rows(tab: Tab, view: &SettingsView) -> Vec<Row> {
         Tab::Terminals => vec![
             choice("Clicking a running agent opens", &["hostedRowOpens"], &[("Terminal", "terminal"), ("Conversation", "conversation")], "terminal"),
             choice("Scroll back through", &["terminalScrollback"], &[("2,000 lines", "short"), ("10,000 lines", "long"), ("50,000 lines", "huge")], "long"),
-            Row::Note("More scrollback is more memory: about 11 MB, 52 MB or 260 MB in a terminal that fills it.".into()),
+            Row::Note({
+                use baboon_core::hosted::Scrollback;
+                let [short, long, longest] = [Scrollback::Short, Scrollback::Long, Scrollback::Longest].map(scrollback_megabytes);
+                format!("More scrollback is more memory: about {short} MB, {long} MB or {longest} MB in a terminal 200 columns wide that fills it.")
+            }),
         ],
         Tab::Commits => vec![
             toggle("Offer to write the message", &["commitMessageAI"], true),
