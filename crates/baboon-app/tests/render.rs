@@ -10119,3 +10119,270 @@ fn the_all_tab_counts_the_agents_waiting() {
     });
     window.picture("all-tab-quiet");
 }
+
+/// What a screen of one kind of conversation row costs to lay out afresh: the price the list
+/// pays when such rows come on screen (GPUI's list lays out only
+/// what shows, so a screen of them is the unit). The floor is a
+/// conversation of one short prompt. Skipped unless `BABOON_PERF_PROBE` is set.
+#[test]
+fn probe_row_costs() {
+    if !probing() {
+        return;
+    }
+    let folder = std::env::temp_dir().join(format!("baboon-probe-rows-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let snapshot = busy("cursor-dark");
+    let api = snapshot.running.keys().next().unwrap().clone();
+    let start = baboon_core::time::now_seconds() as i64 - 3600;
+    let stamp = |at: i64| baboon_core::time::from_unix(start + at);
+    let user = |text: &str, at: i64| {
+        json!({"type": "user", "message": {"role": "user", "content": text}, "timestamp": stamp(at), "cwd": api, "sessionId": "s1"})
+            .to_string()
+    };
+    let assistant = |content: serde_json::Value, stop: &str, at: i64| {
+        json!({"type": "assistant", "message": {"model": "claude-opus-5", "role": "assistant", "content": content, "stop_reason": stop}, "timestamp": stamp(at), "sessionId": "s1"}).to_string()
+    };
+    let result = |id: &str, content: &str, error: bool, at: i64| {
+        let mut block = json!({"tool_use_id": id, "type": "tool_result", "content": content});
+        if error {
+            block["is_error"] = json!(true);
+        }
+        json!({"type": "user", "message": {"role": "user", "content": [block]}, "timestamp": stamp(at), "sessionId": "s1"}).to_string()
+    };
+    let output: String = (1..=110)
+        .map(|i| format!("  ✓ test case {i} passed in 0.0{i}s — src/module{}/thing.test.ts (renders, hydrates, and settles)", i % 7))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let ask = "Fix the failing tests in module 1, then run the whole suite and lint what you touched";
+    // Twenty steps of one kind in one turn.
+    let steps = |kind: &str| -> Vec<String> {
+        let mut lines = vec![user(ask, 0)];
+        for n in 0..20 {
+            let id = format!("t{n}");
+            let at = 2 + n * 4;
+            match kind {
+                "command" => {
+                    lines.push(assistant(json!([{"type": "tool_use", "id": id, "name": "Bash", "input": {"command": "npm test -- src/module1", "description": "Run the tests"}}]), "tool_use", at));
+                    lines.push(result(&id, &output, false, at + 3));
+                }
+                "edit" => {
+                    lines.push(assistant(json!([{"type": "tool_use", "id": id, "name": "Edit", "input": {
+                        "file_path": format!("{api}/src/thing.ts"),
+                        "old_string": "export const value = compute(1)\nexport const other = compute(2)",
+                        "new_string": "export const value = compute(1, { retries: 3 })\nexport const other = compute(2, { retries: 3 })\nexport const third = compute(3)",
+                        "replace_all": false
+                    }}]), "tool_use", at));
+                    lines.push(result(&id, "The file has been updated.", false, at + 1));
+                }
+                _ => {
+                    lines.push(assistant(json!([{"type": "tool_use", "id": id, "name": "Bash", "input": {"command": "npm run lint -- src", "description": "Lint"}}]), "tool_use", at));
+                    lines.push(result(&id, "Exit code 1\nsrc/thing.ts\n  12:3  error  Unexpected any\n\n1 problem", true, at + 2));
+                }
+            }
+        }
+        lines.push(assistant(json!([{"type": "text", "text": "Done."}]), "end_turn", 200));
+        lines
+    };
+    let paragraph = "Module 1 is fixed. The suite passes, one lint error remains, an `any` at line 12, which is pre-existing. Next I would look at module 2, whose tests share the same fixture and will fail the same way once the retry lands there.";
+    let bullets = (1..=12)
+        .map(|i| format!("- `src/module1/thing{i}.ts`: `compute` now retries **three times** before giving up, and the setup no longer awaits a promise that never settles"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let table = "| File | Before | After |\n| --- | --- | --- |\n".to_string()
+        + &(1..=8).map(|i| format!("| thing{i}.ts | {} failing | 0 failing |", i * 3)).collect::<Vec<_>>().join("\n");
+    let code = "```ts\n".to_string()
+        + &(1..=30)
+            .map(|i| format!("export const value{i} = compute({i}, {{ retries: 3, backoff: 'exponential' }})"))
+            .collect::<Vec<_>>()
+            .join("\n")
+        + "\n```";
+    // Twenty turns, each a prompt and one reply of this text.
+    let replies = |text: &str| -> Vec<String> {
+        let mut lines = Vec::new();
+        for n in 0..20 {
+            lines.push(user(&format!("Turn {n}: {ask}"), n * 10));
+            lines.push(assistant(json!([{"type": "text", "text": text}]), "end_turn", n * 10 + 5));
+        }
+        lines
+    };
+    let cases: Vec<(&str, Vec<String>, bool)> = vec![
+        ("floor: one short prompt", vec![user("npm test -- src/module1", 0)], false),
+        ("steps, closed commands", steps("command"), false),
+        ("steps, opened commands with 6 KB output", steps("command"), true),
+        ("steps, opened edits (5-line diff)", steps("edit"), true),
+        ("steps, failed commands, opened", steps("failed"), true),
+        ("replies, a paragraph", replies(paragraph), false),
+        ("replies, 12 bullets", replies(&bullets), false),
+        ("replies, a table of 8 rows", replies(&table), false),
+        ("replies, code of 30 lines", replies(&code), false),
+    ];
+    for (number, (label, lines, open)) in cases.into_iter().enumerate() {
+        let log = folder.join(format!("s{number}.jsonl"));
+        std::fs::write(&log, lines.join("\n") + "\n").unwrap();
+        let mut snapshot = snapshot.clone();
+        let session = snapshot.running.get_mut(&api).unwrap()[0].session.as_mut().unwrap();
+        session.transcript = Some(log);
+        let id = session.id();
+        let target = pod_target(&snapshot);
+        let mut window = Driven::open(1400.0, 800.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+        window.update({
+            let id = id.clone();
+            move |shell, cx| {
+                shell.selection.change_layout(None, |layout| layout.display(&Page::Agent { id }, false, false));
+                cx.notify();
+            }
+        });
+        let started = std::time::Instant::now();
+        // The frame in which the rows first show is the cold one: their text shaped afresh.
+        let mut cold;
+        loop {
+            cold = window.frame();
+            let at = id.clone();
+            if window.read(move |shell| shell.talks.get(&at).is_some_and(|talk| talk.loaded)) {
+                break;
+            }
+            assert!(started.elapsed() < std::time::Duration::from_secs(30), "the conversation opens");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        if open {
+            let session = id.clone();
+            let opened = window.update(move |shell, cx| {
+                let steps: Vec<String> = shell.talks[&session]
+                    .read
+                    .turns
+                    .iter()
+                    .flat_map(|turn| &turn.items)
+                    .filter_map(|item| match item {
+                        baboon_core::conversation::Item::Step(step) => Some(step.id.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                for step in &steps {
+                    shell.toggle_step(&session, step);
+                }
+                cx.notify();
+                steps.len()
+            });
+            assert_eq!(opened, 20, "every step is opened");
+            cold = window.frame();
+        }
+        let list = window.read({
+            let at = id.clone();
+            move |shell| shell.talks[&at].list.clone()
+        });
+        let samples: Vec<f64> = (0..25)
+            .map(|_| {
+                list.remeasure();
+                window.frame()
+            })
+            .collect();
+        println!("PERF row screen, {label}: first showing {cold:.1}ms");
+        report(&format!("row screen, {label}, laid out again"), &samples);
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// The user's own load, offscreen: the state file `BABOON_REAL_STATE`
+/// names is copied into a disposable home, so nothing is ever written beside the original; their
+/// repositories are read, with git's optional locks off (`child_environment`); their agents' logs
+/// are read unless `BABOON_PROBE_NO_LOGS` is set. Measures the first refresh, the window's first
+/// build on Pods, a scroll of Pods frame by frame, a switch to each open tab, and frames while the
+/// background loops run. Skipped unless `BABOON_REAL_STATE` is set.
+#[test]
+fn probe_real_load() {
+    let Ok(path) = std::env::var("BABOON_REAL_STATE") else {
+        return;
+    };
+    let home = std::env::temp_dir().join(format!("baboon-real-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::copy(&path, home.join("state.json")).unwrap();
+    let started = std::time::Instant::now();
+    let mut engine = baboon_core::Engine::open(&home).unwrap();
+    engine.refresh();
+    println!("PERF first refresh (scan of every project): {:.0}ms", started.elapsed().as_secs_f64() * 1000.0);
+    let mut scanner = baboon_core::sessions::Scanner::new(home.clone(), Some(home.join("session-ties.json")));
+    if std::env::var("BABOON_PROBE_NO_LOGS").is_ok() {
+        scanner.claude_config = None;
+        scanner.codex_home = None;
+        scanner.crush_global = home.join(".local/share/crush");
+    }
+    let mut api = baboon_server::api::Api::with_scanner(engine, scanner);
+    let started = std::time::Instant::now();
+    // The window as it was left — its open tabs — brought back as main.rs brings it back.
+    let restored = api.window();
+    let mut window = Driven::open_live(1800.0, 1100.0, api);
+    window.update(move |shell, cx| {
+        shell.selection = restored;
+        cx.notify();
+    });
+    window.run(baboon_app::Act::ShowAll);
+    window.run(baboon_app::Act::ShowMainView(MainView::Pods));
+    let first = window.frame();
+    println!("PERF first build of the window on Pods: {:.0}ms (its first frame {first:.1}ms)", started.elapsed().as_secs_f64() * 1000.0);
+    let (pods, worktrees, sessions, tabs) = window.read(|shell| {
+        let snapshot = &shell.snapshot;
+        (
+            snapshot.groups.iter().map(|group| group.pods.len()).sum::<usize>(),
+            snapshot.groups.iter().flat_map(|group| &group.pods).map(|pod| pod.members.len()).sum::<usize>(),
+            snapshot.running.values().map(Vec::len).sum::<usize>(),
+            shell.selection.open.len(),
+        )
+    });
+    println!("LOAD pods={pods} worktrees={worktrees} running={sessions} tabs={tabs}");
+
+    // 1. Pods, scrolled to the end and back, a wheel's notch a frame.
+    let center = gpui::point(px(900.0), px(600.0));
+    let wheel = |window: &mut Driven, by: f32| {
+        window
+            .cx
+            .update_window(window.window.into(), |_, w, cx| {
+                w.dispatch_event(
+                    gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+                        position: center,
+                        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(by))),
+                        modifiers: Default::default(),
+                        touch_phase: gpui::TouchPhase::Moved,
+                        source: Default::default(),
+                    }),
+                    cx,
+                );
+            })
+            .unwrap();
+    };
+    let mut scroll = Vec::new();
+    for by in std::iter::repeat_n(-120.0, 60).chain(std::iter::repeat_n(120.0, 60)) {
+        wheel(&mut window, by);
+        scroll.push(window.frame());
+    }
+    report("Pods scrolled end to end", &scroll);
+
+    // 2. Each open tab, then back to Pods.
+    let open = window.read(|shell| shell.selection.open.clone());
+    let mut switches = Vec::new();
+    for target in open {
+        window.update(move |shell, cx| {
+            shell.selection.activate_workbench(&target);
+            cx.notify();
+        });
+        switches.push(window.frame());
+        window.run(baboon_app::Act::ShowAll);
+        switches.push(window.frame());
+    }
+    if switches.is_empty() {
+        println!("PERF tab switches: none open");
+    } else {
+        report("tab switches (to the tab, and back to All)", &switches);
+    }
+
+    // 3. Three seconds as the window sits, its background loops running.
+    let mut idle = Vec::new();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while std::time::Instant::now() < until {
+        idle.push(window.frame());
+        std::thread::sleep(std::time::Duration::from_millis(16));
+    }
+    report("frames while the background loops run", &idle);
+    let _ = std::fs::remove_dir_all(&home);
+}
