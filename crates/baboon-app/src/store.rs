@@ -19,6 +19,8 @@ use uuid::Uuid;
 /// What the window draws from: values, taken off the engine in one go.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
+    /// The selection as the engine last changed it, by its count (`Api::window_change`).
+    pub window: Option<(u64, baboon_core::window::Window)>,
     pub projects: Vec<Project>,
     pub selected_project: Option<Uuid>,
     pub theme_id: String,
@@ -147,6 +149,7 @@ impl Snapshot {
             }
         }
         Snapshot {
+            window: api.window_change(),
             projects: engine.state.projects.clone(),
             selected_project: engine.selected_project().map(|project| project.id),
             theme_id: engine.theme().id.to_string(),

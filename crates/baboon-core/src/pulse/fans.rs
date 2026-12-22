@@ -60,6 +60,12 @@ pub trait Registering {
     /// The failure to show, or nothing for success.
     fn register(&mut self) -> Option<String>;
     fn unregister(&mut self) -> Result<(), String>;
+    /// Whether the helper's launchd plist is in the app's bundle. macOS answers `NotFound` both
+    /// for a plist that is missing and for one that is there but was never registered (measured
+    /// on a fresh install, 2026-12-22), so this is what tells "not set up yet" from "gone".
+    fn bundled(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -142,6 +148,10 @@ impl FanControl {
             },
             Status::RequiresApproval => self.availability = Availability::NeedsApproval,
             Status::NotRegistered => self.availability = Availability::NotEnabled,
+            // A first install reads as NotFound until Enable registers it: that is "not set up",
+            // and saying "disconnected by an update" there sent people to Reconnect, which
+            // registers nothing.
+            Status::NotFound if self.service.bundled() => self.availability = Availability::NotEnabled,
             Status::NotFound => self.availability = Availability::Unavailable,
         }
     }
@@ -523,6 +533,8 @@ mod tests {
     struct ServiceState {
         queries: usize,
         unregistrations: usize,
+        /// The helper's plist is not in the bundle.
+        missing: bool,
     }
 
     #[derive(Clone)]
@@ -541,6 +553,10 @@ mod tests {
         fn unregister(&mut self) -> Result<(), String> {
             self.1.lock().unwrap().unregistrations += 1;
             Ok(())
+        }
+
+        fn bundled(&self) -> bool {
+            !self.1.lock().unwrap().missing
         }
     }
 
@@ -718,7 +734,7 @@ mod tests {
         // Each registration state has its own answer; none at all is a build that cannot.
         for (status, expected) in [
             (Some(Status::RequiresApproval), Availability::NeedsApproval),
-            (Some(Status::NotFound), Availability::Unavailable),
+            (Some(Status::NotFound), Availability::NotEnabled),
             (None, Availability::UnsupportedBuild),
             (Some(Status::Enabled), Availability::Ready),
         ] {
@@ -726,6 +742,11 @@ mod tests {
             fans.refresh_availability(true, 0.0);
             assert_eq!(fans.availability, expected);
         }
+        // NotFound is "never registered" while the helper is in the bundle, and gone without it.
+        let (mut fans, service) = control(&client, Some(Status::NotFound), Availability::NotEnabled);
+        service.lock().unwrap().missing = true;
+        fans.refresh_availability(true, 0.0);
+        assert_eq!(fans.availability, Availability::Unavailable);
         // Enabling says when the user must approve it in System Settings.
         let (mut fans, _) = control(&client, Some(Status::RequiresApproval), Availability::NotEnabled);
         assert!(fans.enable(0.0));

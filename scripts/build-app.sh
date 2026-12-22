@@ -61,6 +61,14 @@ else
   cargo build "${PROFILE[@]}" -p baboon-app -p baboon-cli -p baboon-fan-helper 2>&1 | tail -n 5
 fi
 
+# The window draws text only when the platform was built with its text system (`font-kit`):
+# without it, gpui falls back to one that renders nothing and says so in the binary. The tests
+# cannot catch this, since the dev-dependencies turn the feature on for test builds alone.
+if LC_ALL=C /usr/bin/grep -aq "compiled without the \`font-kit\` feature" "$BIN_DIR/baboon-app"; then
+  echo "baboon-app was built without gpui's text system (font-kit): its window would show no text." >&2
+  exit 1
+fi
+
 echo "▸ assembling $APP"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"

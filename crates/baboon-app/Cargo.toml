@@ -20,7 +20,10 @@ baboon-server = { path = "../baboon-server" }
 futures = "0.3"
 raw-window-handle = "0.6"
 gpui = "0.3.0"
-gpui_platform = { version = "0.3.0", features = ["runtime_shaders"] }
+# `font-kit` is the macOS text system: without it the platform falls back to one that draws no
+# text at all. The tests turn it on through `gpui_platform_apple` below, but a dev-dependency's
+# features reach test builds only, so the shipped app must ask for it here.
+gpui_platform = { version = "0.3.0", features = ["runtime_shaders", "font-kit"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp"] }
 serde_json.workspace = true
 unicode-segmentation = "1"

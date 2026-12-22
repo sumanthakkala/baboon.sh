@@ -278,6 +278,12 @@ impl Registering for SystemService {
         taken(unsafe { bbn_fan_service_register(plist.as_ptr(), identifier.as_ptr()) })
     }
 
+    fn bundled(&self) -> bool {
+        let exe = std::env::current_exe().ok();
+        let contents = exe.as_deref().and_then(|exe| exe.parent()?.parent());
+        contents.is_some_and(|contents| contents.join("Library/LaunchDaemons").join(PLIST).is_file())
+    }
+
     fn unregister(&mut self) -> Result<(), String> {
         let (plist, identifier) = Self::names();
         match taken(unsafe { bbn_fan_service_unregister(plist.as_ptr(), identifier.as_ptr()) }) {

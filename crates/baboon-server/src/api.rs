@@ -62,6 +62,10 @@ pub struct Api {
     /// file the first time it is asked for and kept here after, since what runs (a conversation,
     /// a process) is not something the file brings back.
     window: Option<Window>,
+    /// Counts the changes to `window` made here rather than by the window itself (the socket's
+    /// `workbench.open`, a terminal closing, a session deleted): the window takes the engine's
+    /// selection whenever this moves, and its own saves leave it alone.
+    window_revision: u64,
     /// Reads the worktrees agents made for themselves out of their sessions' tool calls.
     spinoffs: SpinoffScanner,
     /// For each worktree in an open tab, the worktrees its agents made for themselves.
@@ -269,6 +273,7 @@ impl Api {
             alerts: Vec::new(),
             followed: Vec::new(),
             window: None,
+            window_revision: 0,
             spinoffs: SpinoffScanner::new(),
             spinoffs_found: HashMap::new(),
             secrets: Box::new(MemorySecrets::default()),
@@ -1195,10 +1200,27 @@ impl Api {
             .collect()
     }
 
-    /// Keeps the window, writing the state file only when what it would hold changed.
+    /// Keeps a window changed here, writing the state file only when what it would hold
+    /// changed; the window on screen is told by the next snapshot.
     pub fn keep_window(&mut self, window: Window) {
+        if self.window.as_ref() != Some(&window) {
+            self.window_revision += 1;
+        }
         self.engine.set_window(&window);
         self.window = Some(window);
+    }
+
+    /// Keeps the selection the window on screen already shows: nothing to tell it.
+    pub fn keep_window_from_view(&mut self, window: Window) {
+        self.engine.set_window(&window);
+        self.window = Some(window);
+    }
+
+    /// The selection changed here, with how many times it has been: what a snapshot carries
+    /// for the window to take on. Nothing until the first such change.
+    pub fn window_change(&self) -> Option<(u64, Window)> {
+        let window = self.window.as_ref().filter(|_| self.window_revision > 0)?;
+        Some((self.window_revision, window.clone()))
     }
 
     /// The tab for a folder: the pod its worktree belongs to, else the space it is a folder of,

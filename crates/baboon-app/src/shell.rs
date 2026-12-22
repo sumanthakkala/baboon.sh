@@ -470,6 +470,8 @@ pub struct Shell {
     pub snapshot: Arc<Snapshot>,
     /// The tab strip, the main page and the panes: what is showing.
     pub selection: selection::Window,
+    /// The engine's selection count this window has taken on (`Snapshot::window`).
+    window_seen: u64,
     /// The filter typed in the top bar.
     pub search: String,
     pub palette: Palette,
@@ -675,6 +677,7 @@ impl Shell {
             bar_pressed: false,
             pod_selection: Default::default(),
             overview_note: false,
+            window_seen: snapshot.window.as_ref().map_or(0, |(revision, _)| *revision),
             snapshot: Arc::new(snapshot),
             selection,
             search: String::new(),
@@ -786,6 +789,12 @@ impl Shell {
     pub fn apply(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
         if *self.snapshot == snapshot {
             return;
+        }
+        // The engine changed the selection (`baboon workbench`, an agent opening a pod, a
+        // terminal that ended): the window shows what it says.
+        if let Some((revision, selection)) = snapshot.window.as_ref().filter(|(revision, _)| *revision > self.window_seen) {
+            self.window_seen = *revision;
+            self.selection = selection.clone();
         }
         // A page switched off in Settings leaves the bar, and takes what only it could show.
         if self.selection.set_available(snapshot.available.clone()) {
@@ -1110,7 +1119,7 @@ impl Shell {
 
     pub(crate) fn keep_selection(&self) {
         let selection = self.selection.clone();
-        self.ask(move |api| api.keep_window(selection));
+        self.ask(move |api| api.keep_window_from_view(selection));
     }
 
     /// Changes the panes of the tab showing, and keeps the window if they changed.

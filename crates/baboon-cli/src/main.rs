@@ -7,6 +7,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, Write};
 use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::process::{exit, Command, Stdio};
 use std::time::Duration;
 
@@ -49,10 +50,7 @@ HOOK UP AN AGENT
   crush  add to ~/.config/crush/crush.json:
          "mcp": { "baboon-sh": { "type": "stdio", "command": "<path to this binary>", "args": ["mcp"] } }
 
-If Baboon.sh is not running, baboon starts it.
-
-This is the Rust build. It has the engine and this command, and no window yet: commands that
-need the window, an editor's windows, the agents' logs or a service sign-in say so."#;
+If Baboon.sh is not running, baboon starts it."#;
 
 /// Flags that take the next word as their value; every other `--word` is a switch.
 const VALUE_FLAGS: [&str; 14] = [
@@ -133,21 +131,57 @@ fn print_json(value: &Value) {
     println!("{}", framing::pretty(value));
 }
 
-/// Starts the server that sits beside this binary, detached from this terminal.
+/// What starts Baboon.sh for this copy of the command.
+#[derive(Debug, PartialEq)]
+enum Launch {
+    /// The app this command ships inside (…/Baboon.sh.app/Contents/MacOS/baboon), opened in
+    /// the background: the bundle carries no separate server.
+    App(PathBuf),
+    /// A build folder's `baboond`, beside this binary.
+    Server(PathBuf),
+}
+
+fn launcher(exe: &Path) -> Launch {
+    let bundle = exe.parent().and_then(Path::parent).and_then(Path::parent);
+    match bundle {
+        Some(bundle) if bundle.extension().is_some_and(|ext| ext == "app") => Launch::App(bundle.to_path_buf()),
+        _ => Launch::Server(exe.with_file_name("baboond")),
+    }
+}
+
+/// Starts Baboon.sh, detached from this terminal.
 fn launch_server() -> Result<(), IpcError> {
     let me = std::env::current_exe().and_then(std::fs::canonicalize).map_err(|e| IpcError::new(e.to_string()))?;
-    let server = me.with_file_name("baboond");
-    if !server.is_file() {
-        return Err(IpcError::new(format!("cannot start Baboon.sh: {} is not there", server.display())));
+    match launcher(&me) {
+        Launch::App(bundle) => {
+            let status = Command::new("/usr/bin/open")
+                .arg("-g")
+                .arg(&bundle)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map_err(|e| IpcError::new(format!("cannot start Baboon.sh: {e}")))?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(IpcError::new(format!("cannot start Baboon.sh: open exited with {status}")))
+            }
+        }
+        Launch::Server(server) => {
+            if !server.is_file() {
+                return Err(IpcError::new(format!("cannot start Baboon.sh: {} is not there", server.display())));
+            }
+            Command::new(server)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .process_group(0)
+                .spawn()
+                .map(|_| ())
+                .map_err(|e| IpcError::new(format!("cannot start Baboon.sh: {e}")))
+        }
     }
-    Command::new(server)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| IpcError::new(format!("cannot start Baboon.sh: {e}")))
 }
 
 fn connected() -> Client {
@@ -764,5 +798,23 @@ fn main() {
             print_json(&request(args.at(1), params));
         }
         other => fail(&format!("unknown command {other}\n\n{USAGE}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_command_inside_the_app_opens_the_app_and_a_build_folders_starts_its_server() {
+        assert_eq!(
+            launcher(Path::new("/Applications/Baboon.sh.app/Contents/MacOS/baboon")),
+            Launch::App(PathBuf::from("/Applications/Baboon.sh.app")),
+            "the bundle ships no baboond: asking for one there failed whenever the app was closed"
+        );
+        assert_eq!(
+            launcher(Path::new("/work/baboon.sh/target/release/baboon")),
+            Launch::Server(PathBuf::from("/work/baboon.sh/target/release/baboond"))
+        );
     }
 }

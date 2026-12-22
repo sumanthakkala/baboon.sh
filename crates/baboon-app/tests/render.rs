@@ -2782,6 +2782,43 @@ fn live_project(label: &str) -> (baboon_server::api::Api, std::path::PathBuf) {
 }
 
 #[test]
+fn the_window_follows_what_the_socket_opens_and_keeps_what_it_changed_itself() {
+    let (api, base) = live_project("socket-selection");
+    let path = base.join("proj/api").to_str().unwrap().to_string();
+    let mut window = Driven::open_live(1400.0, 880.0, api);
+    assert_eq!(window.update(|shell, _| shell.selection.workbench.clone()), None, "the All tab to start with");
+
+    // `baboon workbench` and an agent's open: the engine's selection, which the window must show.
+    let at = path.clone();
+    window.update(move |shell, _| {
+        shell.ask(move |api| {
+            api.handle("workbench.open", serde_json::json!({ "path": at }).as_object().unwrap()).unwrap();
+        })
+    });
+    window.until("the worktree's tab", |shell| shell.selection.workbench.is_some());
+    let shown = window.update(|shell, _| shell.selection.workbench.clone()).unwrap();
+    assert!(matches!(&shown, baboon_core::panes::Target::Worktree { path: p } if *p == path), "{shown:?}");
+
+    // What the window changes itself is not taken back by the engine's older selection.
+    window.run(baboon_app::Act::ShowAll);
+    window.update(|shell, _| shell.ask(|api| api.refresh_activity(true)));
+    window.settle();
+    assert_eq!(window.update(|shell, _| shell.selection.workbench.clone()), None);
+    assert_eq!(window.ask(|api| api.window().workbench), None, "and the engine keeps the window's choice");
+
+    // Closing it from the socket closes it on screen.
+    let at = path.clone();
+    window.update(move |shell, _| {
+        shell.ask(move |api| {
+            api.handle("workbench.open", serde_json::json!({ "path": at }).as_object().unwrap()).unwrap();
+        })
+    });
+    window.until("the tab again", |shell| shell.selection.workbench.is_some());
+    window.update(|shell, _| shell.ask(|api| drop(api.handle("workbench.close", &serde_json::Map::new()))));
+    window.until("the tab closed", |shell| shell.selection.workbench.is_none() && shell.selection.open.is_empty());
+}
+
+#[test]
 fn the_commit_message_is_several_lines_and_an_installed_agent_writes_it_from_the_diff() {
     use std::os::unix::fs::PermissionsExt;
     let (api, base) = live_project("commit-message");
