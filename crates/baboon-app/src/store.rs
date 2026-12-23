@@ -5,6 +5,7 @@
 
 use baboon_core::hosted::Terminal;
 use baboon_core::live::LiveItem;
+use baboon_core::locks::LockState;
 use baboon_core::models::{Project, Worktree, WorktreeStatus};
 use baboon_core::panes::Page;
 use baboon_core::pods_page::{Group, LiveSummary, PodKind, PodSort, ProjectScope};

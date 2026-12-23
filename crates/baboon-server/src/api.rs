@@ -1008,6 +1008,17 @@ impl Api {
         out
     }
 
+    /// The pod's repositories whose worktree a running agent has locked, as `repo (agent)`.
+    fn locked_members(&self, pod: &Pod) -> Vec<String> {
+        let mut held = Vec::new();
+        for member in &pod.members {
+            if let LockState::Held(owner) = self.engine.lock(&member.worktree.path) {
+                held.push(format!("{} ({})", member.repo_name, owner.display_tool()));
+            }
+        }
+        held
+    }
+
     /// What deleting a pod would end and take, read fresh: the process table, the agents
     /// holding its folders, the pods spun off from it and the session logs written in it.
     pub fn delete_preview(&mut self, pod: &Pod) -> DeletePreview {

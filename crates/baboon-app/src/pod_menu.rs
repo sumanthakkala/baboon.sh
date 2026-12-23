@@ -168,7 +168,7 @@ fn member(shell: &Shell, member: &PodMember) -> Vec<MenuItem> {
         items.push(MenuItem::action(format!("Open Pull Request #{} on GitHub", pr.number), Act::OpenUrl(pr.url.clone())));
     }
     if shell.snapshot.stale_locks.contains(&path) {
-        items.push(MenuItem::action("Clear Stale Agent Lock", Act::Pod(PodAct::ClearLock(path.clone()))));
+        items.push(MenuItem::action("Remove Leftover Lock", Act::Pod(PodAct::ClearLock(path.clone()))));
     }
     items.push(MenuItem::Separator);
     items.push(MenuItem::action("Remove from Pod…", Act::Repos(crate::repos::ReposAct::Delete { path, branch: false })));
@@ -252,7 +252,7 @@ pub fn worktree(shell: &Shell, worktree: &Worktree) -> Vec<MenuItem> {
         items.push(MenuItem::action("Copy Branch Name", Act::CopyText(branch.clone())));
     }
     if shell.snapshot.stale_locks.contains(&path) {
-        items.push(MenuItem::action("Clear Stale Agent Lock", Act::Pod(PodAct::ClearLock(path.clone()))));
+        items.push(MenuItem::action("Remove Leftover Lock", Act::Pod(PodAct::ClearLock(path.clone()))));
     }
     if !worktree.is_main {
         items.push(MenuItem::Separator);

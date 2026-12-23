@@ -24,6 +24,7 @@ if [[ -f "$KEYCHAIN" ]]; then
   echo "▸ removing stale keychain $KEYCHAIN"
   security delete-keychain "$KEYCHAIN" || true
 fi
+PASS="$(signing_keychain_new_password)"
 echo "▸ creating keychain $KEYCHAIN"
 security create-keychain -p "$PASS" "$KEYCHAIN"
 security set-keychain-settings "$KEYCHAIN"   # no auto-lock

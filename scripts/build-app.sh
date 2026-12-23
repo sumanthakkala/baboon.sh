@@ -95,6 +95,10 @@ if ./scripts/fetch-file-icons.sh; then
 else
   echo "  (file icons could not be fetched; building without them)"
 fi
+# The licences of what the binaries contain travel with them.
+mkdir -p "$APP/Contents/Resources/Licenses"
+cp LICENSE THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/Licenses/"
+python3 scripts/third-party-notices.py texts "$APP/Contents/Resources/Licenses/rust-crates.txt"
 echo -n "APPL????" > "$APP/Contents/PkgInfo"
 echo "  version $VERSION, architectures: $(lipo -archs "$APP/Contents/MacOS/baboon-app")"
 

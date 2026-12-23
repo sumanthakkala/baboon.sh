@@ -2,7 +2,7 @@
   "activeWorkbench": {
     "pod": {
       "projectID": "11111111-1111-1111-1111-111111111111",
-      "slug": "demo-63"
+      "slug": "demo-50"
     }
   },
   "mainView": "pulseDeck",
@@ -10,7 +10,7 @@
     {
       "pod": {
         "projectID": "11111111-1111-1111-1111-111111111111",
-        "slug": "demo-63"
+        "slug": "demo-50"
       }
     },
     {
@@ -41,7 +41,7 @@
       "name": "Fix the login flow",
       "pinned": true,
       "projectID": "11111111-1111-1111-1111-111111111111",
-      "slug": "demo-63"
+      "slug": "demo-50"
     },
     {
       "createdAt": "2026-09-28T02:41:52Z",
@@ -217,7 +217,7 @@
       "target": {
         "pod": {
           "projectID": "11111111-1111-1111-1111-111111111111",
-          "slug": "demo-63"
+          "slug": "demo-50"
         }
       }
     }

@@ -149,7 +149,7 @@ fn settings_keep_the_pick_and_the_layout_agreed() {
     assert_eq!(
         written["layout"],
         json!({ "split": { "_0": { "stacked": false, "ratio": 0.35, "first": { "app": { "_0": A } }, "second": { "app": { "_0": C } } } } }),
-        "as the Swift app writes it"
+        "the stored form"
     );
     assert_eq!(written["presets"][0]["id"], "00000000-0000-0000-0000-000000000001");
     assert_eq!(Layout::App(None).to_json(), json!({ "app": {} }));
