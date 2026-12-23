@@ -1,11 +1,12 @@
 # Baboon.sh
 
-A native macOS app for running many coding agents across many repositories.
+An open-source agentic development environment: a native macOS app for running many coding agents
+across many repositories.
 
 One **pod** is one task: a git worktree in every repository the task touches. Agents run in real
 terminals inside those worktrees, and the app shows what each one is doing.
 
-![The Pods page](docs/images/pods.png)
+![The Pods page](docs/images/pods.webp)
 
 ## The problem
 
@@ -18,7 +19,7 @@ the changes, and delete the pod when the work is done.
 
 ## What it does
 
-![The Workbench](docs/images/workbench.png)
+![The Workbench](docs/images/sessions.webp)
 
 - **Pods.** Create a worktree per repository in one step, by name or from a Linear or Jira ticket.
   Worktrees you made by hand are found too. `.env` files can be copied in and a setup command run.
@@ -36,18 +37,18 @@ the changes, and delete the pod when the work is done.
   The app shows it, and the CLI and MCP server refuse to delete that pod. The MCP tool
   has a `force` option.
 
-![Git Ops](docs/images/gitops.png)
+![Git Ops](docs/images/w-gitops.webp)
 
 - **Git Ops.** Pull requests that are yours or need your review, with checks. Start an agent review
   in its own pod, once or again on new commits. See what GitHub Actions has deployed, and start a
   deploy workflow.
 - **Routines.** Run a skill or prompt in a project by hand or on a schedule.
 
-![Silicon Burn](docs/images/burn.png)
+![Silicon Burn](docs/images/w-burn.webp)
 
 - **Silicon Burn.** Tokens, estimated cost and plan limits, read from the agents' own logs.
 
-![Pulse Deck](docs/images/pulse.png)
+![Pulse Deck](docs/images/w-pulse.webp)
 
 - **Pulse Deck** (off by default). CPU, memory, temperatures, fans, network, battery, clocks and
   weather.
