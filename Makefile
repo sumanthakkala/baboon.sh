@@ -1,7 +1,9 @@
 APP := build.noindex/Baboon.sh.app
 CARGO := PATH="/opt/homebrew/opt/rustup/bin:$(HOME)/.cargo/bin:$(PATH)" cargo
 
-.PHONY: build debug run install test check clean icon dmg release cert cert-export notarize-setup cli-link
+LSREGISTER := /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+
+.PHONY: build debug run dev dev-stop dev-fresh install test check notices clean icon dmg release cert cert-export notarize-setup cli-link
 
 build: ## Build the release .app bundle into build.noindex/ (a folder Spotlight leaves alone)
 	./scripts/build-app.sh release
@@ -9,13 +11,23 @@ build: ## Build the release .app bundle into build.noindex/ (a folder Spotlight 
 debug: ## The same, unoptimised
 	./scripts/build-app.sh debug
 
-run: build ## Build and launch the app (its own data folder, "Baboon.sh Rust")
-	open "$(APP)"
+dev: ## Build this checkout and run it as "Baboon.sh Dev" beside the installed app (own bundle id, data in ~/.baboon-dev)
+	./scripts/dev.sh start
+
+dev-stop: ## Quit the dev copy
+	./scripts/dev.sh stop
+
+dev-fresh: ## Quit the dev copy and empty its data folder, so the next `make dev` is a first launch
+	./scripts/dev.sh fresh
+
+run: dev ## The same as `make dev`
 
 install: build ## Copy the app into /Applications (quits a running copy first; refuses while it hosts terminals unless FORCE=1, and over another app of the name unless REPLACE_OTHER=1)
 	@./scripts/quit-for-install.sh
 	rm -rf "/Applications/Baboon.sh.app"
 	cp -R "$(APP)" /Applications/
+	@$(LSREGISTER) -u "$(CURDIR)/$(APP)" >/dev/null 2>&1 || true
+	@$(LSREGISTER) -f "/Applications/Baboon.sh.app" >/dev/null 2>&1 || true
 	@./scripts/post-install.sh
 	@echo "Installed to /Applications/Baboon.sh.app"
 

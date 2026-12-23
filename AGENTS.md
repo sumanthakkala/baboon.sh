@@ -18,3 +18,21 @@ how the crates fit together.
 - **Tests touch nothing real.** Use throwaway repositories, a throwaway data folder
   (`BABOON_HOME`, or a path given to `Engine::open`), and stand-in servers. Use invented names in
   fixtures: `acme`, `DEMO-123`.
+
+## Build and check
+
+macOS 14 or later, Xcode's command line tools, and rustup's toolchain.
+
+```sh
+make check        # formatting, clippy with no warnings, every test
+make dev          # build this checkout and run it as "Baboon.sh Dev", with its own data
+make dev-stop     # quit it; make dev-fresh also empties its data folder
+make install      # build and put the app in /Applications
+```
+
+- `make dev` runs beside an installed copy. It has its own bundle identifier, data folder and
+  socket (`~/.baboon-dev`). Use it to try a change; do not open `build.noindex/Baboon.sh.app`.
+- `make install` replaces the installed app. Agents: run it only when asked. It refuses while the
+  app hosts terminals, because installing would end the sessions inside them. `FORCE=1` overrides.
+- The first build compiles GPUI and takes several minutes.
+- After changing a dependency, run `make notices`.
