@@ -8402,6 +8402,7 @@ fn a_narrow_top_bar_folds_its_buttons_into_a_menu_that_names_them_all() {
     let mut wide = Driven::open(1700.0, 700.0, fixture("cursor-dark", ProjectScope::Current), |_| {});
     let layout = wide.read(|shell| baboon_app::topbar::layout(shell, 1700.0));
     assert!(!layout.folds(), "{layout:?}");
+    wide.picture("topbar-wide");
     drop(wide);
 
     let mut window = Driven::open(900.0, 700.0, fixture("cursor-dark", ProjectScope::Current), |_| {});

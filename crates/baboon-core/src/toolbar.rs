@@ -47,6 +47,20 @@ pub struct Inventory {
 /// A docked app's launcher in the bar: its icon, the ring around it and the gap either side.
 pub const BAR_APP: f32 = 30.0;
 
+/// A page's tab: its drawn glyph's height, the padding at its ends with its title and without,
+/// and the gap to the next.
+pub const TAB_GLYPH: f32 = 18.0;
+pub const TAB_INSET: f32 = 14.0;
+pub const TAB_INSET_FOLDED: f32 = 10.0;
+pub const TAB_GAP: f32 = 4.0;
+/// What a tab adds beyond those: the gap before its title, its hairline, and a wide glyph.
+const TAB_TITLE_GAP: f32 = 5.0;
+const TAB_EDGE: f32 = 2.0;
+const TAB_GLYPH_EXTRA: f32 = 4.0;
+
+/// The Keep Awake cup.
+pub const CUP: f32 = 22.0;
+
 /// What each part of the bar needs.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Needs {
@@ -106,6 +120,16 @@ fn icon_button(glyph: f32) -> f32 {
     glyph + 12.0
 }
 
+/// A tab of the switcher; its glyph alone without a title.
+fn tab_width(title: &str) -> f32 {
+    let glyph = TAB_GLYPH + TAB_GLYPH_EXTRA + TAB_EDGE + TAB_GAP;
+    if title.is_empty() {
+        glyph + 2.0 * TAB_INSET_FOLDED
+    } else {
+        glyph + 2.0 * TAB_INSET + TAB_TITLE_GAP + text(title, 13.0)
+    }
+}
+
 impl Layout {
     pub fn new(density: Density) -> Layout {
         Layout { density, stats: usize::MAX, clocks: usize::MAX }
@@ -149,12 +173,7 @@ impl Layout {
             leading += CLOCK_GAP + clocks.iter().sum::<f32>() + STRIP;
         }
         // The switcher: a glyph a tab, and its title unless folded.
-        let mut principal = 8.0
-            + content
-                .tab_titles
-                .iter()
-                .map(|title| if self.folds() || title.is_empty() { 36.0 } else { text(title, 13.0) + 46.0 })
-                .sum::<f32>();
+        let mut principal = 8.0 + content.tab_titles.iter().map(|title| tab_width(if self.folds() { "" } else { title })).sum::<f32>();
         if content.top_bar_apps > 0 {
             principal += 2.0 + content.top_bar_apps as f32 * BAR_APP;
         }
@@ -180,8 +199,9 @@ impl Layout {
         if self.folds() {
             items.push(icon_button(16.0));
         } else {
-            let buttons = if content.has_terminal { 5.0 } else { 4.0 };
-            items.extend(std::iter::repeat_n(icon_button(16.0), buttons as usize));
+            items.push(icon_button(CUP));
+            let buttons = if content.has_terminal { 4 } else { 3 };
+            items.extend(std::iter::repeat_n(icon_button(16.0), buttons));
         }
         let trailing = EDGE + items.iter().sum::<f32>() + items.len().saturating_sub(1) as f32 * ITEM_GAP + GROUP_GAP;
         Needs { leading: leading * SLACK, principal: principal * SLACK, trailing: trailing * SLACK }

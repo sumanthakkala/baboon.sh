@@ -187,13 +187,15 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
         let one = Segment { id: SharedString::from(format!("view-{}", view.raw())), title: view.title().into(), icon: None, selected };
         // Each tab's icon is drawn, and does its thing for a moment when its tab is chosen.
         let ink = if selected { palette.text() } else { palette.secondary() };
-        let drawn = crate::glyphs::page_icon(shell, view, selected, ink, 13.0).into_any_element();
+        let drawn = crate::glyphs::page_icon(shell, view, selected, ink, baboon_core::toolbar::TAB_GLYPH).into_any_element();
         // Git Ops carries the review watch's count: requests standing and not looked at yet.
         let waiting = if view == MainView::GitOps { shell.pulls.board.unseen } else { 0 };
         // Docked Apps is its glyph alone while its apps stand beside it in the bar.
         let folds = folds || (view == MainView::DockedApps && has_bar_apps);
         let help = switcher_help(view, waiting, shell.docked.settings.locked, folds);
-        let mut tab = crate::controls::segment_led(palette, &one, folds, 26.0, Some(drawn))
+        let mut tab = crate::controls::segment_led(palette, &one, folds, 29.0, Some(drawn))
+            .px(pt(if folds { baboon_core::toolbar::TAB_INSET_FOLDED } else { baboon_core::toolbar::TAB_INSET }))
+            .text_size(pt(13.0))
             .when(selected, |this| this.bg(gpui::transparent_black()).border_color(gpui::transparent_black()));
         if waiting > 0 {
             tab = if folds {
@@ -238,7 +240,8 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
                 .into_any_element(),
         );
     }
-    let switcher = crate::motion::sliding_well(shell, "switcher", segmented_well(palette), chosen, segments);
+    let switcher =
+        crate::motion::sliding_well(shell, "switcher", segmented_well(palette).gap(pt(baboon_core::toolbar::TAB_GAP)), chosen, segments);
 
     // What acts on the page.
     let mut actions = div().flex().flex_none().items_center().gap(pt(6.0));
@@ -404,13 +407,30 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
                 })),
         );
     }
-    // A terminal at the project's root: the default one, or the chooser the first time.
-    if let Some(root) = shell.snapshot.selected().map(|project| project.root_path.clone()).filter(|_| !folds) {
-        let menu_root = root.clone();
-        actions = actions.child(
-            icon_button(palette, "terminal-button", "terminal", 16.0)
-                .tip(palette, "Open a terminal at the project root\nRight-click for other terminals")
-                .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenInTerminal(vec![root.clone()]), window, cx)))
+    if !folds {
+        // The cup is drawn larger than its neighbours: how full it is says whether the Mac is kept awake.
+        actions = actions
+            .child(crate::awake_controls::button(shell, "awake-button", baboon_core::toolbar::CUP, false, cx))
+            .child(brush(shell, cx))
+            .child(
+                icon_button(palette, "palette-button", "command", 16.0)
+                    .tip(palette, "Jump to anything\n⌘P")
+                    .on_click(cx.listener(|this, _, window, cx| this.run(Act::Jump(crate::jump::JumpAct::Toggle), window, cx))),
+            );
+        // A terminal at the project's root: the default one, wearing its icon, or the chooser
+        // the first time.
+        if let Some(root) = shell.snapshot.selected().map(|project| project.root_path.clone()) {
+            let menu_root = root.clone();
+            actions = actions.child(
+                crate::app_icons::open_button(
+                    shell,
+                    "terminal-button",
+                    crate::app_icons::OpensIn::Terminal,
+                    vec![root],
+                    "Open a terminal at the project root\nRight-click for other terminals",
+                    28.0,
+                    cx,
+                )
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, _, window, cx| {
@@ -418,18 +438,10 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
                         this.open_menu(window.mouse_position(), items, cx);
                     }),
                 ),
-        );
-    }
-    if !folds {
-        actions = actions.child(crate::awake_controls::button(shell, "awake-button", 16.0, false, cx));
-        actions = actions
-            .child(brush(shell, cx))
-            .child(
-                icon_button(palette, "palette-button", "command", 16.0)
-                    .tip(palette, "Jump to anything\n⌘P")
-                    .on_click(cx.listener(|this, _, window, cx| this.run(Act::Jump(crate::jump::JumpAct::Toggle), window, cx))),
-            )
-            .child(icon_button(palette, "settings-button", "gear", 16.0).tip(palette, "Settings\n⌘,").on_click(
+            );
+        }
+        actions =
+            actions.child(icon_button(palette, "settings-button", "gear", 16.0).tip(palette, "Settings\n⌘,").on_click(
                 cx.listener(|this, _, window, cx| this.run(Act::Settings(crate::settings::SettingsAct::Open(None)), window, cx)),
             ));
     }

@@ -53,10 +53,11 @@ pub fn open_button(
     let lit = SharedString::from(format!("{id}-lit"));
     let ink = palette.text();
     let able = !paths.is_empty();
+    let glyph = (side - 12.0).clamp(13.0, 16.0);
     let face = match shell.opening_app_icon(app) {
-        Some(image) => gpui::img(image).flex_none().size(pt(16.0)).into_any_element(),
+        Some(image) => gpui::img(image).flex_none().size(pt(glyph + 2.0)).into_any_element(),
         None => icon(if app == OpensIn::Cursor { "code" } else { "terminal" })
-            .size(pt(13.0))
+            .size(pt(glyph))
             .text_color(palette.secondary())
             .group_hover(lit.clone(), move |style| style.text_color(ink))
             .into_any_element(),
