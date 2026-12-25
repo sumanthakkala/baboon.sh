@@ -5208,8 +5208,13 @@ fn a_backup_is_written_to_one_file_and_read_back_by_the_restore_sheet() {
     );
     let file = base.join("out.baboonbackup");
     window.run(baboon_app::Act::Backup(BackupAct::File(file.clone())));
-    // Keys without a passphrase are refused; with one, the file is encrypted.
+    window.picture("backup-open");
+    // Keys without a passphrase are refused; with one, the file is encrypted. Choosing them asks
+    // for it.
+    let protect = |shell: &Shell| matches!(&shell.backup_sheet.as_ref().unwrap().kind, Kind::Backup(backup) if backup.protect);
+    assert!(!window.read(protect));
     window.run(baboon_app::Act::Backup(BackupAct::Section(Section::Secrets)));
+    assert!(window.read(protect));
     window.run(baboon_app::Act::Backup(BackupAct::Run));
     assert!(window.read(|shell| shell.backup_sheet.as_ref().unwrap().problem.clone()).unwrap().contains("passphrase"));
     let type_into = |window: &mut Driven, confirm: bool, text: &'static str| {
@@ -10637,4 +10642,73 @@ fn probe_real_load() {
     }
     report("frames while the background loops run", &idle);
     let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The New Pod sheet's tickets: the tracker is switched with a click, every ticket found can be
+/// reached, and a chosen one names the pod. Then an operation part of the way through.
+#[test]
+fn tickets_are_chosen_in_the_new_pod_sheet_and_an_operation_shows_where_it_is() {
+    use baboon_app::sheets::{Sheet, SheetAct};
+    use baboon_core::engine::StepStatus;
+    use baboon_core::operations::Progress;
+    let mut window = Driven::open(1000.0, 800.0, fixture("baboon-classic", ProjectScope::Current), |_| {});
+    window.run(baboon_app::Act::Sheet(SheetAct::NewPod(None)));
+    window.update(|shell, cx| {
+        let Some(Sheet::NewPod(sheet)) = &mut shell.sheet else { panic!("the New Pod sheet") };
+        sheet.trackers = Some(vec!["linear", "jira"]);
+        sheet.room_problem = None;
+        sheet.found = (0..12)
+            .map(|index| {
+                let (state, kind) = [("Todo", "unstarted"), ("In Progress", "started"), ("Done", "completed")][index % 3];
+                serde_json::from_value(json!({
+                    "id": index.to_string(), "identifier": format!("DEMO-{}", 120 + index), "title": format!("Ticket number {index}"),
+                    "url": "https://example.com", "branchName": format!("demo-{}-ticket", 120 + index), "stateName": state, "stateType": kind
+                }))
+                .unwrap()
+            })
+            .collect();
+        cx.notify();
+    });
+    window.picture("sheet-new-pod-tickets");
+    window.run(baboon_app::Act::Sheet(SheetAct::PickIssue(11)));
+    let named = window.update(|shell, cx| match &shell.sheet {
+        Some(Sheet::NewPod(sheet)) => (sheet.issues.len(), sheet.final_slug(cx)),
+        _ => (0, String::new()),
+    });
+    assert_eq!(named, (1, "demo-131".to_string()));
+    window.picture("sheet-new-pod-chosen");
+    window.run(baboon_app::Act::Sheet(SheetAct::Dismiss));
+
+    let log = window.update(|shell, cx| {
+        let progress = Progress::titled("Creating pod", "Pod created", "DEMO-131", &["api", "web", "docs", "Demo"]);
+        let log = shell.operations.begin(progress, true, true);
+        shell.sheet = Some(Sheet::Operation);
+        cx.notify();
+        log
+    });
+    log.step(0, StepStatus::Done);
+    log.step(1, StepStatus::Failed("The branch is checked out somewhere else.".into()));
+    log.step(2, StepStatus::Running);
+    log.log(2, "Preparing worktree (new branch 'demo-131-ticket')");
+    log.log(2, "Updating files: 48% (1024/2130)");
+    window.picture("sheet-operation-running");
+}
+
+/// The progress sheet's own tick is the setting: turned on there, it is on in Settings.
+#[test]
+fn the_progress_sheet_can_be_told_to_close_by_itself_while_it_runs() {
+    use baboon_core::operations::Progress;
+    let (api, base) = live_project("close-by-itself");
+    let mut window = Driven::open_live(1000.0, 800.0, api);
+    window.update(|shell, cx| {
+        shell.operations.begin(Progress::titled("Removing worktree", "Worktree removed", "web", &["web"]), true, true);
+        shell.sheet = Some(baboon_app::sheets::Sheet::Operation);
+        cx.notify();
+    });
+    window.picture("sheet-operation-closes");
+    assert!(!window.read(|shell| shell.snapshot.prefs.auto_close_log));
+    window.click(330.0, 466.0);
+    window.until("the setting", |shell| shell.snapshot.prefs.auto_close_log);
+    drop(window);
+    let _ = std::fs::remove_dir_all(&base);
 }

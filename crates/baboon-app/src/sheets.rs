@@ -8,6 +8,7 @@
 use crate::controls::pill_button;
 use crate::icons::icon;
 use crate::input::{InputEvent, TextInput};
+use crate::settings::SettingsAct;
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
 use crate::tip::Tipped;
@@ -744,6 +745,120 @@ pub(crate) fn label(palette: &Palette, text: &str) -> Div {
     div().text_size(pt(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(palette.secondary()).child(text.to_uppercase())
 }
 
+/// The top of a sheet, ruled off from what is under it: what it is about, a line on what it
+/// does, and at the end whose it is.
+pub(crate) fn head(
+    palette: &Palette,
+    lead: Option<(&'static str, gpui::Hsla)>,
+    title: impl Into<SharedString>,
+    size: f32,
+    about: Option<String>,
+    end: Option<AnyElement>,
+) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_start()
+        .gap(pt(12.0))
+        .w_full()
+        .px(pt(20.0))
+        .py(pt(16.0))
+        .border_b_1()
+        .border_color(palette.primary(0.09))
+        .children(lead.map(|(glyph, ink)| div().flex_none().child(icon(glyph).size(pt(20.0)).text_color(ink))))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap(pt(3.0))
+                .child(div().text_size(pt(size)).font_weight(FontWeight::SEMIBOLD).child(title.into()))
+                .children(about.map(|text| div().text_size(pt(12.0)).text_color(palette.secondary()).child(text))),
+        )
+        .children(end)
+}
+
+/// The project a sheet works in, at the end of its head.
+fn head_project(palette: &Palette, name: &str) -> AnyElement {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(pt(5.0))
+        .max_w(pt(220.0))
+        .pt(pt(3.0))
+        .child(icon("folder").size(pt(12.0)).text_color(palette.secondary()))
+        .child(div().min_w_0().truncate().text_size(pt(12.5)).text_color(palette.secondary()).child(name.to_string()))
+        .into_any_element()
+}
+
+/// A part of a sheet: its name, and a word on it.
+pub(crate) fn section(title: &str) -> Div {
+    div().text_size(pt(13.0)).font_weight(FontWeight::BOLD).child(title.to_string())
+}
+
+pub(crate) fn section_about(palette: &Palette, title: &str, about: &str) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(pt(2.0))
+        .child(section(title))
+        .child(div().text_size(pt(10.0)).text_color(palette.secondary()).child(about.to_string()))
+}
+
+/// One of a few: a segmented switch, each choice's id, title, whether it is the one, and its click.
+pub(crate) fn one_of(palette: &Palette, choices: Vec<(SharedString, SharedString, bool, Clicked)>) -> Div {
+    use crate::controls::{segment, segmented_well, Segment};
+    let mut well = segmented_well(palette);
+    for (id, title, selected, clicked) in choices {
+        well = well.child(segment(palette, &Segment { id, title, icon: None, selected }, false, 22.0).on_click(clicked));
+    }
+    div().flex().flex_none().child(well)
+}
+
+/// Where a step of an operation is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StepLook {
+    Waiting,
+    Running,
+    Done,
+    Failed,
+}
+
+/// A step's mark: a filled circle once it ended, an open one before it starts, and between
+/// the two a turning one, still where nothing may move.
+pub(crate) fn step_mark(shell: &Shell, id: impl Into<gpui::ElementId>, look: StepLook) -> AnyElement {
+    let palette = &shell.palette;
+    let filled = |glyph: &'static str, tint: gpui::Hsla| {
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(pt(16.0))
+            .rounded_full()
+            .bg(tint)
+            .child(icon(glyph).size(pt(9.0)).text_color(gpui::white()))
+            .into_any_element()
+    };
+    match look {
+        StepLook::Done => filled("check", palette.green()),
+        StepLook::Failed => filled("x", palette.red()),
+        StepLook::Waiting => div().flex_none().size(pt(16.0)).rounded_full().border_1().border_color(palette.tertiary()).into_any_element(),
+        StepLook::Running => {
+            let mark = icon("refresh").flex_none().size(pt(16.0)).text_color(palette.accent);
+            if !(shell.motion.runs && shell.motion.moving()) {
+                return mark.into_any_element();
+            }
+            let turn = gpui::Animation::new(std::time::Duration::from_millis(1100)).repeat();
+            use gpui::AnimationExt;
+            mark.with_animation(id, turn, |mark, at| mark.with_transformation(gpui::Transformation::rotate(gpui::percentage(at))))
+                .into_any_element()
+        }
+    }
+}
+
 pub(crate) fn boxed(palette: &Palette, input: &Entity<TextInput>) -> Div {
     div()
         .flex()
@@ -759,13 +874,13 @@ pub(crate) fn boxed(palette: &Palette, input: &Entity<TextInput>) -> Div {
         .child(div().flex().flex_1().min_w_0().text_size(pt(12.5)).line_height(pt(18.0)).child(input.clone()))
 }
 
-fn row(palette: &Palette, name: &str, field: Div) -> Div {
+fn row(name: &str, field: Div) -> Div {
     div()
         .flex()
         .items_center()
         .gap(pt(10.0))
         .w_full()
-        .child(div().flex_none().w(pt(56.0)).text_size(pt(12.5)).text_color(palette.secondary()).child(name.to_string()))
+        .child(div().flex().flex_none().justify_end().w(pt(56.0)).text_size(pt(13.0)).child(name.to_string()))
         .child(field)
 }
 
@@ -807,21 +922,31 @@ pub(crate) fn choice(palette: &Palette, id: &str, on: bool, enabled: bool, title
                 .min_w_0()
                 .gap(pt(2.0))
                 .child(div().text_size(pt(13.0)).font_weight(FontWeight::MEDIUM).child(title.to_string()))
-                .child(div().text_size(pt(11.5)).text_color(palette.secondary()).child(detail.to_string())),
+                .when(!detail.is_empty(), |this| {
+                    this.child(div().text_size(pt(11.5)).text_color(palette.secondary()).child(detail.to_string()))
+                }),
         )
 }
 
+/// What a sheet stands on: the theme's own ground a shade up, and never see-through, since the
+/// page is right behind it.
+pub(crate) fn ground(palette: &Palette) -> gpui::Hsla {
+    let under = if palette.dark { crate::theme::hex(0x232326) } else { crate::theme::hex(0xFBFBFB) };
+    let lift = if palette.dark { palette.primary(0.04) } else { gpui::white().opacity(0.5) };
+    under.blend(palette.editor).blend(lift)
+}
+
 pub(crate) fn card(palette: &Palette, id: &'static str, width: f32) -> gpui::Stateful<Div> {
-    let ground = if palette.dark { crate::theme::hex(0x232326) } else { crate::theme::hex(0xFBFBFB) };
     div()
         .id(id)
         .occlude()
         .flex()
         .flex_col()
         .w(pt(width))
+        .max_w(gpui::relative(0.96))
         .max_h(gpui::relative(0.9))
         .rounded(pt(12.0))
-        .bg(ground)
+        .bg(ground(palette))
         .border_1()
         .border_color(palette.primary(0.16))
         .shadow_lg()
@@ -840,7 +965,11 @@ fn new_pod(shell: &Shell, sheet: &NewPod, cx: &mut Context<Shell>) -> AnyElement
         div().id("new-pod-body").flex().flex_col().gap(pt(16.0)).w_full().min_h_0().overflow_y_scroll().px(pt(20.0)).py(pt(16.0));
 
     // Tickets.
-    let mut tickets = div().flex().flex_col().gap(pt(7.0)).w_full().child(label(palette, "Tickets"));
+    let mut tickets = div().flex().flex_col().gap(pt(7.0)).w_full().child(section_about(
+        palette,
+        "Tickets",
+        "Optional — picks the folder name and branch for you.",
+    ));
     match &sheet.trackers {
         None => {}
         Some(trackers) if trackers.is_empty() => {
@@ -854,37 +983,52 @@ fn new_pod(shell: &Shell, sheet: &NewPod, cx: &mut Context<Shell>) -> AnyElement
         Some(trackers) => {
             let mut line = div().flex().items_center().gap(pt(8.0)).w_full();
             if trackers.len() > 1 {
-                for (index, tracker) in trackers.iter().enumerate() {
+                let choices = trackers.iter().enumerate().map(|(index, tracker)| {
                     let title = if *tracker == "jira" { "Jira" } else { "Linear" };
-                    line = line.child(
-                        pill_button(palette, SharedString::from(format!("tracker-{tracker}")), None, title, index == sheet.tracker)
-                            .on_click(act(cx, SheetAct::Tracker(index))),
-                    );
-                }
+                    (format!("tracker-{tracker}").into(), title.into(), index == sheet.tracker, act(cx, SheetAct::Tracker(index)))
+                });
+                line = line.child(one_of(palette, choices.collect()));
             }
-            tickets = tickets.child(line.child(boxed(palette, &sheet.query)));
+            let field =
+                div().relative().flex().flex_1().min_w_0().child(boxed(palette, &sheet.query).pl(pt(26.0))).child(
+                    div().absolute().left(pt(8.0)).top(pt(7.0)).child(icon("search").size(pt(12.0)).text_color(palette.secondary())),
+                );
+            tickets = tickets.child(line.child(field));
             if sheet.searching {
                 tickets = tickets.child(div().text_size(pt(11.5)).text_color(palette.tertiary()).child("Searching…"));
+            } else if sheet.found.is_empty() && !sheet.query.read(cx).text().trim().is_empty() {
+                tickets = tickets.child(div().text_size(pt(11.5)).text_color(palette.secondary()).child("No ticket matches."));
             }
-            for (index, issue) in sheet.found.iter().take(6).enumerate() {
-                tickets = tickets.child(
+            let mut results = div().id("found-issues").flex().flex_col().w_full().max_h(pt(195.0)).overflow_y_scroll();
+            for (index, issue) in sheet.found.iter().enumerate() {
+                let picked = sheet.issues.iter().any(|each| each.identifier == issue.identifier);
+                results = results.child(
                     div()
                         .id(SharedString::from(format!("found-issue-{index}")))
                         .flex()
                         .items_center()
                         .gap(pt(8.0))
                         .w_full()
+                        .flex_none()
                         .h(pt(26.0))
                         .px(pt(8.0))
                         .rounded(pt(6.0))
                         .cursor_pointer()
                         .hover(|style| style.bg(palette.primary(0.07)))
+                        .child(icon(if picked { "check-circle" } else { "circle" }).flex_none().size(pt(13.0)).text_color(if picked {
+                            palette.accent
+                        } else {
+                            palette.tertiary()
+                        }))
                         .child(
                             div()
                                 .flex_none()
+                                .w(pt(72.0))
+                                .truncate()
+                                .font_family(crate::terminal::FONT)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_size(pt(12.0))
-                                .text_color(palette.accent)
+                                .text_color(crate::pods::issue_tint(palette, issue))
                                 .child(issue.identifier.clone()),
                         )
                         .child(div().flex_1().min_w_0().truncate().text_size(pt(12.5)).child(issue.title.clone()))
@@ -892,24 +1036,26 @@ fn new_pod(shell: &Shell, sheet: &NewPod, cx: &mut Context<Shell>) -> AnyElement
                         .on_click(act(cx, SheetAct::PickIssue(index))),
                 );
             }
+            if !sheet.found.is_empty() {
+                tickets = tickets.child(results);
+            }
         }
     }
     if !sheet.issues.is_empty() {
         let mut chips = div().flex().flex_wrap().gap(pt(6.0));
         for (index, issue) in sheet.issues.iter().enumerate() {
+            let tint = crate::pods::issue_tint(palette, issue);
             chips = chips.child(
                 div()
                     .flex()
                     .items_center()
                     .gap(pt(5.0))
-                    .h(pt(22.0))
-                    .px(pt(8.0))
-                    .rounded_full()
-                    .bg(palette.accent.opacity(0.14))
-                    .border_1()
-                    .border_color(palette.accent.opacity(0.35))
+                    .h(pt(24.0))
+                    .px(pt(9.0))
+                    .rounded(pt(12.0))
+                    .bg(tint.opacity(tint.a * 0.15))
                     .text_size(pt(12.0))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(palette.accent).child(issue.identifier.clone()))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(tint).child(issue.identifier.clone()))
                     .child(div().max_w(pt(220.0)).truncate().child(issue.title.clone()))
                     .child(
                         div()
@@ -933,9 +1079,9 @@ fn new_pod(shell: &Shell, sheet: &NewPod, cx: &mut Context<Shell>) -> AnyElement
             .flex_col()
             .gap(pt(8.0))
             .w_full()
-            .child(row(palette, "Name", boxed(palette, &sheet.name)))
+            .child(section("Pod"))
+            .child(row("Name", boxed(palette, &sheet.name)))
             .child(row(
-                palette,
                 "Folder",
                 div()
                     .flex()
@@ -943,7 +1089,7 @@ fn new_pod(shell: &Shell, sheet: &NewPod, cx: &mut Context<Shell>) -> AnyElement
                     .min_w_0()
                     .items_center()
                     .gap(pt(8.0))
-                    .child(boxed(palette, &sheet.slug).flex_none().w(pt(150.0)))
+                    .child(boxed(palette, &sheet.slug).font_family(crate::terminal::FONT).flex_none().w(pt(190.0)))
                     .child(
                         div()
                             .flex_1()
@@ -955,8 +1101,8 @@ fn new_pod(shell: &Shell, sheet: &NewPod, cx: &mut Context<Shell>) -> AnyElement
                             .child(place),
                     ),
             ))
-            .child(row(palette, "Branch", boxed(palette, &sheet.branch)))
-            .child(row(palette, "Base", boxed(palette, &sheet.base))),
+            .child(row("Branch", boxed(palette, &sheet.branch).font_family(crate::terminal::FONT)))
+            .child(row("Base", boxed(palette, &sheet.base).font_family(crate::terminal::FONT))),
     );
 
     // Which repositories get a worktree.
@@ -967,7 +1113,7 @@ fn new_pod(shell: &Shell, sheet: &NewPod, cx: &mut Context<Shell>) -> AnyElement
             .gap(pt(6.0))
             .w_full()
             .pb(pt(3.0))
-            .child(label(palette, "Repositories"))
+            .child(section_about(palette, "Repositories", "One worktree is created per selected repository."))
             .child(div().flex_1())
             .child(
                 pill_button(palette, "repos-defaults", None, "Defaults", false)
@@ -1100,22 +1246,11 @@ fn new_pod(shell: &Shell, sheet: &NewPod, cx: &mut Context<Shell>) -> AnyElement
     let adding = adds_to.is_some();
     let blocked = sheet.room_problem.is_some();
 
-    card(palette, "sheet-new-pod", 560.0)
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(pt(10.0))
-                .w_full()
-                .px(pt(20.0))
-                .pt(pt(18.0))
-                .pb(pt(4.0))
-                .child(div().text_size(pt(18.0)).font_weight(FontWeight::SEMIBOLD).child("New Pod"))
-                .child(div().flex_1())
-                .child(icon("folder").size(pt(12.0)).text_color(palette.secondary()))
-                .child(div().text_size(pt(12.5)).text_color(palette.secondary()).child(sheet.project.name.clone())),
-        )
+    // Faint until there is something to make; a click still says what is missing.
+    let incomplete = slug.is_empty() || !sheet.repos.iter().any(|repo| !has(repo));
+
+    card(palette, "sheet-new-pod", 640.0)
+        .child(head(palette, None, "New Pod", 17.0, None, Some(head_project(palette, &sheet.project.name))))
         .child(body)
         .child(
             foot(palette)
@@ -1140,11 +1275,27 @@ fn new_pod(shell: &Shell, sheet: &NewPod, cx: &mut Context<Shell>) -> AnyElement
                 .child(pill_button(palette, "sheet-cancel", None, "Cancel", false).on_click(act(cx, SheetAct::Dismiss)))
                 .child(
                     pill_button(palette, "sheet-submit", Some("plus"), "Create Pod", true)
-                        .when(blocked, |this| this.opacity(0.4))
+                        .when(blocked || incomplete, |this| this.opacity(0.4))
                         .when(!blocked, |this| this.on_click(act(cx, SheetAct::Submit))),
                 ),
         )
         .into_any_element()
+}
+
+/// What Delete takes, in one line beside it.
+fn delete_summary(worktrees: usize, branches: bool, sessions: usize, pods: usize) -> String {
+    let counted = |count: usize, one: &str| format!("{count} {one}{}", if count == 1 { "" } else { "s" });
+    let mut parts = vec![counted(worktrees, "worktree")];
+    if branches {
+        parts.push(if worktrees == 1 { "its branch".into() } else { "their branches".into() });
+    }
+    if sessions > 0 {
+        parts.push(counted(sessions, "session"));
+    }
+    if pods > 0 {
+        parts.push(counted(pods, "spun-off pod"));
+    }
+    format!("Deletes {}", parts.join(", "))
 }
 
 fn delete_pod(shell: &Shell, sheet: &DeletePod, cx: &mut Context<Shell>) -> AnyElement {
@@ -1159,11 +1310,17 @@ fn delete_pod(shell: &Shell, sheet: &DeletePod, cx: &mut Context<Shell>) -> AnyE
     };
     let mut body = div().id("delete-pod-body").flex().flex_col().gap(pt(18.0)).w_full().min_h_0().overflow_y_scroll().p(pt(20.0));
 
-    let mut worktrees = div().flex().flex_col().gap(pt(7.0)).w_full().child(label(palette, "Worktrees"));
-    for (pod, member) in every.iter().flat_map(|pod| pod.members.iter().map(move |member| (*pod, member))) {
-        let changed = shell.snapshot.statuses.get(&member.worktree.path).map_or(0, |status| status.changed_files);
+    let mut worktrees = div().flex().flex_col().gap(pt(7.0)).w_full().child(section("Worktrees"));
+    for (pod, index, member) in
+        every.iter().flat_map(|pod| pod.members.iter().enumerate().map(move |(index, member)| (*pod, index, member)))
+    {
         // With several pods a repository's name alone does not say whose worktree it is.
-        let title = if several { format!("{} · {}", pod.name(), member.repo_name) } else { member.repo_name.clone() };
+        if several && index == 0 {
+            worktrees =
+                worktrees.child(div().pt(pt(3.0)).truncate().text_size(pt(12.0)).font_weight(FontWeight::SEMIBOLD).child(pod.name()));
+        }
+        let changed = shell.snapshot.statuses.get(&member.worktree.path).map_or(0, |status| status.changed_files);
+        let title = member.repo_name.clone();
         let detail = if changed > 0 {
             format!("{changed} uncommitted change{} would be lost", if changed == 1 { "" } else { "s" })
         } else {
@@ -1183,7 +1340,7 @@ fn delete_pod(shell: &Shell, sheet: &DeletePod, cx: &mut Context<Shell>) -> AnyE
     body = body.child(worktrees);
 
     // What is running there, read fresh.
-    let mut running = div().flex().flex_col().gap(pt(7.0)).w_full().child(label(palette, "Running here"));
+    let mut running = div().flex().flex_col().gap(pt(7.0)).w_full().child(section("Running here"));
     match &sheet.preview {
         None => running = running.child(div().text_size(pt(11.5)).text_color(palette.secondary()).child("Reading the process table…")),
         Some(preview) if preview.running.is_empty() => {
@@ -1247,7 +1404,7 @@ fn delete_pod(shell: &Shell, sheet: &DeletePod, cx: &mut Context<Shell>) -> AnyE
 
     // What goes with it.
     let branch = if several { every.iter().find_map(|pod| pod.branch()) } else { sheet.pod.branch() };
-    let mut extras = div().flex().flex_col().gap(pt(12.0)).w_full().child(label(palette, "Take with it"));
+    let mut extras = div().flex().flex_col().gap(pt(12.0)).w_full().child(section("Take with it"));
     if let Some(branch) = &branch {
         extras = extras.child(
             choice(
@@ -1308,37 +1465,20 @@ fn delete_pod(shell: &Shell, sheet: &DeletePod, cx: &mut Context<Shell>) -> AnyE
     }
     body = body.child(extras);
 
+    let sessions_going = sheet.preview.as_ref().filter(|_| sheet.sessions).map_or(0, |preview| preview.logs);
+    let pods_going = if sheet.nested { nested.len() } else { 0 };
+    let title = if several { format!("Delete {} pods?", every.len()) } else { format!("Delete pod “{}”?", sheet.name) };
     card(palette, "sheet-delete-pod", 560.0)
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                .items_start()
-                .gap(pt(12.0))
-                .w_full()
-                .p(pt(20.0))
-                .border_b_1()
-                .border_color(palette.primary(0.09))
-                .child(div().pt(pt(3.0)).child(icon("warning").size(pt(18.0)).text_color(palette.red())))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(pt(3.0))
-                        .child(div().text_size(pt(16.0)).font_weight(FontWeight::SEMIBOLD).child(if several {
-                            format!("Delete {} pods?", every.len())
-                        } else {
-                            format!("Delete pod “{}”?", sheet.name)
-                        }))
-                        .child(div().text_size(pt(12.5)).text_color(palette.secondary()).child(lost)),
-                ),
-        )
+        .child(head(palette, Some(("trash", palette.red())), title, 15.0, Some(lost), None))
         .child(body)
         .child(
             foot(palette)
-                .child(div().flex_1())
+                .child(div().flex_1().min_w_0().truncate().text_size(pt(11.5)).text_color(palette.secondary()).child(delete_summary(
+                    members,
+                    sheet.branches && branch.is_some(),
+                    sessions_going,
+                    pods_going,
+                )))
                 .child(pill_button(palette, "sheet-cancel", None, "Cancel", false).on_click(act(cx, SheetAct::Dismiss)))
                 .child(
                     pill_button(palette, "sheet-submit", None, "Delete", false)
@@ -1363,16 +1503,17 @@ fn operation(shell: &Shell, progress: &Progress, cx: &mut Context<Shell>) -> Any
     };
     let mut steps =
         div().id("operation-steps").flex().flex_col().gap(pt(9.0)).w_full().min_h_0().overflow_y_scroll().px(pt(20.0)).py(pt(14.0));
-    for step in &progress.steps {
-        let (glyph, ink) = match &step.status {
-            StepStatus::Pending => ("circle", palette.tertiary()),
-            StepStatus::Running => ("refresh", palette.accent),
-            StepStatus::Done => ("check", palette.green()),
-            StepStatus::Failed(_) => ("x", palette.red()),
+    for (index, step) in progress.steps.iter().enumerate() {
+        let look = match &step.status {
+            StepStatus::Pending => StepLook::Waiting,
+            StepStatus::Running => StepLook::Running,
+            StepStatus::Done => StepLook::Done,
+            StepStatus::Failed(_) => StepLook::Failed,
         };
         let mut words = div().flex().flex_col().flex_1().min_w_0().gap(pt(2.0)).child(
             div()
-                .font_weight(FontWeight::MEDIUM)
+                .text_size(pt(13.0))
+                .font_weight(FontWeight::BOLD)
                 .text_color(if step.status == StepStatus::Pending { palette.secondary() } else { palette.text() })
                 .child(step.title.clone()),
         );
@@ -1380,11 +1521,24 @@ fn operation(shell: &Shell, progress: &Progress, cx: &mut Context<Shell>) -> Any
             words = words.child(div().text_size(pt(11.5)).text_color(palette.red()).child(problem.clone()));
         }
         // The last few lines the step said, as a command prints them.
-        let tail = step.log.len().saturating_sub(4);
-        for line in &step.log[tail..] {
-            words = words.child(
-                div().truncate().font_family(crate::terminal::FONT).text_size(pt(11.0)).text_color(palette.tertiary()).child(line.clone()),
-            );
+        let said: Vec<&String> = step.log.iter().filter(|line| !line.trim().is_empty()).collect();
+        let tail = said.len().saturating_sub(4);
+        if !said.is_empty() {
+            let mut printed = div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .mt(pt(3.0))
+                .p(pt(8.0))
+                .rounded(pt(6.0))
+                .bg(palette.primary(0.05))
+                .font_family(crate::terminal::FONT)
+                .text_size(pt(10.0))
+                .text_color(palette.secondary());
+            for line in &said[tail..] {
+                printed = printed.child(div().truncate().child(line.to_string()));
+            }
+            words = words.child(printed);
         }
         steps = steps.child(
             div()
@@ -1392,15 +1546,44 @@ fn operation(shell: &Shell, progress: &Progress, cx: &mut Context<Shell>) -> Any
                 .items_start()
                 .gap(pt(9.0))
                 .w_full()
-                .child(div().pt(pt(3.0)).child(icon(glyph).size(pt(11.0)).text_color(ink)))
+                .child(div().pt(pt(2.0)).child(step_mark(shell, ("operation-step", index), look)))
                 .child(words),
         );
     }
-    let mut buttons = foot(palette).child(div().flex_1());
+    let closes = shell.snapshot.prefs.auto_close_log;
+    let mut buttons = foot(palette)
+        // Said here too, where it is wanted; a pod being made waits to be opened either way.
+        .when(!progress.is_finished && progress.pod.is_none(), |this| {
+            let set = SettingsAct::Set { path: vec!["autoCloseOperationLog".into()], value: (!closes).into() };
+            this.child(
+                div()
+                    .id("operation-closes")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(pt(7.0))
+                    .cursor_pointer()
+                    .text_size(pt(12.0))
+                    .text_color(palette.secondary())
+                    .child(tick(palette, closes))
+                    .child("Close by itself when done")
+                    .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Settings(set.clone()), window, cx))),
+            )
+        })
+        .child(div().flex_1());
     if progress.is_finished {
         let made = progress.pod.is_some();
         buttons = buttons.child(pill_button(palette, "operation-done", None, "Done", !made).on_click(act(cx, SheetAct::Clear(id))));
         if made {
+            // The other way in: each worktree the pod got, in Cursor.
+            let paths = progress.pod.as_ref().and_then(|(project, slug)| shell.pod(*project, slug)).map(Pod::member_paths);
+            if let Some(paths) = paths.filter(|paths| !paths.is_empty()) {
+                let act = Act::Chain(vec![Act::Sheet(SheetAct::Clear(id)), Act::OpenInCursor(paths)]);
+                buttons = buttons.child(
+                    pill_button(palette, "operation-cursor", Some("code"), "Open in Cursor", false)
+                        .on_click(cx.listener(move |this, _, window, cx| this.run(act.clone(), window, cx))),
+                );
+            }
             buttons =
                 buttons.child(pill_button(palette, "operation-open", Some("box"), "Open Pod", true).on_click(act(cx, SheetAct::OpenMade)));
         } else if let Some(offer) = &progress.finish_action {
@@ -1419,28 +1602,15 @@ fn operation(shell: &Shell, progress: &Progress, cx: &mut Context<Shell>) -> Any
             )
             .child(pill_button(palette, "operation-hide", None, "Hide", true).on_click(act(cx, SheetAct::HideOperation)));
     }
+    let bar = div()
+        .w_full()
+        .h(pt(4.0))
+        .rounded_full()
+        .bg(palette.primary(0.1))
+        .child(div().h_full().rounded_full().bg(tint).w(gpui::relative(progress.fraction() as f32)));
     card(palette, "sheet-operation", 500.0)
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .gap(pt(4.0))
-                .w_full()
-                .px(pt(20.0))
-                .pt(pt(18.0))
-                .child(div().text_size(pt(16.0)).font_weight(FontWeight::SEMIBOLD).child(progress.headline()))
-                .child(div().truncate().text_size(pt(12.5)).text_color(palette.secondary()).child(progress.subject.clone()))
-                .child(
-                    div()
-                        .mt(pt(8.0))
-                        .w_full()
-                        .h(pt(4.0))
-                        .rounded_full()
-                        .bg(palette.primary(0.1))
-                        .child(div().h_full().rounded_full().bg(tint).w(gpui::relative(progress.fraction() as f32))),
-                ),
-        )
+        .child(head(palette, None, progress.headline(), 15.0, Some(progress.subject.clone()), None).border_b_0().pb(pt(10.0)))
+        .child(div().flex_none().w_full().px(pt(20.0)).pb(pt(14.0)).border_b_1().border_color(palette.primary(0.09)).child(bar))
         .child(steps)
         .child(buttons)
         .into_any_element()
@@ -1502,6 +1672,13 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_foot_of_a_delete_counts_what_goes() {
+        assert_eq!(delete_summary(1, false, 0, 0), "Deletes 1 worktree");
+        assert_eq!(delete_summary(1, true, 1, 0), "Deletes 1 worktree, its branch, 1 session");
+        assert_eq!(delete_summary(3, true, 12, 2), "Deletes 3 worktrees, their branches, 12 sessions, 2 spun-off pods");
+    }
 
     #[test]
     fn sizes_are_said_in_the_unit_that_fits() {

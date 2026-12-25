@@ -4,11 +4,12 @@
 
 use crate::controls::pill_button;
 use crate::input::{InputEvent, TextInput};
-use crate::sheets::{boxed, card, choice, foot, label};
+use crate::sheets::{boxed, card, choice, foot, head, section};
 use crate::shell::{Act, Shell};
 use crate::theme::pt;
+use crate::tip::Tipped;
 use baboon_core::models::Project;
-use gpui::{div, prelude::*, AnyElement, Context, Entity, FontWeight, SharedString, Subscription, Window};
+use gpui::{div, prelude::*, AnyElement, Context, Entity, SharedString, Subscription, Window};
 use std::collections::HashMap;
 use uuid::Uuid;
 
@@ -270,13 +271,13 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
         .gap(pt(14.0))
         .px(pt(20.0))
         .py(pt(16.0))
-        .child(div().flex().flex_col().gap(pt(5.0)).child(label(palette, "Name")).child(boxed(palette, &sheet.name)))
+        .child(div().flex().flex_col().gap(pt(5.0)).child(section("Name")).child(boxed(palette, &sheet.name)))
         .child(
             div()
                 .flex()
                 .flex_col()
                 .gap(pt(5.0))
-                .child(label(palette, "Root folder"))
+                .child(section("Root folder"))
                 .child(
                     div()
                         .flex()
@@ -292,6 +293,14 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
                                 .text_color(if project.root_path.is_empty() { palette.secondary() } else { palette.text() })
                                 .child(if project.root_path.is_empty() { "Not chosen".to_string() } else { project.root_path.clone() }),
                         )
+                        .when(!project.root_path.is_empty(), |this| {
+                            let root = project.root_path.clone();
+                            this.child(
+                                crate::controls::icon_button(palette, "project-reveal", "folder", 13.0)
+                                    .tip(palette, "Reveal in Finder")
+                                    .on_click(cx.listener(move |this, _, window, cx| this.run(Act::RevealInFinder(root.clone()), window, cx))),
+                            )
+                        })
                         .child(pill_button(palette, "project-choose", None, "Choose…", false).on_click(act(cx, ProjectAct::Choose))),
                 )
                 .child(note(format!(
@@ -305,7 +314,7 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
                 .flex_col()
                 .gap(pt(7.0))
                 .child(
-                    div().flex().items_center().child(label(palette, "Repositories")).child(div().flex_1()).child(
+                    div().flex().items_center().child(section("Repositories")).child(div().flex_1()).child(
                         pill_button(palette, "project-rescan", None, "Rescan", false)
                             .when(project.root_path.is_empty(), |this| this.opacity(0.5))
                             .when(!project.root_path.is_empty(), |this| this.on_click(act(cx, ProjectAct::Rescan))),
@@ -321,7 +330,7 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
                 .flex()
                 .flex_col()
                 .gap(pt(8.0))
-                .child(label(palette, "Options"))
+                .child(section("Options"))
                 .child(
                     choice(palette, "project-copy-env", project.copy_env_files, true, "Copy git-ignored .env files from the main checkout into new worktrees", "")
                         .on_click(act(cx, ProjectAct::CopyEnv)),
@@ -372,11 +381,7 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
             );
     }
     let content = card(palette, "project-sheet", 680.0)
-        .child(div().flex_none().px(pt(20.0)).pt(pt(16.0)).text_size(pt(15.0)).font_weight(FontWeight::SEMIBOLD).child(if sheet.is_edit {
-            "Edit Project"
-        } else {
-            "New Project"
-        }))
+        .child(head(palette, None, if sheet.is_edit { "Edit Project" } else { "New Project" }, 17.0, None, None))
         .child(div().id("project-scroll").flex_1().min_h_0().overflow_y_scroll().child(body))
         .child(bar);
     Some(

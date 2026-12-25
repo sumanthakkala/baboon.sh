@@ -4,11 +4,11 @@
 //! tools run — so the sheet, the command line and an agent see the same steps: a first commit
 //! always, a failing step never undoing what was done, and a pod to start in.
 
-use crate::controls::pill_button;
+use crate::controls::{pill_button, tag};
 use crate::icons::icon;
 use crate::input::{InputEvent, TextInput};
 use crate::menu::MenuItem;
-use crate::sheets::{boxed, card, choice, foot, label};
+use crate::sheets::{boxed, card, choice, foot, head, one_of, section, section_about, step_mark, StepLook};
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
 use crate::tip::Tipped;
@@ -836,14 +836,7 @@ fn then_choice(palette: &Palette, id: &str, then: Then, first_pod: &FirstPod, cx
         .flex()
         .flex_col()
         .gap(pt(7.0))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(pt(2.0))
-                .child(label(palette, "Then"))
-                .child(div().text_size(pt(11.5)).text_color(palette.secondary()).child("Where to pick up once the repository is here.")),
-        )
+        .child(section_about(palette, "Then", "Where to pick up once the repository is here."))
         .child(option(Then::Pod, "pod", "Start working: a pod, opened in Cursor", "A first pod on its own branch and worktree."))
         .when(then == Then::Pod, |this| {
             let field = |title: &str, input: &Entity<TextInput>| {
@@ -881,33 +874,28 @@ fn cancel_or_abort(palette: &Palette, sheet: &RepoSheet, cx: &mut Context<Shell>
         .on_click(act(cx, RepoAct::Cancel))
 }
 
-fn steps(palette: &Palette, sheet: &RepoSheet) -> Option<Div> {
+fn steps(shell: &Shell, sheet: &RepoSheet) -> Option<Div> {
+    let palette = &shell.palette;
     if sheet.steps.is_empty() && sheet.problem.is_none() {
         return None;
     }
     let mut list = div().flex().flex_col().gap(pt(4.0)).p(pt(10.0)).rounded(pt(8.0)).bg(palette.primary(0.04));
-    for step in &sheet.steps {
-        let (glyph, tint) = match step.status.as_str() {
-            "done" => ("check", palette.green()),
-            "failed" => ("x", palette.red()),
-            "running" => ("circle", palette.accent),
-            _ => ("circle", palette.tertiary()),
+    for (index, step) in sheet.steps.iter().enumerate() {
+        let look = match step.status.as_str() {
+            "done" => StepLook::Done,
+            "failed" => StepLook::Failed,
+            "running" => StepLook::Running,
+            _ => StepLook::Waiting,
         };
         list = list.child(
-            div()
-                .flex()
-                .items_start()
-                .gap(pt(7.0))
-                .text_size(pt(12.0))
-                .child(div().pt(pt(2.0)).child(icon(glyph).size(pt(11.0)).text_color(tint)))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .min_w_0()
-                        .child(step.title.clone())
-                        .children(step.error.clone().map(|error| div().text_size(pt(11.0)).text_color(palette.red()).child(error))),
-                ),
+            div().flex().items_start().gap(pt(7.0)).text_size(pt(12.0)).child(step_mark(shell, ("repo-step", index), look)).child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .child(step.title.clone())
+                    .children(step.error.clone().map(|error| div().text_size(pt(11.0)).text_color(palette.red()).child(error))),
+            ),
         );
     }
     if let Some(problem) = &sheet.problem {
@@ -919,13 +907,11 @@ fn steps(palette: &Palette, sheet: &RepoSheet) -> Option<Div> {
 fn new_repo(shell: &Shell, sheet: &RepoSheet, new: &NewRepo, cx: &mut Context<Shell>) -> AnyElement {
     let palette = &shell.palette;
     let project = shell.snapshot.selected().map(|project| project.name.clone()).unwrap_or_default();
-    let mut templates = div().flex().gap(pt(6.0));
-    for (template, title) in [(RepoTemplate::Readme, "README"), (RepoTemplate::AgentReady, "Agent-ready"), (RepoTemplate::Empty, "Empty")] {
-        templates = templates.child(
-            pill_button(palette, format!("repo-template-{title}"), None, title, new.template == template)
-                .on_click(act(cx, RepoAct::Template(template))),
-        );
-    }
+    let templates = [(RepoTemplate::Readme, "README"), (RepoTemplate::AgentReady, "Agent-ready"), (RepoTemplate::Empty, "Empty")];
+    let templates = templates.map(|(template, title)| {
+        (format!("repo-template-{title}").into(), title.into(), new.template == template, act(cx, RepoAct::Template(template)))
+    });
+    let templates = one_of(palette, templates.into());
     let about = match new.template {
         RepoTemplate::Readme => "A README with the name and what it is for.",
         RepoTemplate::AgentReady => "README, AGENTS.md for the coding agents, and CLAUDE.md pointing at it.",
@@ -937,15 +923,15 @@ fn new_repo(shell: &Shell, sheet: &RepoSheet, new: &NewRepo, cx: &mut Context<Sh
         .gap(pt(12.0))
         .px(pt(20.0))
         .py(pt(16.0))
-        .child(div().flex().flex_col().gap(pt(5.0)).child(label(palette, "Name")).child(boxed(palette, &new.name)))
-        .child(div().flex().flex_col().gap(pt(5.0)).child(label(palette, "Description")).child(boxed(palette, &new.description)))
-        .child(div().flex().flex_col().gap(pt(5.0)).child(label(palette, "Default branch")).child(boxed(palette, &new.branch)))
+        .child(div().flex().flex_col().gap(pt(5.0)).child(section("Name")).child(boxed(palette, &new.name)))
+        .child(div().flex().flex_col().gap(pt(5.0)).child(section("Description")).child(boxed(palette, &new.description)))
+        .child(div().flex().flex_col().gap(pt(5.0)).child(section("Default branch")).child(boxed(palette, &new.branch)))
         .child(
             div()
                 .flex()
                 .flex_col()
                 .gap(pt(5.0))
-                .child(label(palette, "Starts with"))
+                .child(section("Starts with"))
                 .child(templates)
                 .child(div().text_size(pt(11.5)).text_color(palette.secondary()).child(about)),
         )
@@ -994,23 +980,16 @@ fn new_repo(shell: &Shell, sheet: &RepoSheet, new: &NewRepo, cx: &mut Context<Sh
             let remote =
                 if new.ssh { format!("git@github.com:{owner}/{name}.git") } else { format!("https://github.com/{owner}/{name}.git") };
             body = body.child(
-                div()
-                    .pl(pt(24.0))
-                    .flex()
-                    .items_center()
-                    .gap(pt(6.0))
-                    .child(pill_button(palette, "repo-https", None, "HTTPS", !new.ssh).h(pt(22.0)).on_click(act(cx, RepoAct::Ssh(false))))
-                    .child(pill_button(palette, "repo-ssh", None, "SSH", new.ssh).h(pt(22.0)).on_click(act(cx, RepoAct::Ssh(true))))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(crate::terminal::FONT)
-                            .text_size(pt(11.0))
-                            .text_color(palette.tertiary())
-                            .child(remote),
-                    ),
+                div().pl(pt(24.0)).flex().items_center().gap(pt(6.0)).child(protocol(palette, "repo", new.ssh, cx)).child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(crate::terminal::FONT)
+                        .text_size(pt(11.0))
+                        .text_color(palette.tertiary())
+                        .child(remote),
+                ),
             );
         }
     }
@@ -1027,24 +1006,9 @@ fn new_repo(shell: &Shell, sheet: &RepoSheet, new: &NewRepo, cx: &mut Context<Sh
                 .child(div().flex_1().min_w_0().child(problem.clone())),
         );
     }
-    body = body.children(steps(palette, sheet));
+    body = body.children(steps(shell, sheet));
     card(palette, "new-repo-sheet", 540.0)
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .gap(pt(2.0))
-                .px(pt(20.0))
-                .pt(pt(16.0))
-                .child(div().text_size(pt(15.0)).font_weight(FontWeight::SEMIBOLD).child("New Repository"))
-                .child(
-                    div()
-                        .text_size(pt(11.5))
-                        .text_color(palette.secondary())
-                        .child(format!("In {project}, beside its other repositories.")),
-                ),
-        )
+        .child(head(palette, None, "New Repository", 17.0, Some(format!("In {project}, beside its other repositories.")), None))
         .child(div().id("new-repo-scroll").flex_1().min_h_0().overflow_y_scroll().child(body))
         .child(
             foot(palette).child(div().flex_1()).child(cancel_or_abort(palette, sheet, cx)).child(
@@ -1061,11 +1025,22 @@ fn new_repo(shell: &Shell, sheet: &RepoSheet, new: &NewRepo, cx: &mut Context<Sh
                     },
                     true,
                 )
-                .when(sheet.working, |this| this.opacity(0.5))
+                .when(sheet.working || new.name.read(cx).text().trim().is_empty(), |this| this.opacity(0.5))
                 .when(!sheet.working, |this| this.on_click(act(cx, RepoAct::Create))),
             ),
         )
         .into_any_element()
+}
+
+/// How git reaches GitHub for it.
+fn protocol(palette: &Palette, id: &str, ssh: bool, cx: &mut Context<Shell>) -> Div {
+    one_of(
+        palette,
+        vec![
+            (format!("{id}-https").into(), "HTTPS".into(), !ssh, act(cx, RepoAct::Ssh(false))),
+            (format!("{id}-ssh").into(), "SSH".into(), ssh, act(cx, RepoAct::Ssh(true))),
+        ],
+    )
 }
 
 /// Who the repository is made under and who can see it: asked of GitHub, then chosen.
@@ -1102,8 +1077,13 @@ fn owner_row(
                     .child(icon("chevron-down").size(pt(10.0)).text_color(palette.tertiary()))
                     .on_click(act(cx, RepoAct::PickOwner)),
             )
-            .child(pill_button(palette, "repo-private", Some("lock"), "Private", private).on_click(act(cx, RepoAct::Private(true))))
-            .child(pill_button(palette, "repo-public", None, "Public", !private).on_click(act(cx, RepoAct::Private(false))))
+            .child(one_of(
+                palette,
+                vec![
+                    ("repo-private".into(), "Private".into(), private, act(cx, RepoAct::Private(true))),
+                    ("repo-public".into(), "Public".into(), !private, act(cx, RepoAct::Private(false))),
+                ],
+            ))
             .into_any_element(),
     }
 }
@@ -1129,30 +1109,35 @@ fn publish(shell: &Shell, sheet: &RepoSheet, publish: &PublishRepo, cx: &mut Con
             "{} has no remote. Publishing makes it on GitHub, points origin at it, pushes the branch its main checkout is on and records that branch as origin’s default.",
             publish.name
         )))
-        .child(div().flex().flex_col().gap(pt(5.0)).child(label(palette, "Description")).child(boxed(palette, &publish.description)))
+        .child(div().flex().flex_col().gap(pt(5.0)).child(section("Description")).child(boxed(palette, &publish.description)))
         .child(
             div()
                 .flex()
                 .flex_col()
                 .gap(pt(5.0))
-                .child(label(palette, "On GitHub"))
+                .child(section("On GitHub"))
                 .child(owner_row(palette, &publish.owners, &publish.owner, publish.private, cx)),
         )
-        .children(steps(palette, sheet));
+        .children(steps(shell, sheet));
     let ready = matches!(publish.owners, Some(Ok(_))) && publish.owner.is_some() && !sheet.working;
     card(palette, "publish-repo-sheet", 540.0)
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(pt(8.0))
-                .px(pt(20.0))
-                .pt(pt(16.0))
-                .child(div().text_size(pt(15.0)).font_weight(FontWeight::SEMIBOLD).child("Publish to GitHub"))
-                .child(div().flex_1())
-                .child(div().text_size(pt(12.5)).text_color(palette.secondary()).child(publish.name.clone())),
-        )
+        .child(head(
+            palette,
+            None,
+            "Publish to GitHub",
+            17.0,
+            None,
+            Some(
+                div()
+                    .pt(pt(2.0))
+                    .max_w(pt(260.0))
+                    .truncate()
+                    .text_size(pt(12.5))
+                    .text_color(palette.secondary())
+                    .child(publish.name.clone())
+                    .into_any_element(),
+            ),
+        ))
         .child(div().id("publish-repo-scroll").flex_1().min_h_0().overflow_y_scroll().child(body))
         .child(
             foot(palette)
@@ -1220,6 +1205,17 @@ impl Explore {
     }
 }
 
+/// What a row of the list says about a repository, under its name.
+#[derive(Default)]
+struct Found {
+    private: bool,
+    tags: Vec<&'static str>,
+    about: String,
+    facts: String,
+    /// The folders on this Mac that are clones of it.
+    here: Vec<String>,
+}
+
 fn explore(shell: &Shell, sheet: &RepoSheet, explore: &Explore, cx: &mut Context<Shell>) -> AnyElement {
     let palette = &shell.palette;
     if let Some(chosen) = &explore.chosen {
@@ -1227,27 +1223,52 @@ fn explore(shell: &Shell, sheet: &RepoSheet, explore: &Explore, cx: &mut Context
     }
     let root = shell.snapshot.selected().map(|project| format!("{}/", project.root_path.trim_end_matches('/')));
     let project = shell.snapshot.selected().map(|project| project.id);
-    let mut list = div().flex().flex_col().gap(pt(2.0));
-    let row = |name: &str, detail: String, buttons: Vec<AnyElement>| {
+    let mut list = div().flex().flex_col();
+    let mut counted = None;
+    let row = |name: &str, found: Found, buttons: Vec<AnyElement>| {
+        let Found { private, tags, about, facts, here } = found;
         div()
             .id(SharedString::from(format!("explore-{name}")))
             .flex()
             .items_center()
             .gap(pt(10.0))
-            .min_h(pt(44.0))
+            .min_h(pt(48.0))
             .px(pt(10.0))
-            .py(pt(5.0))
-            .rounded(pt(7.0))
+            .py(pt(8.0))
+            .border_b_1()
+            .border_color(palette.primary(0.07))
             .hover(|style| style.bg(palette.primary(0.05)))
-            .child(icon("box").size(pt(14.0)).text_color(palette.secondary()))
+            .child(icon(if private { "lock" } else { "globe" }).flex_none().size(pt(14.0)).text_color(palette.secondary()))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .child(div().truncate().font_weight(FontWeight::MEDIUM).child(name.to_string()))
-                    .child(div().truncate().text_size(pt(11.0)).text_color(palette.secondary()).child(detail)),
+                    .gap(pt(2.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(pt(6.0))
+                            .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(name.to_string()))
+                            .children(tags.into_iter().map(|word| tag(word, palette.secondary()))),
+                    )
+                    .when(!about.is_empty(), |this| {
+                        this.child(div().truncate().text_size(pt(12.0)).text_color(palette.secondary()).child(about))
+                    })
+                    .when(!facts.is_empty(), |this| {
+                        this.child(div().truncate().text_size(pt(10.0)).text_color(palette.tertiary()).child(facts))
+                    })
+                    .when(!here.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .truncate()
+                                .text_size(pt(10.0))
+                                .text_color(palette.green())
+                                .child(format!("On this Mac: {}", here.join(", "))),
+                        )
+                    }),
             )
             .children(buttons)
     };
@@ -1255,7 +1276,11 @@ fn explore(shell: &Shell, sheet: &RepoSheet, explore: &Explore, cx: &mut Context
         let button = pill_button(palette, format!("clone-{named}"), Some("arrow-down"), "Clone…", false)
             .when(!sheet.working, |this| this.on_click(act(cx, RepoAct::Choose(named.clone()))))
             .into_any_element();
-        list = list.child(row(&named, "Any repository on GitHub you can read, by its name".into(), vec![button]));
+        list = list.child(row(
+            &named,
+            Found { about: "Any repository on GitHub you can read, by its name".into(), ..Found::default() },
+            vec![button],
+        ));
     }
     match &explore.repos {
         None => {
@@ -1268,8 +1293,9 @@ fn explore(shell: &Shell, sheet: &RepoSheet, explore: &Explore, cx: &mut Context
                 div().child(pill_button(palette, "explore-again", Some("refresh"), "Try Again", false).on_click(act(cx, RepoAct::Reload))),
             )
         }
-        Some(Ok(_)) => {
+        Some(Ok(every)) => {
             let text = |repo: &Value, key: &str| repo[key].as_str().unwrap_or("").to_string();
+            counted = Some((explore.shown().len().min(80), every.len()));
             let shown: Vec<&Value> = explore.shown().into_iter().take(80).collect();
             if shown.is_empty() && explore.named().is_none() {
                 list = list.child(div().py(pt(20.0)).text_size(pt(12.5)).text_color(palette.secondary()).child("No repository matches."));
@@ -1283,22 +1309,14 @@ fn explore(shell: &Shell, sheet: &RepoSheet, explore: &Explore, cx: &mut Context
                 let cloned = !places.is_empty();
                 // Here: in the project the window is on, where a pod can be made from it.
                 let here = places.iter().find(|(_, path)| root.as_ref().is_some_and(|root| path.starts_with(root.as_str()))).cloned();
-                let mut facts = Vec::new();
-                if repo["private"].as_bool().unwrap_or(false) {
-                    facts.push("private".to_string());
-                }
-                if repo["fork"].as_bool().unwrap_or(false) {
-                    facts.push("fork".to_string());
-                }
-                if repo["archived"].as_bool().unwrap_or(false) {
-                    facts.push("archived".to_string());
-                }
-                if !text(repo, "language").is_empty() {
-                    facts.push(text(repo, "language"));
-                }
-                if cloned {
-                    facts.push("already cloned".to_string());
-                }
+                let is = |key: &str| repo[key].as_bool().unwrap_or(false);
+                let found = Found {
+                    private: is("private"),
+                    tags: ["fork", "archived"].into_iter().filter(|word| is(word)).collect(),
+                    about: text(repo, "description"),
+                    facts: text(repo, "language"),
+                    here: places.iter().map(|(folder, _)| folder.clone()).collect(),
+                };
                 let mut buttons: Vec<AnyElement> = Vec::new();
                 if let (Some((folder, _)), Some(project)) = (here, project) {
                     if sheet.for_pod {
@@ -1331,9 +1349,7 @@ fn explore(shell: &Shell, sheet: &RepoSheet, explore: &Explore, cx: &mut Context
                     .when(!sheet.working, |this| this.on_click(act(cx, RepoAct::Choose(name.clone()))))
                     .into_any_element(),
                 );
-                let detail =
-                    [text(repo, "description")].into_iter().filter(|part| !part.is_empty()).chain(facts).collect::<Vec<_>>().join(" · ");
-                list = list.child(row(&name, detail, buttons));
+                list = list.child(row(&name, found, buttons));
             }
         }
     }
@@ -1369,7 +1385,8 @@ fn explore(shell: &Shell, sheet: &RepoSheet, explore: &Explore, cx: &mut Context
                 .tip(palette, "Ask GitHub again")
                 .on_click(act(cx, RepoAct::Reload)),
         );
-    card(palette, "explore-sheet", 640.0)
+    card(palette, "explore-sheet", 760.0)
+        .h(pt(660.0))
         .child(
             div()
                 .flex()
@@ -1379,12 +1396,14 @@ fn explore(shell: &Shell, sheet: &RepoSheet, explore: &Explore, cx: &mut Context
                 .px(pt(20.0))
                 .pt(pt(16.0))
                 .pb(pt(10.0))
-                .child(div().text_size(pt(15.0)).font_weight(FontWeight::SEMIBOLD).child("Explore GitHub"))
+                .border_b_1()
+                .border_color(palette.primary(0.09))
+                .child(div().text_size(pt(17.0)).font_weight(FontWeight::SEMIBOLD).child("Explore GitHub"))
                 .child(boxed(palette, &explore.query))
                 .child(filters),
         )
         .child(div().id("explore-scroll").flex_1().min_h_0().overflow_y_scroll().px(pt(12.0)).child(list))
-        .children(steps(palette, sheet).map(|steps| div().flex_none().px(pt(20.0)).py(pt(8.0)).child(steps)))
+        .children(steps(shell, sheet).map(|steps| div().flex_none().px(pt(20.0)).py(pt(8.0)).child(steps)))
         .child(
             foot(palette)
                 .when(!sheet.for_pod, |this| {
@@ -1394,6 +1413,12 @@ fn explore(shell: &Shell, sheet: &RepoSheet, explore: &Explore, cx: &mut Context
                             .on_click(act(cx, RepoAct::New)),
                     )
                 })
+                .children(counted.map(|(shown, every)| {
+                    div()
+                        .text_size(pt(11.5))
+                        .text_color(palette.secondary())
+                        .child(format!("{shown} of {every} repositor{}", if every == 1 { "y" } else { "ies" }))
+                }))
                 .child(div().flex_1())
                 .child(pill_button(palette, "explore-close", None, "Close", false).on_click(act(cx, RepoAct::Cancel))),
         )
@@ -1410,18 +1435,15 @@ fn clone_options(shell: &Shell, sheet: &RepoSheet, explore: &Explore, chosen: &s
         .gap(pt(12.0))
         .px(pt(20.0))
         .py(pt(16.0))
-        .child(div().flex().flex_col().gap(pt(5.0)).child(label(palette, "Folder")).child(boxed(palette, &explore.folder)).child(
+        .child(div().flex().flex_col().gap(pt(5.0)).child(section("Folder")).child(boxed(palette, &explore.folder)).child(
             div().text_size(pt(11.5)).text_color(palette.secondary()).child(format!("In {project}, beside its other repositories.")),
         ))
-        .child(
-            div().flex().flex_col().gap(pt(5.0)).child(label(palette, "Fetched over")).child(
-                div()
-                    .flex()
-                    .gap(pt(6.0))
-                    .child(pill_button(palette, "clone-https", None, "HTTPS", !explore.ssh).on_click(act(cx, RepoAct::Ssh(false))))
-                    .child(pill_button(palette, "clone-ssh", None, "SSH", explore.ssh).on_click(act(cx, RepoAct::Ssh(true)))),
-            ),
-        )
+        .child(div().flex().flex_col().gap(pt(5.0)).child(section("Fetched over")).child(div().flex().child(protocol(
+            palette,
+            "clone",
+            explore.ssh,
+            cx,
+        ))))
         .child(
             choice(
                 palette,
@@ -1436,7 +1458,7 @@ fn clone_options(shell: &Shell, sheet: &RepoSheet, explore: &Explore, chosen: &s
     if !sheet.for_pod {
         body = body.child(then_choice(palette, "explore", explore.then, &explore.first_pod, cx));
     }
-    body = body.children(steps(palette, sheet));
+    body = body.children(steps(shell, sheet));
     let title = if sheet.working {
         "Cloning…"
     } else if explore.then.pod() && !sheet.for_pod {
@@ -1446,17 +1468,7 @@ fn clone_options(shell: &Shell, sheet: &RepoSheet, explore: &Explore, chosen: &s
     };
     let go = chosen.to_string();
     card(palette, "explore-sheet", 540.0)
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(pt(8.0))
-                .px(pt(20.0))
-                .pt(pt(16.0))
-                .child(div().text_size(pt(15.0)).font_weight(FontWeight::SEMIBOLD).child("Clone"))
-                .child(div().truncate().text_size(pt(13.0)).text_color(palette.secondary()).child(chosen.to_string())),
-        )
+        .child(head(palette, None, "Clone", 17.0, Some(chosen.to_string()), None))
         .child(div().id("clone-options-scroll").flex_1().min_h_0().overflow_y_scroll().child(body))
         .child(
             foot(palette)
@@ -1468,7 +1480,7 @@ fn clone_options(shell: &Shell, sheet: &RepoSheet, explore: &Explore, chosen: &s
                 .child(cancel_or_abort(palette, sheet, cx))
                 .child(
                     pill_button(palette, "clone-go", Some("arrow-down"), title, true)
-                        .when(sheet.working, |this| this.opacity(0.5))
+                        .when(sheet.working || explore.folder.read(cx).text().trim().is_empty(), |this| this.opacity(0.5))
                         .when(!sheet.working, |this| this.on_click(act(cx, RepoAct::Clone(go)))),
                 ),
         )

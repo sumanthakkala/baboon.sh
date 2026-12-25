@@ -11,7 +11,7 @@
 use crate::controls::pill_button;
 use crate::icons::icon;
 use crate::input::{InputEvent, TextInput};
-use crate::sheets::{boxed, card, choice, foot, label, Sheet};
+use crate::sheets::{boxed, card, choice, foot, head, one_of, section as heading, Sheet};
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
 use crate::tip::Tipped;
@@ -59,6 +59,8 @@ pub enum BackupAct {
     File(PathBuf),
     /// Reads what a backup file holds.
     Read,
+    /// Whether the backup is written encrypted; unticking forgets what was typed.
+    Protect,
     Run,
 }
 
@@ -68,6 +70,8 @@ pub struct Backup {
     pub repos: HashSet<String>,
     pub databases: HashSet<String>,
     pub destination: Option<PathBuf>,
+    /// A passphrase is asked for, and none typed stops the backup.
+    pub protect: bool,
 }
 
 pub struct Restore {
@@ -223,7 +227,8 @@ impl Shell {
             BackupAct::OpenBackup => {
                 // Everything but the keys is on to start with; the keys need a passphrase.
                 let sections = Section::ALL.into_iter().filter(|section| *section != Section::Secrets).collect();
-                let backup = Backup { catalog: None, sections, repos: HashSet::new(), databases: HashSet::new(), destination: None };
+                let backup =
+                    Backup { catalog: None, sections, repos: HashSet::new(), databases: HashSet::new(), destination: None, protect: false };
                 self.backup_open(Kind::Backup(backup), window, cx);
                 self.ask_then(
                     cx,
@@ -303,7 +308,11 @@ impl Shell {
                 let Some(sheet) = &mut self.backup_sheet else { return };
                 sheet.problem = None;
                 match &mut sheet.kind {
-                    Kind::Backup(backup) => toggle(&mut backup.sections, section),
+                    Kind::Backup(backup) => {
+                        // Keys go only into an encrypted file, so choosing them asks for the passphrase.
+                        backup.protect |= section == Section::Secrets && !backup.sections.contains(&section);
+                        toggle(&mut backup.sections, section)
+                    }
                     Kind::Restore(restore) => toggle(&mut restore.sections, section),
                 }
             }
@@ -347,6 +356,17 @@ impl Shell {
             BackupAct::Fix(id) => self.backup_fix(&id, &setup, cx),
             BackupAct::CheckAgain => self.backup_checks(&setup, cx),
             BackupAct::Read => self.backup_read(setup, cx),
+            BackupAct::Protect => {
+                let Some(sheet) = &mut self.backup_sheet else { return };
+                let Kind::Backup(backup) = &mut sheet.kind else { return };
+                backup.protect = !backup.protect;
+                if !backup.protect {
+                    for field in [&sheet.passphrase, &sheet.confirm] {
+                        field.update(cx, |input, cx| input.set_text("", cx));
+                    }
+                }
+                sheet.problem = None;
+            }
             BackupAct::Run => self.backup_run(setup, cx),
         }
         cx.notify();
@@ -478,7 +498,7 @@ impl Shell {
                     return;
                 };
                 let sections = backup.chosen();
-                if let Some(problem) = passphrase_problem(&passphrase, &confirm, sections.contains(&Section::Secrets)) {
+                if let Some(problem) = passphrase_problem(&passphrase, &confirm, backup.protect, sections.contains(&Section::Secrets)) {
                     sheet.problem = Some(problem.into());
                     return;
                 }
@@ -529,9 +549,13 @@ impl Shell {
 
 /// Why a backup's passphrase cannot be used, if it cannot: none means no encryption, and
 /// then no keys; one is long enough and typed the same twice.
-fn passphrase_problem(passphrase: &str, confirm: &str, keys: bool) -> Option<&'static str> {
+fn passphrase_problem(passphrase: &str, confirm: &str, protect: bool, keys: bool) -> Option<&'static str> {
     if passphrase.is_empty() {
-        return keys.then_some("Sign-ins and keys are only written into a backup with a passphrase.");
+        if keys {
+            return Some("Sign-ins and keys are only written into a backup with a passphrase.");
+        }
+        // Asked for and never typed: the file would be written readable by anyone.
+        return protect.then_some("Type the passphrase, or untick encrypting the file.");
     }
     if passphrase.chars().count() < MINIMUM_PASSPHRASE {
         return Some("The passphrase needs at least 8 characters.");
@@ -679,13 +703,13 @@ fn backup_body(palette: &Palette, sheet: &BackupSheet, backup: &Backup, cx: &mut
     let Some(catalog) = &backup.catalog else {
         return body.child(div().text_size(pt(12.5)).text_color(palette.secondary()).child("Looking at what this Mac has…"));
     };
-    body = body.child(label(palette, "Baboon and the agents"));
+    body = body.child(heading("Baboon and the agents"));
     for section in Section::ALL.into_iter().filter(|section| !matches!(section, Section::Repos | Section::Postgres)) {
         let detail = about(catalog, section);
         body = body.child(section_row(palette, section, backup.sections.contains(&section), has(catalog, section), &detail, cx));
     }
 
-    body = body.child(label(palette, "Repositories and worktrees"));
+    body = body.child(heading("Repositories and worktrees"));
     if catalog.repos.is_empty() {
         body = body.child(note(palette, "No repositories in Baboon's projects."));
     } else {
@@ -708,7 +732,7 @@ fn backup_body(palette: &Palette, sheet: &BackupSheet, backup: &Backup, cx: &mut
         }
     }
 
-    body = body.child(label(palette, "Postgres databases"));
+    body = body.child(heading("Postgres databases"));
     match catalog.postgres.as_ref().filter(|server| !server.databases.is_empty()) {
         None => body = body.child(note(palette, about(catalog, Section::Postgres))),
         Some(server) => {
@@ -732,18 +756,37 @@ fn backup_body(palette: &Palette, sheet: &BackupSheet, backup: &Backup, cx: &mut
         }
     }
 
-    body.child(label(palette, "Protection"))
-        .child(boxed(palette, &sheet.passphrase))
-        .child(boxed(palette, &sheet.confirm))
-        .child(note(
+    body = body.child(heading("Protection")).child(
+        choice(
             palette,
-            format!(
-                "With a passphrase (at least {MINIMUM_PASSPHRASE} characters) the file is encrypted, and without it the file cannot be \
-                 opened — by anyone, Baboon included. Without one anyone with the file can read it, and sign-ins and keys are left out."
+            "backup-protect",
+            backup.protect,
+            true,
+            "Encrypt with a passphrase",
+            &format!(
+                "At least {MINIMUM_PASSPHRASE} characters. Forget it and the file cannot be opened — by anyone, Baboon included. \
+                 Sign-ins and keys are only written into an encrypted file."
             ),
-        ))
-        .child(label(palette, "Save as"))
-        .child(file_row(palette, backup.destination.as_ref(), "Not chosen yet", "Choose…", cx))
+        )
+        .on_click(act(cx, BackupAct::Protect)),
+    );
+    if backup.protect {
+        body = body
+            .child(div().flex().gap(pt(8.0)).pl(pt(24.0)).child(boxed(palette, &sheet.passphrase)).child(boxed(palette, &sheet.confirm)));
+    } else {
+        body = body.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(pt(6.0))
+                .pl(pt(24.0))
+                .text_size(pt(12.0))
+                .text_color(palette.orange())
+                .child(icon("warning").size(pt(11.0)).text_color(palette.orange()))
+                .child("Anyone with the file can read it."),
+        );
+    }
+    body.child(heading("Save as")).child(file_row(palette, backup.destination.as_ref(), "Not chosen yet", "Choose…", cx))
 }
 
 fn check_row(palette: &Palette, check: &Check, cx: &mut Context<Shell>) -> Div {
@@ -752,13 +795,23 @@ fn check_row(palette: &Palette, check: &Check, cx: &mut Context<Shell>) -> Div {
         Status::Warning => ("warning", palette.orange()),
         Status::Missing => ("x", palette.red()),
     };
+    // Solid, so what is missing is found by looking down the column.
+    let mark = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(pt(16.0))
+        .rounded_full()
+        .bg(tint)
+        .child(icon(glyph).size(pt(9.0)).text_color(gpui::white()));
     let mut blocked: Vec<&str> = check.blocks.iter().map(|section| section.title()).collect();
     blocked.sort_unstable();
     div()
         .flex()
         .items_start()
         .gap(pt(8.0))
-        .child(div().flex_none().pt(pt(2.0)).w(pt(16.0)).child(icon(glyph).size(pt(12.0)).text_color(tint)))
+        .child(mark)
         .child(
             div()
                 .flex()
@@ -791,7 +844,7 @@ fn check_row(palette: &Palette, check: &Check, cx: &mut Context<Shell>) -> Div {
 
 fn restore_body(palette: &Palette, sheet: &BackupSheet, restore: &Restore, places: Option<&Places>, cx: &mut Context<Shell>) -> Div {
     let choose = if restore.file.is_some() { "Choose Another…" } else { "Choose…" };
-    let mut body = div().flex().flex_col().gap(pt(12.0)).child(label(palette, "Backup file")).child(file_row(
+    let mut body = div().flex().flex_col().gap(pt(12.0)).child(heading("Backup file")).child(file_row(
         palette,
         restore.file.as_ref(),
         "None chosen",
@@ -828,7 +881,7 @@ fn restore_body(palette: &Palette, sheet: &BackupSheet, restore: &Restore, place
 
     // This Mac, checked against the backup.
     body = body.child(
-        div().flex().items_center().child(div().flex_1().child(label(palette, "Set up this Mac"))).child(
+        div().flex().items_center().child(div().flex_1().child(heading("Set up this Mac"))).child(
             div()
                 .id("backup-check-again")
                 .text_size(pt(11.5))
@@ -855,7 +908,7 @@ fn restore_body(palette: &Palette, sheet: &BackupSheet, restore: &Restore, place
     }
 
     // What to put back.
-    body = body.child(label(palette, "Restore"));
+    body = body.child(heading("Restore"));
     for section in manifest.sections.iter().copied().filter(|section| !matches!(section, Section::Repos | Section::Postgres)) {
         let detail = restore_detail(manifest, section);
         body = body.child(section_row(palette, section, restore.sections.contains(&section), true, &detail, cx));
@@ -911,11 +964,11 @@ fn restore_body(palette: &Palette, sheet: &BackupSheet, restore: &Restore, place
             .pl(pt(24.0))
             .when(!on, |this| this.opacity(0.5))
             .child(div().text_size(pt(12.0)).text_color(palette.secondary()).child("When a database is already here"));
-        for choice in ExistingDatabase::ALL {
-            let id = SharedString::from(format!("restore-existing-{choice:?}"));
-            let button = pill_button(palette, id, None, choice.title(), restore.existing == choice);
-            existing = existing.child(if on { button.on_click(act(cx, BackupAct::Existing(choice))) } else { button });
-        }
+        let choices = ExistingDatabase::ALL.into_iter().map(|choice| {
+            let clicked: Clicked = if on { act(cx, BackupAct::Existing(choice)) } else { Box::new(|_, _, _| {}) };
+            (format!("restore-existing-{choice:?}").into(), choice.title().into(), restore.existing == choice, clicked)
+        });
+        existing = existing.child(one_of(palette, choices.collect()));
         body = body.child(existing);
     }
     body
@@ -964,17 +1017,7 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
         None => (foot_note, palette.secondary()),
     };
     let content = card(palette, "backup-sheet", 600.0)
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .gap(pt(2.0))
-                .px(pt(20.0))
-                .pt(pt(16.0))
-                .child(div().text_size(pt(15.0)).font_weight(FontWeight::SEMIBOLD).child(title))
-                .child(div().text_size(pt(11.5)).text_color(palette.secondary()).child(summary)),
-        )
+        .child(head(palette, Some(("drive", palette.accent)), title, 15.0, Some(summary.to_string()), None))
         .child(div().id("backup-scroll").flex_1().min_h_0().overflow_y_scroll().child(body))
         .child(
             foot(palette)
@@ -1001,4 +1044,18 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
             .child(content)
             .into_any_element(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_backup_said_to_be_encrypted_is_never_written_open() {
+        assert_eq!(passphrase_problem("", "", false, false), None, "nothing asked for one");
+        assert!(passphrase_problem("", "", true, false).is_some(), "asked for and not typed");
+        assert!(passphrase_problem("", "", false, true).is_some(), "keys always need one");
+        assert!(passphrase_problem("correct horse", "correct hose", true, false).is_some());
+        assert_eq!(passphrase_problem("correct horse", "correct horse", true, true), None);
+    }
 }
