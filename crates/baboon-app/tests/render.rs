@@ -4662,6 +4662,19 @@ fn settings_find_a_setting_by_name_and_write_it_where_the_state_file_keeps_it() 
     assert_eq!(window.read(|shell| (shell.settings.open, shell.settings.tab)), (true, Some(Tab::General)));
     window.picture("settings-general");
 
+    // Return in the search goes to the first pane found, though the one showing is found too.
+    let found = baboon_core::settings_catalog::search("show");
+    let (first, last) = (found.first().unwrap().0.tab, found.last().unwrap().0.tab);
+    assert_ne!(first, last);
+    window.run(baboon_app::Act::Settings(SettingsAct::Show(last)));
+    let search = window.update(|shell, cx| shell.settings.search.clone().unwrap().read(cx).focus_handle(cx));
+    window.window.update(&mut window.cx, |_, window, cx| window.focus(&search, cx)).unwrap();
+    window.keys("enter");
+    assert_eq!(window.read(|shell| shell.settings.tab), Some(last), "nothing typed, nothing found");
+    window.update(|shell, cx| shell.settings.search.clone().unwrap().update(cx, |input, cx| input.set_text("show", cx)));
+    window.keys("enter");
+    assert_eq!(window.read(|shell| shell.settings.tab), Some(first));
+
     // A search moves to the pane that holds the setting.
     window.update(|shell, cx| shell.settings.search.clone().unwrap().update(cx, |input, cx| input.set_text("free on disk", cx)));
     window.update(|shell, cx| {
@@ -5786,6 +5799,14 @@ fn docked_apps_are_laid_out_from_the_row_reordered_by_drag_and_kept_as_presets()
     // One pane again: the reset.
     window.run(baboon_app::Act::Docked(DockedAct::Single));
     window.until("one pane", |shell| !shell.docked.settings.layout.is_split());
+    // Settings lists them, each with its place in the top bar and a way out.
+    window.run(baboon_app::Act::Settings(baboon_app::settings::SettingsAct::Open(Some(baboon_core::settings_catalog::Tab::DockedApps))));
+    window.picture("settings-docked-apps");
+    let first = window.read(|shell| shell.docked.settings.apps[0].id().to_string());
+    window.click(1103.0, 360.0);
+    window.until("the app in the top bar", move |shell| shell.docked.settings.is_in_top_bar(&first));
+    window.click(1178.0, 360.0);
+    window.until("one app fewer", |shell| shell.docked.settings.apps.len() == 2);
     let _ = std::fs::remove_dir_all(&base);
 }
 

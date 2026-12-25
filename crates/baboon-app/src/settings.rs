@@ -359,6 +359,7 @@ impl Shell {
                         }
                         InputEvent::Cancelled => this.run(Act::Settings(SettingsAct::Close), window, cx),
                         // Return goes to the first thing found.
+                        InputEvent::Submitted(text) if text.trim().is_empty() => {}
                         InputEvent::Submitted(text) => {
                             if let Some((pane, _)) = catalog::search(text).first() {
                                 this.run(Act::Settings(SettingsAct::Show(pane.tab)), window, cx);
