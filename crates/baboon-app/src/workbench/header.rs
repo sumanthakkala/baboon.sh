@@ -2,7 +2,7 @@
 //! what is going on in it, and the ways to start something — each a button whose menu names
 //! the repository it will act in, so what starts where is never in doubt.
 
-use crate::controls::{chip, icon_button};
+use crate::controls::{chip, icon_button, live_label};
 use crate::grotto::GrottoAct;
 use crate::icons::icon;
 use crate::menu::MenuItem;
@@ -275,6 +275,8 @@ fn start_button(
         .hover(|style| style.bg(palette.primary(0.1)))
         .child(div().flex().flex_none().items_center().justify_center().size(pt(16.0)).child(glyph))
         .child(title)
+        // It opens a menu, and says so.
+        .child(icon("chevron-down").size(pt(8.0)).text_color(palette.tertiary()))
         .tip(palette, help)
         .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Header(act.clone()), window, cx)))
         .into_any_element()
@@ -327,7 +329,7 @@ pub fn header(shell: &Shell, target: &Target, worktrees: &[Worktree], width: f32
         );
     }
     if pinned {
-        name = name.child(icon("pin").size(pt(11.0)).flex_none().text_color(palette.orange()));
+        name = name.child(icon("pin-fill").size(pt(10.0)).flex_none().text_color(palette.secondary()));
     }
     let mut copies = div().flex().flex_none().items_center();
     copies = copies.child(copy_button(shell, "header-copy-name", "textformat", format!("Copy the name: {title}"), title.clone(), cx));
@@ -366,8 +368,8 @@ pub fn header(shell: &Shell, target: &Target, worktrees: &[Worktree], width: f32
     let paths: Vec<String> = worktrees.iter().map(|worktree| worktree.path.clone()).collect();
     let spent = crate::indicators::spend_in(shell, &paths);
     let mut note = div().flex().items_center().gap(pt(10.0)).text_size(pt(12.0));
-    note = match live.summary() {
-        Some(summary) => note.child(div().text_color(palette.accent).child(summary)),
+    note = match live_label(shell, &live, 12.0) {
+        Some(label) => note.child(label),
         None => {
             // A space's folders need not be git's; say what they are.
             let folders = worktrees.iter().any(|worktree| !worktree.is_repository);
