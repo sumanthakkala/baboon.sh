@@ -3308,6 +3308,7 @@ fn git_ops_reads_a_repositorys_deploys_and_ships_one_after_asking() {
     assert_eq!(target.prod.as_ref().unwrap().behind_by, Some(2));
     assert!(server.asked().iter().all(|asked| asked.header("authorization") == Some("Bearer ghp_test")));
     window.picture("gitops");
+    assert_eq!(window.read(|shell| shell.gitops.deploying_repo().map(str::to_string)), None, "nothing is shipping yet");
     // The menu bar's panel has the same deploys without the timeline, and the same question.
     window.update(|shell, cx| {
         shell.menu_bar.alone = true;
@@ -3335,6 +3336,8 @@ fn git_ops_reads_a_repositorys_deploys_and_ships_one_after_asking() {
     });
     assert!(dispatched.load(std::sync::atomic::Ordering::SeqCst));
     assert_eq!(window.read(|shell| shell.gitops.problem.clone()), None);
+    // The sidebar's head leads to what is on its way.
+    assert_eq!(window.read(|shell| shell.gitops.deploying_repo().map(str::to_string)), Some("api".to_string()));
     window.picture("gitops-starting");
     // The panel, open while the window is not in use, reads the deploys again at the page's
     // pace; closed, its beat reads nothing.

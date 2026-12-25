@@ -8,13 +8,14 @@
 //! few seconds while a deploy is being listed, a quarter of a minute while one runs, a minute
 //! otherwise.
 
-use crate::controls::{card, empty_state, icon_button, pill_button};
+use crate::controls::{card, empty_state, icon_button, icon_button_tinted, pill_button};
 use crate::icons::icon;
 use crate::menu::MenuItem;
 use crate::page_type::PageType;
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
 use crate::tip::Tipped;
+use crate::workbench::sidebar::metrics;
 use baboon_core::deployments::{self, CommitRow, Env, EnvDeploy, Health, Level, RepoDeployState, Target};
 use baboon_server::api::DeployBoard;
 use gpui::{div, prelude::*, AnyElement, Context, Div, FontWeight, Hsla, SharedString, Window};
@@ -82,6 +83,11 @@ impl GitOpsView {
     /// Whether the repository on show has a deploy on its way, whose chip counts the seconds.
     pub fn ticking(&self) -> bool {
         self.shown().and_then(|(_, slug)| self.state(slug)).is_some_and(RepoDeployState::is_deploying)
+    }
+
+    /// The first repository with a deploy on its way, by name.
+    pub fn deploying_repo(&self) -> Option<&str> {
+        self.board.repos.iter().find(|(_, slug)| self.state(slug).is_some_and(RepoDeployState::is_deploying)).map(|(name, _)| name.as_str())
     }
 
     /// How long a timeline may stand before it is read again.
@@ -282,7 +288,7 @@ fn env_badge(palette: &Palette, env: Env, app: Option<&str>, healthy: bool, depl
         .items_center()
         .gap(pt(4.0))
         .px(pt(6.0))
-        .py(pt(1.0))
+        .py(pt(2.0))
         .rounded(pt(4.0))
         .bg(env_tint(palette, env).opacity(if deploying { 0.65 } else { 1.0 }))
         .text_size(pt(10.5))
@@ -301,8 +307,8 @@ fn chip(id: String, tint: Hsla, glyph: Option<&'static str>, text: String, url: 
         .flex_none()
         .items_center()
         .gap(pt(4.0))
-        .px(pt(7.0))
-        .py(pt(1.5))
+        .px(pt(9.0))
+        .py(pt(3.0))
         .rounded_full()
         .bg(tint.opacity(0.15))
         .text_size(pt(11.5))
@@ -310,16 +316,19 @@ fn chip(id: String, tint: Hsla, glyph: Option<&'static str>, text: String, url: 
         .tabular()
         .text_color(tint)
         .cursor_pointer()
-        .hover(|style| style.bg(tint.opacity(0.24)))
+        .hover(|style| style.bg(tint.opacity(0.28)))
         .children(glyph.map(|glyph| icon(glyph).size(pt(11.0)).text_color(tint)))
         .child(text)
         .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenUrl(url.clone()), window, cx)))
         .into_any_element()
 }
 
-/// A clock from when a run began: "0:42", "12:05".
+/// A clock from when a run began: "0:42", "12:05", "1:02:05".
 fn clock(since: f64, now: f64) -> String {
     let seconds = (now - since).max(0.0) as i64;
+    if seconds >= 3600 {
+        return format!("{}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60);
+    }
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
@@ -352,24 +361,7 @@ fn status_chip(palette: &Palette, deploy: &EnvDeploy, repo_url: &str, now: f64, 
 
 fn deploy_button(id: String, title: String, glyph: &'static str, tint: Hsla, app: &str, env: Env, cx: &mut Context<Shell>) -> AnyElement {
     let app = app.to_string();
-    div()
-        .id(SharedString::from(id))
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(pt(5.0))
-        .h(pt(24.0))
-        .px(pt(9.0))
-        .rounded(pt(6.0))
-        .border_1()
-        .border_color(tint.opacity(0.5))
-        .text_size(pt(12.0))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(tint)
-        .cursor_pointer()
-        .hover(|style| style.bg(tint.opacity(0.14)))
-        .child(icon(glyph).size(pt(11.0)).text_color(tint))
-        .child(title)
+    crate::controls::tinted_button(id, Some(glyph), title, tint)
         .on_click(cx.listener(move |this, _, window, cx| this.run(Act::GitOps(GitOpsAct::AskDeploy { app: app.clone(), env }), window, cx)))
         .into_any_element()
 }
@@ -417,7 +409,7 @@ fn env_row(palette: &Palette, env: Env, deploy: Option<&EnvDeploy>, state: &Repo
         row = row.child(deploy_button(
             format!("deploy-{}", deploy.id()),
             "Deploy".into(),
-            "arrow-up",
+            "send",
             env_tint(palette, env),
             &deploy.app,
             env,
@@ -518,7 +510,6 @@ fn commit_row(
         .items_center()
         .w_full()
         .h(pt(30.0))
-        .rounded(pt(5.0))
         .cursor_pointer()
         .hover(|style| style.bg(palette.primary(0.06)));
     for lane in lanes {
@@ -530,8 +521,10 @@ fn commit_row(
         } else {
             palette.primary(0.12)
         };
-        let filled = |tint: Hsla| div().absolute().size(pt(11.0)).rounded_full().bg(tint).border_2().border_color(palette.surface);
-        let hollow = |tint: Hsla| div().absolute().size(pt(11.0)).rounded_full().bg(palette.surface).border_2().border_color(tint);
+        // Cut out of the rail in the page's own colour, not a card's.
+        let page = palette.background.first().copied().unwrap_or(palette.surface);
+        let filled = |tint: Hsla| div().absolute().size(pt(11.0)).rounded_full().bg(tint).border_2().border_color(page);
+        let hollow = |tint: Hsla| div().absolute().size(pt(11.0)).rounded_full().bg(page).border_2().border_color(tint);
         let node = if lane.prod == Some(index) {
             Some(filled(if lane.prod_healthy { env_tint(palette, Env::Prod) } else { palette.red() }))
         } else if lane.int == Some(index) {
@@ -638,64 +631,82 @@ fn timeline(palette: &Palette, state: &RepoDeployState, now: f64, cx: &mut Conte
 }
 
 fn banner(palette: &Palette, level: Level, message: &str, dismiss: Option<AnyElement>) -> Div {
-    let (tint, glyph) = match level {
-        Level::Error => (palette.red(), "warning"),
-        Level::Warning => (palette.orange(), "warning"),
-        Level::Info => (palette.secondary(), "circle"),
-    };
+    let (tint, glyph) = banner_look(palette, level);
     div()
         .flex()
+        .flex_none()
         .items_start()
         .gap(pt(8.0))
-        .mx(pt(20.0))
-        .mt(pt(12.0))
-        .px(pt(12.0))
+        .w_full()
+        .px(pt(20.0))
         .py(pt(8.0))
-        .rounded(pt(8.0))
         .bg(tint.opacity(0.1))
+        .border_b_1()
+        .border_color(palette.primary(0.1))
         .text_size(pt(12.5))
-        .child(div().pt(pt(2.0)).child(icon(glyph).size(pt(12.0)).text_color(tint)))
-        .child(div().flex_1().child(message.to_string()))
+        .child(div().flex_none().pt(pt(2.0)).child(icon(glyph).size(pt(13.0)).text_color(tint)))
+        .child(div().flex_1().min_w_0().text_color(palette.secondary()).child(message.to_string()))
         .children(dismiss)
 }
 
-fn sidebar(shell: &Shell, cx: &mut Context<Shell>) -> gpui::Stateful<Div> {
+fn banner_look(palette: &Palette, level: Level) -> (Hsla, &'static str) {
+    match level {
+        Level::Error => (palette.red(), "warning"),
+        Level::Warning => (palette.orange(), "warning"),
+        Level::Info => (palette.blue(), "info"),
+    }
+}
+
+/// What the sidebar's head says: how many pull requests are open, and how many repositories
+/// have a deploy on its way.
+fn sidebar_summary(open: usize, deploying: usize) -> String {
+    let pulls = if open == 1 { "1 pull request open".to_string() } else { format!("{open} pull requests open") };
+    if deploying == 0 {
+        pulls
+    } else {
+        format!("{pulls} · {deploying} deploying")
+    }
+}
+
+/// A row of the sidebar, and a group's head: one line.
+const ROW: f32 = 26.0;
+
+fn sidebar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
     let view = &shell.gitops;
     let shown = view.shown().map(|(name, _)| name.clone()).filter(|_| !view.pulls);
     let pulls = &shell.pulls;
-    let scope_row = |id: SharedString, glyph: &'static str, title: SharedString, count: usize, selected: bool, strong: bool| {
+    // Every row is one line under its group's head, its glyph in a column of its own.
+    let base = |id: SharedString, glyph: &'static str, selected: bool, lit: bool| {
         div()
             .id(id)
             .flex()
+            .flex_none()
             .items_center()
             .gap(pt(8.0))
             .w_full()
-            .h(pt(30.0))
-            .px(pt(8.0))
-            .rounded(pt(7.0))
+            .h(pt(ROW))
+            .pl(pt(8.0 + metrics::INDENT))
+            .pr(pt(6.0))
+            .rounded(pt(metrics::CORNER))
             .cursor_pointer()
-            .when(selected, |this| this.bg(palette.accent.opacity(0.16)))
-            .when(!selected, |this| this.hover(|style| style.bg(palette.primary(0.06))))
-            .child(icon(glyph).size(pt(13.0)).text_color(if selected { palette.accent } else { palette.secondary() }))
+            .when(selected, |this| this.bg(crate::controls::selection(palette)))
+            .when(!selected, |this| this.hover(|style| style.bg(palette.primary(0.07))))
+            .child(div().flex().flex_none().justify_center().w(pt(16.0)).child(icon(glyph).size(pt(13.0)).text_color(if selected || lit {
+                palette.accent
+            } else {
+                palette.secondary()
+            })))
+    };
+    let scope_row = |id: SharedString, glyph: &'static str, title: SharedString, count: usize, selected: bool, unseen: bool| {
+        base(id, glyph, selected, unseen)
             .child(div().flex_1().min_w_0().truncate().child(title))
-            .when(count > 0, |this| {
-                this.child(
-                    div()
-                        .flex_none()
-                        .px(pt(6.0))
-                        .rounded_full()
-                        .bg(if strong { palette.accent } else { palette.primary(0.1) })
-                        .text_size(pt(10.5))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(if strong { palette.on_accent() } else { palette.secondary() })
-                        .child(count.to_string()),
-                )
-            })
+            .when(unseen, |this| this.child(crate::motion::mark(shell)))
+            .when(count > 0, |this| this.child(crate::pulls::ask_count(palette, count, unseen)))
     };
     let reviews = pulls.board.mode == baboon_core::review_settings::Mode::Review;
-    // A group's head: its glyph, its name, a count, and a chevron; the whole row folds it.
-    let group_head = |key: &'static str, glyph: &'static str, title: &'static str, count: Option<usize>, cx: &mut Context<Shell>| {
+    // A group's head: its glyph, its name, a count, and a chevron; the whole strip folds it.
+    let group_head = |key: &'static str, glyph: &'static str, title: String, count: usize, cx: &mut Context<Shell>| {
         let open = !view.collapsed.contains(key);
         div()
             .id(SharedString::from(format!("gitops-group-{key}")))
@@ -704,38 +715,109 @@ fn sidebar(shell: &Shell, cx: &mut Context<Shell>) -> gpui::Stateful<Div> {
             .items_center()
             .gap(pt(6.0))
             .w_full()
-            .h(pt(28.0))
-            .px(pt(8.0))
-            .rounded(pt(7.0))
+            .h(pt(ROW))
+            .pl(pt(8.0))
+            .pr(pt(6.0))
+            .rounded(pt(5.0))
+            .bg(palette.primary(0.06))
+            .text_size(pt(11.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(palette.secondary())
             .cursor_pointer()
-            .hover(|style| style.bg(palette.primary(0.05)))
-            .child(icon(glyph).size(pt(13.0)).text_color(palette.secondary()))
-            .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
-            .children(count.filter(|count| *count > 0).map(|count| {
-                div().flex_none().text_size(pt(10.5)).font_weight(FontWeight::BOLD).text_color(palette.secondary()).child(count.to_string())
-            }))
-            .child(icon(if open { "chevron-down" } else { "chevron-right" }).size(pt(10.0)).text_color(palette.tertiary()))
+            .hover(|style| style.bg(palette.primary(0.1)))
+            .child(icon(glyph).flex_none().size(pt(11.0)).text_color(palette.secondary()))
+            .child(div().min_w_0().truncate().child(title.to_uppercase()))
+            .when(count > 0, |this| {
+                this.child(div().flex_none().font_weight(FontWeight::MEDIUM).text_color(palette.tertiary()).child(count.to_string()))
+            })
+            .child(div().flex_1())
+            .child(icon(if open { "chevron-down" } else { "chevron-right" }).flex_none().size(pt(10.0)).text_color(palette.tertiary()))
             .on_click(cx.listener(move |this, _, window, cx| this.run(Act::GitOps(GitOpsAct::ToggleGroup(key)), window, cx)))
     };
+    let deploying = view.board.states.values().filter(|state| state.is_deploying()).count();
+    let refresh = div()
+        .id("gitops-refresh")
+        .group("gitops-refresh")
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(pt(metrics::TWO_LINE_ROW))
+        .rounded(pt(metrics::CORNER))
+        .cursor_pointer()
+        .hover(|style| style.bg(palette.primary(0.07)))
+        .child(
+            icon("refresh")
+                .size(pt(14.0))
+                .text_color(palette.secondary())
+                .group_hover("gitops-refresh", |style| style.text_color(palette.text())),
+        )
+        .tip(palette, "Re-read every project's pull requests, and the deploys showing")
+        .on_click(cx.listener(|this, _, window, cx| this.run(Act::GitOps(GitOpsAct::Refresh), window, cx)));
+    let head = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(pt(8.0))
+        .w_full()
+        .h(pt(crate::controls::HEAD))
+        .pl(pt(16.0))
+        .pr(pt(8.0))
+        .border_b_1()
+        .border_color(palette.primary(0.1))
+        .child(
+            div()
+                .id("gitops-head")
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(pt(8.0))
+                .cursor_pointer()
+                .child(icon("box").flex_none().size(pt(15.0)).text_color(palette.accent))
+                .child(crate::controls::head_titles(palette, "Git Ops", Some(sidebar_summary(pulls.board.open_all, deploying).into())))
+                .tip(palette, "What is open and what is shipping, across every project")
+                // To what is on its way, else to everything open.
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let act = match this.gitops.deploying_repo() {
+                        Some(name) => Act::GitOps(GitOpsAct::Show(name.to_string())),
+                        None => Act::Pulls(crate::pulls::PullsAct::Show { all: true }),
+                    };
+                    this.run(act, window, cx)
+                })),
+        )
+        .child(refresh);
     let mut list = div()
         .id("gitops-sidebar")
         .flex()
         .flex_col()
-        .flex_none()
-        .gap(pt(2.0))
-        .w(pt(shell.split_width(crate::splits::Split::GitOps, f32::INFINITY)))
-        .h_full()
-        .p(pt(10.0))
+        .flex_1()
+        .min_h_0()
+        .gap(pt(1.0))
+        .px(pt(8.0))
+        .pt(pt(6.0))
+        .pb(pt(20.0))
         .overflow_y_scroll()
-        .child(group_head("pullRequests", "pull-request", "Pull Requests", Some(pulls.board.open_all), cx).tip(
+        .child(group_head("pullRequests", "pull-request", "Pull Requests".into(), pulls.board.open_all, cx).tip(
             palette,
             "Every pull request your pods opened, whichever project it is in: what is open, who it waits for,\nand the pod, ticket and worktree behind it.",
         ));
+    let framed = |list: gpui::Stateful<Div>| {
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(pt(shell.split_width(crate::splits::Split::GitOps, f32::INFINITY)))
+            .h_full()
+            .bg(palette.surface.opacity(0.6))
+            .child(head)
+            .child(list)
+    };
     if !view.collapsed.contains("pullRequests") {
         list = list.child(
             scope_row(
                 "gitops-review-requests".into(),
-                "person",
+                "sparkle-search",
                 "Review requests".into(),
                 pulls.board.asks,
                 view.pulls && reviews,
@@ -755,7 +837,7 @@ fn sidebar(shell: &Shell, cx: &mut Context<Shell>) -> gpui::Stateful<Div> {
         list = list.child(
             scope_row(
                 "gitops-pulls-all".into(),
-                "grid",
+                "layers",
                 "All projects".into(),
                 pulls.board.open_all,
                 view.pulls && pulls.all && !reviews,
@@ -784,35 +866,27 @@ fn sidebar(shell: &Shell, cx: &mut Context<Shell>) -> gpui::Stateful<Div> {
             }
         }
     }
-    list = list.child(div().flex_none().h(pt(10.0))).child(
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(pt(2.0))
-            .w_full()
-            .child(div().flex_1().min_w_0().child(group_head("deploys", "branch", "Deploys", None, cx)))
-            .child(
-                div()
-                    .id("gitops-refresh")
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .size(pt(22.0))
-                    .rounded(pt(5.0))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(palette.primary(0.08)))
-                    .child(icon("refresh").size(pt(12.0)).text_color(palette.secondary()))
-                    .on_click(cx.listener(|this, _, window, cx| this.run(Act::GitOps(GitOpsAct::Refresh), window, cx))),
-            ),
-    );
+    // Named for its project when there are several: the group above spans them all.
+    let title = match shell.snapshot.selected() {
+        Some(project) if shell.snapshot.projects.len() > 1 => format!("Deploys · {}", project.name),
+        _ => "Deploys".to_string(),
+    };
+    list = list.child(div().flex_none().h(pt(8.0))).child(group_head("deploys", "box", title, view.board.repos.len(), cx).tip(
+        palette,
+        "What each repository's deploy workflows have shipped to which environment,\nand how far behind its default branch each one is.",
+    ));
     if view.collapsed.contains("deploys") {
-        return list;
+        return framed(list);
     }
     if view.board.repos.is_empty() {
-        list = list
-            .child(div().px(pt(8.0)).text_size(pt(12.0)).text_color(palette.tertiary()).child("No repository here has a GitHub origin"));
+        list = list.child(
+            div()
+                .pl(pt(8.0 + metrics::INDENT))
+                .py(pt(4.0))
+                .text_size(pt(12.0))
+                .text_color(palette.secondary())
+                .child("No repository here has a GitHub origin"),
+        );
     }
     for (name, slug) in &view.board.repos {
         let selected = shown.as_deref() == Some(name.as_str());
@@ -826,21 +900,10 @@ fn sidebar(shell: &Shell, cx: &mut Context<Shell>) -> gpui::Stateful<Div> {
         };
         let chosen = name.clone();
         list = list.child(
-            div()
-                .id(SharedString::from(format!("gitops-repo-{name}")))
-                .flex()
-                .items_center()
-                .gap(pt(8.0))
-                .w_full()
-                .h(pt(30.0))
-                .px(pt(8.0))
-                .rounded(pt(7.0))
-                .cursor_pointer()
-                .when(selected, |this| this.bg(palette.accent.opacity(0.16)))
-                .when(!selected, |this| this.hover(|style| style.bg(palette.primary(0.06))))
-                .child(icon("box").size(pt(13.0)).text_color(if selected { palette.accent } else { palette.secondary() }))
-                .child(div().flex_1().min_w_0().truncate().child(name.clone()))
-                .children(shell.repo_is_pinned(name).then(|| icon("pin").size(pt(10.0)).text_color(palette.accent)))
+            base(SharedString::from(format!("gitops-repo-{name}")), "box", selected, false)
+                .child(div().min_w_0().truncate().child(name.clone()))
+                .children(shell.repo_is_pinned(name).then(|| icon("pin-fill").flex_none().size(pt(10.0)).text_color(palette.tertiary())))
+                .child(div().flex_1())
                 .children(mark.map(|tint| div().flex_none().size(pt(7.0)).rounded_full().bg(tint)))
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::GitOps(GitOpsAct::Show(chosen.clone())), window, cx)))
                 .on_mouse_down(gpui::MouseButton::Right, {
@@ -852,7 +915,21 @@ fn sidebar(shell: &Shell, cx: &mut Context<Shell>) -> gpui::Stateful<Div> {
                 }),
         );
     }
-    list
+    framed(list)
+}
+
+/// The pin of the repository showing: filled and in the accent while it is pinned.
+fn pin_button(palette: &Palette, id: &'static str, pinned: bool, size: f32) -> gpui::Stateful<Div> {
+    let (glyph, tint) = pin_look(palette, pinned);
+    icon_button_tinted(palette, id, glyph, size, tint)
+}
+
+fn pin_look(palette: &Palette, pinned: bool) -> (&'static str, Option<Hsla>) {
+    if pinned {
+        ("pin-fill", Some(palette.accent))
+    } else {
+        ("pin", None)
+    }
 }
 
 fn pane(shell: &Shell, name: &str, slug: &str, cx: &mut Context<Shell>) -> Div {
@@ -868,31 +945,33 @@ fn pane(shell: &Shell, name: &str, slug: &str, cx: &mut Context<Shell>) -> Div {
         Some(state) => format!("updated {}", ago(now, state.fetched_at)),
         None => String::new(),
     };
-    let head = div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(pt(10.0))
-        .w_full()
-        .h(pt(52.0))
+    let head = crate::controls::page_head(palette)
         .px(pt(20.0))
-        .border_b_1()
-        .border_color(palette.primary(0.08))
-        .child(
+        .child(icon("box").flex_none().size(pt(15.0)).text_color(palette.accent))
+        .child(crate::controls::head_titles(palette, "Deploys", Some(slug.to_string().into())).flex_1())
+        .children(state.map(|state| {
+            let commits = format!("{}/commits/{}", state.repo_url, state.default_branch);
             div()
+                .id("gitops-branch")
                 .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .child(div().text_size(pt(15.0)).font_weight(FontWeight::SEMIBOLD).child(name.to_string()))
-                .child(div().truncate().text_size(pt(11.0)).text_color(palette.secondary()).child(slug.to_string())),
-        )
-        .child(div().text_size(pt(11.0)).text_color(palette.tertiary()).child(freshness))
+                .flex_none()
+                .items_center()
+                .gap(pt(4.0))
+                .font_family("Menlo")
+                .text_size(pt(11.0))
+                .text_color(palette.secondary())
+                .cursor_pointer()
+                .hover(|style| style.text_color(palette.accent))
+                .child(icon("branch").size(pt(11.0)).text_color(palette.secondary()))
+                .child(state.default_branch.clone())
+                .tip(palette, format!("Open {} on GitHub", state.default_branch))
+                .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenUrl(commits.clone()), window, cx)))
+        }))
+        .child(div().flex_none().text_size(pt(11.0)).text_color(palette.tertiary()).child(freshness))
         .child({
             let pinned = shell.repo_is_pinned(name);
             let repo = name.to_string();
-            icon_button(palette, "gitops-pin", "pin", 13.0)
-                .when(pinned, |this| this.text_color(palette.accent))
+            pin_button(palette, "gitops-pin", pinned, 13.0)
                 .tip(
                     palette,
                     if pinned {
@@ -905,6 +984,11 @@ fn pane(shell: &Shell, name: &str, slug: &str, cx: &mut Context<Shell>) -> Div {
                     this.run(Act::GitOps(GitOpsAct::Pin { repo: repo.clone(), pinned: !pinned }), window, cx)
                 }))
         })
+        .child(
+            icon_button(palette, "gitops-reload", "refresh", 14.0)
+                .tip(palette, format!("Reload {name}'s deploys and commits from GitHub"))
+                .on_click(cx.listener(|this, _, _, cx| this.refresh_gitops(true, cx))),
+        )
         .child(
             pill_button(palette, "gitops-open-github", Some("globe"), "GitHub", false)
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenUrl(url.clone()), window, cx))),
@@ -921,7 +1005,12 @@ fn pane(shell: &Shell, name: &str, slug: &str, cx: &mut Context<Shell>) -> Div {
     }
     let Some(state) = state else {
         return match problem {
-            Some(problem) => body.child(empty_state(palette, "warning", &format!("Could not load {name}"), problem, None)),
+            Some(problem) => {
+                let again = pill_button(palette, "gitops-try-again", None, "Try Again", true)
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh_gitops(true, cx)))
+                    .into_any_element();
+                body.child(empty_state(palette, "warning", &format!("Could not load {name}"), problem, Some(again)))
+            }
             None => body.child(empty_state(palette, "clock", &format!("Reading {slug}'s workflows and commits…"), "", None)),
         };
     };
@@ -945,7 +1034,7 @@ fn pane(shell: &Shell, name: &str, slug: &str, cx: &mut Context<Shell>) -> Div {
             }
             band = band.child(row);
         }
-        body = body.child(band);
+        body = body.child(band).child(crate::controls::divider(palette));
     }
     if state.commits.is_empty() {
         body.child(empty_state(
@@ -989,7 +1078,7 @@ pub(crate) fn menu_bar_section(shell: &Shell, cx: &mut Context<Shell>) -> AnyEle
             .rounded(pt(8.0))
             .text_size(pt(12.5))
             .cursor_pointer()
-            .children(shell.repo_is_pinned(repo).then(|| icon("pin").size(pt(8.0)).text_color(palette.secondary())))
+            .children(shell.repo_is_pinned(repo).then(|| icon("pin-fill").size(pt(8.0)).text_color(palette.secondary())))
             .child(repo.clone());
         tab = if selected {
             tab.bg(palette.accent.opacity(0.18)).font_weight(FontWeight::SEMIBOLD)
@@ -1023,8 +1112,7 @@ pub(crate) fn menu_bar_section(shell: &Shell, cx: &mut Context<Shell>) -> AnyEle
     let pin = {
         let pinned = shell.repo_is_pinned(&name);
         let repo = name.to_string();
-        icon_button(palette, "bar-gitops-pin", "pin", 12.0)
-            .when(pinned, |this| this.text_color(palette.accent))
+        pin_button(palette, "bar-gitops-pin", pinned, 12.0)
             .tip(palette, if pinned { format!("Unpin {name}") } else { format!("Pin {name} to the front of the tabs") })
             .on_click(click(Act::GitOps(GitOpsAct::Pin { repo, pinned: !pinned }), cx))
     };
@@ -1075,4 +1163,32 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         .child(sidebar(shell, cx))
         .child(crate::splits::divider(shell, crate::splits::Split::GitOps, f32::INFINITY, cx))
         .child(content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_running_deploys_clock_counts_hours_as_hours() {
+        assert_eq!(clock(0.0, 42.0), "0:42");
+        assert_eq!(clock(0.0, 725.0), "12:05");
+        assert_eq!(clock(0.0, 3_725.0), "1:02:05");
+        assert_eq!(clock(100.0, 0.0), "0:00", "a clock ahead of this one");
+    }
+
+    #[test]
+    fn a_pinned_repository_looks_pinned_and_a_piece_of_news_is_not_a_warning() {
+        let palette = Palette::standard();
+        assert_eq!(pin_look(&palette, true), ("pin-fill", Some(palette.accent)));
+        assert_eq!(pin_look(&palette, false), ("pin", None));
+        assert_eq!(banner_look(&palette, Level::Info), (palette.blue(), "info"));
+        assert_eq!(banner_look(&palette, Level::Warning).1, "warning");
+    }
+
+    #[test]
+    fn the_sidebars_head_says_what_is_open_and_what_is_on_its_way() {
+        assert_eq!(sidebar_summary(1, 0), "1 pull request open");
+        assert_eq!(sidebar_summary(12, 2), "12 pull requests open · 2 deploying");
+    }
 }
