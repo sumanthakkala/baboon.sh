@@ -672,7 +672,7 @@ fn adopt_chip(palette: &Palette, species: &'static Species, adopted: bool, cx: &
 }
 
 /// A pet that lives here, in the room: its face, its mood and the things done with it.
-fn room_row(palette: &Palette, actor: &Actor, cx: &mut Context<Shell>) -> AnyElement {
+fn room_row(palette: &Palette, actor: &Actor, audible: bool, cx: &mut Context<Shell>) -> AnyElement {
     let backstage = actor.layer == Layer::Backstage;
     let is_rock = actor.species.motion == Motion::Still;
     let sleeping = actor.is_sleeping();
@@ -715,6 +715,15 @@ fn room_row(palette: &Palette, actor: &Actor, cx: &mut Context<Shell>) -> AnyEle
                 cx.listener(move |this, _, window, cx| this.run(Act::Pets(PetAct::Backstage(stage_id.clone(), !backstage)), window, cx)),
             ),
         )
+        .child({
+            let species = actor.species.id;
+            icon_button(palette, SharedString::from(format!("pet-room-hear-{id}")), "speaker", 12.0)
+                .when(!audible, |this| this.opacity(0.35))
+                .tip(palette, if audible { format!("Hear {name}") } else { format!("Switch the sounds on to hear {name}") })
+                .when(audible, |this| {
+                    this.on_click(cx.listener(move |this, _, window, cx| this.run(Act::Pets(PetAct::Preview(species)), window, cx)))
+                })
+        })
         .child(
             icon_button(palette, SharedString::from(format!("pet-nap-{id}")), if sleeping { "sun" } else { "moon" }, 12.0)
                 .when(is_rock, |this| this.opacity(0.35))
@@ -804,7 +813,7 @@ fn room(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
                 },
             ))
         };
-        let rows: Vec<AnyElement> = engine.actors.iter().map(|actor| room_row(palette, actor, cx)).collect();
+        let rows: Vec<AnyElement> = engine.actors.iter().map(|actor| room_row(palette, actor, sounds, cx)).collect();
         div()
             .flex()
             .flex_col()
@@ -869,25 +878,8 @@ fn room(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
 }
 
 /// One row of the pets' settings: a title, what it means, and its control.
-fn setting(palette: &Palette, title: &'static str, note: &'static str, control: AnyElement) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(pt(12.0))
-        .w_full()
-        .min_h(pt(38.0))
-        .px(pt(14.0))
-        .py(pt(4.0))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .child(div().text_size(pt(13.0)).child(title))
-                .when(!note.is_empty(), |this| this.child(div().text_size(pt(11.5)).text_color(palette.secondary()).child(note))),
-        )
-        .child(control)
+fn setting(palette: &Palette, title: &'static str, note: &'static str, control: AnyElement) -> AnyElement {
+    crate::forms::line().child(crate::forms::titled(palette, title, (!note.is_empty()).then_some(note))).child(control).into_any_element()
 }
 
 fn flip(palette: &Palette, id: &'static str, on: bool, act: PetAct, cx: &mut Context<Shell>) -> AnyElement {
@@ -928,19 +920,30 @@ fn card(
         .flex()
         .flex_col()
         .gap(pt(6.0))
-        .w(pt(150.0))
-        .p(pt(8.0))
+        .min_w_0()
+        // The thicker edge takes its room from the padding: a card chosen does not move.
+        .p(pt(if adopted { 7.0 } else { 8.0 }))
         .rounded(pt(10.0))
         .bg(if adopted { palette.accent.opacity(0.15) } else { palette.primary(0.03) })
-        .border_1()
+        .border(pt(if adopted { 2.0 } else { 1.0 }))
         .border_color(if adopted { palette.accent } else { palette.primary(0.1) })
         .cursor_pointer()
         .hover(|style| style.opacity(0.9))
         .child(div().flex().justify_center().h(pt(58.0)).child(drawing(art::draw(species, &pose, 1.0, 40.0), width, height, 1.0)))
         .child(div().text_size(pt(13.0)).font_weight(FontWeight::SEMIBOLD).child(species.name))
-        .child(div().h(pt(30.0)).overflow_hidden().text_size(pt(11.0)).text_color(palette.secondary()).child(species.tagline))
+        .child(
+            div()
+                .h(pt(34.0))
+                .line_clamp(2)
+                .line_height(pt(16.0))
+                .text_size(pt(11.0))
+                .text_color(palette.secondary())
+                .child(species.tagline),
+        )
         .children(
-            adopted.then(|| div().absolute().top(pt(6.0)).right(pt(6.0)).child(icon("check").size(pt(12.0)).text_color(palette.accent))),
+            adopted.then(|| {
+                div().absolute().top(pt(6.0)).right(pt(6.0)).child(icon("check-circle").size(pt(15.0)).text_color(palette.accent))
+            }),
         )
         // A name and a face do not tell you what something sounds like.
         .children(audible.then(|| {
@@ -968,19 +971,15 @@ pub fn settings_pane(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let at = shell.motion.moving().then(|| shell.motion.now());
     let palette = &shell.palette;
     let settings = &shell.pets.settings;
-    let note = |text: &'static str| div().px(pt(14.0)).py(pt(6.0)).text_size(pt(11.5)).text_color(palette.secondary()).child(text);
     let sizes = Size::ALL.into_iter().fold(crate::controls::segmented_well(palette), |well, size| {
-        let chosen = settings.size == size;
+        let one = crate::controls::Segment {
+            id: SharedString::from(format!("pet-size-{}", size.raw())),
+            title: size.title().into(),
+            icon: None,
+            selected: settings.size == size,
+        };
         well.child(
-            div()
-                .id(SharedString::from(format!("pet-size-{}", size.raw())))
-                .px(pt(10.0))
-                .py(pt(3.0))
-                .rounded(pt(6.0))
-                .text_size(pt(12.0))
-                .cursor_pointer()
-                .when(chosen, |this| this.bg(palette.accent).text_color(palette.on_accent()))
-                .child(size.title())
+            crate::controls::segment(palette, &one, false, 22.0)
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Pets(PetAct::SetSize(size)), window, cx))),
         )
     });
@@ -1005,41 +1004,42 @@ pub fn settings_pane(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                 })),
         )
     });
-    let living = crate::controls::card(palette, 12.0)
-        .flex()
-        .flex_col()
-        .w_full()
-        .py(pt(4.0))
-        .child(setting(palette, "Pets live in the window", "", flip(palette, "pet-set-enabled", settings.enabled, PetAct::SetEnabled(!settings.enabled), cx)))
-        .child(setting(palette, "Size", "", sizes.into_any_element()))
-        .child(setting(
+    let living = vec![
+        setting(
+            palette,
+            "Pets live in the window",
+            "",
+            flip(palette, "pet-set-enabled", settings.enabled, PetAct::SetEnabled(!settings.enabled), cx),
+        ),
+        setting(palette, "Size", "", sizes.into_any_element()),
+        setting(
             palette,
             "Pets notice the pointer",
             "Curious pets come and look at a pointer that has stopped; shy ones keep away. Resting the pointer on a pet pets it.",
             flip(palette, "pet-set-react", settings.react_to_pointer, PetAct::SetReact(!settings.react_to_pointer), cx),
-        ))
-        .child(setting(
+        ),
+        setting(
             palette,
             "Show the paw in the window\u{2019}s corner",
             "The paw opens the pet room. The command palette has the same actions when it is hidden.",
             flip(palette, "pet-set-dock", settings.show_dock, PetAct::SetShowDock(!settings.show_dock), cx),
-        ))
-        .child(note(
-            "Pets live in the main window only, never the menu bar. A click on a pet goes to the pet and nowhere else; everything around them stays clickable. Out front they roam over the content; backstage they live behind it and get lonely. Rest the pointer on one to pet it; click one to startle it (or wake it).",
-        ));
-    let heard = crate::controls::card(palette, 12.0)
-        .flex()
-        .flex_col()
-        .w_full()
-        .py(pt(4.0))
-        .child(setting(
+        ),
+    ];
+    let heard = vec![
+        setting(
             palette,
             "Pets can be heard",
             "⇧⌘M. Only when you do something to a pet: pet it, click it, feed it, wake it, call it over.",
             flip(palette, "pet-set-sounds", settings.sounds, PetAct::SetSounds(!settings.sounds), cx),
-        ))
-        .child(setting(palette, "Volume", "", volume.when(!settings.sounds, |this| this.opacity(0.4)).into_any_element()));
-    let mut pane = div().flex().flex_col().gap(pt(14.0)).w_full().child(living).child(heard);
+        ),
+        setting(palette, "Volume", "", volume.when(!settings.sounds, |this| this.opacity(0.4)).into_any_element()),
+    ];
+    let mut pane = crate::forms::form()
+        .child(crate::forms::section(palette, Some("Living here"), living).child(crate::forms::footer(
+            palette,
+            "Pets live in the main window only, never the menu bar. A click on a pet goes to the pet and nowhere else; everything around them stays clickable. Out front they roam over the content; backstage they live behind it and get lonely. Rest the pointer on one to pet it; click one to startle it (or wake it).",
+        )))
+        .child(crate::forms::section(palette, Some("Sound"), heard));
     for group in baboon_core::pets::Group::ALL {
         let cards: Vec<AnyElement> = CATALOG
             .iter()
@@ -1060,7 +1060,7 @@ pub fn settings_pane(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                         .child(div().text_size(pt(13.0)).font_weight(FontWeight::SEMIBOLD).child(group.title()))
                         .child(div().text_size(pt(11.5)).text_color(palette.secondary()).child(group.blurb())),
                 )
-                .child(div().flex().flex_wrap().gap(pt(10.0)).w_full().children(cards)),
+                .child(div().grid().grid_cols(3).gap(pt(10.0)).w_full().children(cards)),
         );
     }
     pane

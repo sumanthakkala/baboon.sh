@@ -27,6 +27,7 @@ pub mod drag_native;
 pub mod editor;
 pub mod files;
 pub mod first_click;
+pub mod forms;
 pub mod github_pane;
 pub mod gitops;
 pub mod glyphs;

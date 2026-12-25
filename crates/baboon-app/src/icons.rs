@@ -211,6 +211,10 @@ fn drawing(name: &str) -> Option<&'static str> {
         "star-fill" => {
             r#"<path fill="black" d="M12 3l2.800 5.700 6.200.900-4.500 4.400 1.100 6.200L12 17.300l-5.600 2.900 1.100-6.200L3 9.600l6.200-.900z"/>"#
         }
+        "gauge" => r#"<path d="M4.200 18a9.500 9.500 0 1 1 15.600 0M12 14l4-5"/><circle cx="12" cy="14" r="1.200"/>"#,
+        "ticket" => {
+            r#"<path d="M3 9V7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v2a3 3 0 0 0 0 6v2a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-2a3 3 0 0 0 0-6zM14 5v3M14 11v2M14 16v3"/>"#
+        }
         "diff" => r#"<path d="M12 3v12M6 9h12M6 21h12"/>"#,
         "hand" => {
             r#"<path d="M18 11V6a2 2 0 0 0-4 0M14 10V4a2 2 0 0 0-4 0v2M10 10.500V6a2 2 0 0 0-4 0v8M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.800 0-4.500-.900-6-2.300l-3.600-3.600a2 2 0 0 1 2.800-2.800L7 15"/>"#
@@ -227,7 +231,7 @@ fn drawing(name: &str) -> Option<&'static str> {
 }
 
 /// The glyphs there are, for a test and a render of all of them.
-pub const NAMES: [&str; 131] = [
+pub const NAMES: [&str; 133] = [
     "pencil",
     "check-circle",
     "x-circle",
@@ -359,6 +363,8 @@ pub const NAMES: [&str; 131] = [
     "inbox",
     "compact",
     "ring-track",
+    "gauge",
+    "ticket",
 ];
 
 /// How many steps a ring's arc is drawn in: its share of the circle, in twentieths.
