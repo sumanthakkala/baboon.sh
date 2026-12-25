@@ -150,6 +150,7 @@ fn main() {
                         Some(std::sync::Arc::new(baboon_core::commit_message::Agents::installed_for(std::path::Path::new(&home))));
                 }
                 shell.app_icons.reader = Some(std::sync::Arc::new(baboon_app::app_icon_native::png));
+                shell.look_for_opening_apps(cx);
                 shell.docked.desktop = Some(std::sync::Arc::new(std::sync::Mutex::new(Box::new(baboon_app::docked::Mac::default()))));
                 // This window ordered against the docked ones, and what the apps do on their own.
                 shell.docked.windowing = Some(std::rc::Rc::new(baboon_app::docked_control::NativeWindowing));

@@ -9,8 +9,11 @@
 //! The reader is the system's in the running app (`app_icon_native::png`, set by `main`); under
 //! test there is none unless the test hands one in.
 
-use crate::shell::Shell;
-use gpui::Context;
+use crate::icons::icon;
+use crate::shell::{Act, Shell};
+use crate::theme::pt;
+use crate::tip::Tipped;
+use gpui::{div, prelude::*, Context, Div, SharedString, Stateful};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -22,6 +25,64 @@ pub struct AppIcons {
     pub reader: Option<IconReader>,
     images: HashMap<String, Arc<gpui::Image>>,
     asked: HashSet<String>,
+    /// Where Cursor is, once the engine has said and it is there.
+    pub cursor: Option<String>,
+}
+
+/// The two applications a worktree is opened in from the pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpensIn {
+    Cursor,
+    Terminal,
+}
+
+/// A button wearing the icon of the application it opens folders in: Cursor, or the terminal
+/// chosen as the default. Until its icon has been read, or where there is none, the plain
+/// glyph. A pod whose folders are gone has nothing to open, and its button says so by being faint.
+pub fn open_button(
+    shell: &Shell,
+    id: impl Into<SharedString>,
+    app: OpensIn,
+    paths: Vec<String>,
+    help: &'static str,
+    side: f32,
+    cx: &mut Context<Shell>,
+) -> Stateful<Div> {
+    let palette = &shell.palette;
+    let id: SharedString = id.into();
+    let lit = SharedString::from(format!("{id}-lit"));
+    let ink = palette.text();
+    let able = !paths.is_empty();
+    let face = match shell.opening_app_icon(app) {
+        Some(image) => gpui::img(image).flex_none().size(pt(16.0)).into_any_element(),
+        None => icon(if app == OpensIn::Cursor { "code" } else { "terminal" })
+            .size(pt(13.0))
+            .text_color(palette.secondary())
+            .group_hover(lit.clone(), move |style| style.text_color(ink))
+            .into_any_element(),
+    };
+    div()
+        .id(id)
+        .group(lit)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(pt(side))
+        .rounded_full()
+        .tip(palette, help)
+        .child(face)
+        .when(!able, |this| this.opacity(0.35))
+        .when(able, |this| {
+            this.cursor_pointer().hover(|style| style.bg(palette.primary(0.1))).on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                let act = match app {
+                    OpensIn::Cursor => Act::OpenInCursor(paths.clone()),
+                    OpensIn::Terminal => Act::OpenInTerminal(paths.clone()),
+                };
+                this.run(act, window, cx)
+            }))
+        })
 }
 
 impl AppIcons {
@@ -38,6 +99,34 @@ impl AppIcons {
 }
 
 impl Shell {
+    /// The icon of the application a button opens folders in, when it has been read.
+    pub(crate) fn opening_app_icon(&self, app: OpensIn) -> Option<Arc<gpui::Image>> {
+        let path = match app {
+            OpensIn::Cursor => self.app_icons.cursor.as_deref()?,
+            OpensIn::Terminal => {
+                let choices = self.terminals.as_ref()?;
+                let default = choices.default.as_ref()?;
+                &choices.apps.iter().find(|app| &app.bundle_id == default)?.path
+            }
+        };
+        self.app_icons.image(path)
+    }
+
+    /// Asks once, at the start, where Cursor and the terminals are, and reads their icons. A
+    /// Cursor that is not installed keeps the plain glyph: the system would hand back the
+    /// generic picture of a missing file.
+    pub fn look_for_opening_apps(&mut self, cx: &mut Context<Self>) {
+        self.ask_then(
+            cx,
+            |api| Some(api.engine.cursor_settings().app_path).filter(|path| std::path::Path::new(path).exists()),
+            |shell, cursor, cx| {
+                shell.app_icons.cursor = cursor.clone();
+                shell.want_app_icons(cursor, cx);
+            },
+        );
+        self.terminal_act(crate::terminal_chooser::TerminalAct::Look, cx);
+    }
+
     /// Reads the icon of each of these apps that was not asked for before.
     pub(crate) fn want_app_icons(&mut self, paths: impl IntoIterator<Item = String>, cx: &mut Context<Self>) {
         let Some(reader) = self.app_icons.reader.clone() else { return };

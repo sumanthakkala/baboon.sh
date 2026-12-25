@@ -520,7 +520,7 @@ fn pod_row(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
                 .pr(pt(2.0))
                 .text_size(pt(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(crate::pods::issue_tint(palette, &issue.state_type))
+                .text_color(crate::pods::issue_tint(palette, issue))
                 .child(issue.identifier.clone()),
         );
     }

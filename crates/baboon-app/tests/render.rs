@@ -3958,6 +3958,7 @@ fn a_routine_is_made_scheduled_run_in_a_terminal_and_deleted() {
     window.picture("routines-editor");
     window.run(baboon_app::Act::Routines(RoutinesAct::Save { run: false }));
     window.until("the routine", |shell| shell.routines.editor.is_none() && shell.routines.rows.len() == 1);
+    assert_eq!(window.read(|shell| baboon_app::routines::kind_title(&shell.routines)), "Routines 1");
     let row = window.read(|shell| shell.routines.rows[0].clone());
     let id = row.routine.id;
     assert_eq!((row.routine.name.as_str(), row.routine.invocation.as_str(), row.repo.as_deref()), ("Morning sweep", "/sweep", Some("web")));
@@ -6733,6 +6734,80 @@ fn the_repositories_page_lists_worktrees_filters_them_and_opens_one() {
         shell.selection.main_view = MainView::Repos
     });
     all.picture("repos-all-projects");
+}
+
+/// With every project on show nothing is folded away: another project's pod is a click from
+/// its Workbench, and the project being worked in stays the selected one.
+#[test]
+fn another_projects_pod_opens_in_one_click_and_the_selected_project_stays() {
+    let mut snapshot = fixture("cursor-dark", ProjectScope::All);
+    let current = snapshot.selected_project;
+    let mut side = snapshot.groups.remove(1);
+    assert_ne!(Some(side.project.id), current);
+    let spike = side.pods[0].clone();
+    // More of them than two rows hold.
+    side.pods = (1..=8)
+        .map(|number| {
+            let mut pod = spike.clone();
+            pod.slug = format!("spike-{number}");
+            if let Some(record) = &mut pod.record {
+                record.slug = pod.slug.clone();
+                record.name = format!("Spike {number}");
+            }
+            pod
+        })
+        .collect();
+    let project_id = side.project.id;
+    snapshot.groups.insert(0, side);
+    snapshot.sort = baboon_core::pods_page::PodSort::Name;
+    let mut window = Driven::open(1400.0, 1000.0, snapshot, |_| {});
+    window.picture("pods-another-project");
+    // The third row's first tile, on its name.
+    window.click(80.0, 723.0);
+    assert_eq!(window.read(|shell| shell.selection.workbench.clone()), Some(Target::Pod { project_id, slug: "spike-7".into() }));
+    assert_eq!(window.read(|shell| shell.snapshot.selected_project), current);
+}
+
+#[test]
+fn the_repositories_bar_and_rows_fit_a_narrow_window() {
+    let mut window = Driven::open(760.0, 600.0, with_repositories(fixture("baboon-classic", ProjectScope::Current)), |shell| {
+        shell.selection.main_view = MainView::Repos
+    });
+    window.picture("repos-narrow");
+}
+
+/// The pages' Cursor buttons wear Cursor's own icon, read once and off the window's thread. A
+/// Cursor that is not where the settings say is never asked for its picture, and its button
+/// keeps the plain glyph.
+#[test]
+fn a_tiles_buttons_wear_the_icons_of_the_apps_they_open() {
+    for installed in [true, false] {
+        let (mut api, base) = live_project(if installed { "icons" } else { "no-icons" });
+        api.call_tool("create_pod", json!({ "name": "one" }).as_object().unwrap()).unwrap();
+        let there = made_up_app(&base, "Editor", "test.editor");
+        let path = if installed { there } else { base.join("Gone.app").to_string_lossy().into_owned() };
+        api.engine.set_setting(&["cursorAppPath"], json!(path));
+        let mut window = Driven::open_live(1000.0, 500.0, api);
+        window.until("the pod", |shell| shell.snapshot.pods_in_scope() == 1);
+        window.update(|shell, cx| {
+            shell.app_icons.reader = Some(std::sync::Arc::new(|_| {
+                Some(
+                    br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#f5b301"/></svg>"##
+                        .to_vec(),
+                )
+            }));
+            shell.look_for_opening_apps(cx);
+        });
+        window.until("the terminals, asked for after Cursor", |shell| shell.terminals.is_some());
+        if installed {
+            let path = path.clone();
+            window.until("Cursor's icon", move |shell| shell.app_icons.image(&path).is_some());
+            window.hover(200.0, 265.0);
+            window.picture("pods-app-icons");
+        }
+        assert_eq!(window.read(|shell| shell.app_icons.cursor.clone()), installed.then_some(path));
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
 
 fn render(name: &str, width: f32, height: f32, snapshot: Snapshot, prepare: impl FnOnce(&mut Shell) + 'static) {

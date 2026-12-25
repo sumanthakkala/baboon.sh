@@ -1108,7 +1108,7 @@ impl Shell {
     pub(crate) fn main_page(&self, view: MainView, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         match view {
             MainView::Pods => pods::page(self, window, cx).into_any_element(),
-            MainView::Repos => crate::repos::page(self, cx).into_any_element(),
+            MainView::Repos => crate::repos::page(self, window, cx).into_any_element(),
             MainView::SiliconBurn => crate::burn::page(self, cx).into_any_element(),
             MainView::GitOps => crate::gitops::page(self, cx).into_any_element(),
             MainView::Grotto => crate::grotto::page(self, window, cx).into_any_element(),

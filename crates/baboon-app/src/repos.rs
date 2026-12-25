@@ -2,13 +2,13 @@
 //! as rows. A row opens the worktree's Workbench; its buttons open a terminal there or remove
 //! it, which is asked twice and shown as an operation.
 
-use crate::controls::{chip, empty_state, icon_button, pill_button, segment, segmented_well, Segment};
+use crate::controls::{empty_state, icon_button, icon_button_tinted, pill_button, tag};
 use crate::icons::icon;
 use crate::menu::MenuItem;
 use crate::shell::{Act, Shell};
-use crate::theme::pt;
+use crate::theme::{pt, Palette};
 use crate::tip::Tipped;
-use baboon_core::models::{Project, Worktree};
+use baboon_core::models::Worktree;
 use baboon_core::operations::Progress;
 use baboon_core::pods_page::ProjectScope;
 use baboon_core::repos_page::{self, Entry, RepoGroup};
@@ -89,21 +89,8 @@ fn scope_summary(groups: &[RepoGroup], projects: usize) -> String {
     format!("{projects} project{} · {repos} repositor{}", if projects == 1 { "" } else { "s" }, if repos == 1 { "y" } else { "ies" })
 }
 
-fn bar(shell: &Shell, dirty: usize, summary: Option<String>, cx: &mut Context<Shell>) -> Div {
+fn bar(shell: &Shell, dirty: usize, summary: Option<String>, narrow: bool, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
-    let mut scope = segmented_well(palette);
-    for choice in ProjectScope::ALL {
-        let one = Segment {
-            id: SharedString::from(format!("repos-scope-{}", choice.raw())),
-            title: choice.title().into(),
-            icon: None,
-            selected: shell.snapshot.scope == choice,
-        };
-        scope = scope.child(
-            segment(palette, &one, false, 22.0)
-                .on_click(cx.listener(move |this, _, window, cx| this.run(Act::SetScope(choice), window, cx))),
-        );
-    }
     let on = shell.repos_dirty_only;
     div()
         .flex()
@@ -111,31 +98,68 @@ fn bar(shell: &Shell, dirty: usize, summary: Option<String>, cx: &mut Context<Sh
         .items_center()
         .gap(pt(10.0))
         .w_full()
-        .h(pt(44.0))
         .px(pt(20.0))
+        .py(pt(8.0))
         .border_b_1()
-        .border_color(palette.primary(0.08))
-        .child(scope)
+        .border_color(palette.primary(0.1))
+        .child(crate::pods::scope_switch(shell, "repos-scope", narrow, cx))
+        .children(summary.map(|text| div().min_w_0().truncate().text_size(pt(10.5)).text_color(palette.secondary()).child(text)))
         .child(
-            pill_button(
-                palette,
-                "repos-dirty-only",
-                Some("brush"),
-                if dirty > 0 { format!("Dirty only · {dirty}") } else { "Dirty only".to_string() },
-                on,
-            )
-            .on_click(cx.listener(|this, _, window, cx| this.run(Act::Repos(ReposAct::ToggleDirtyOnly), window, cx))),
+            pill_button(palette, "repos-dirty-only", Some("pencil"), if narrow { "Dirty only" } else { "Dirty worktrees only" }, on)
+                .on_click(cx.listener(|this, _, window, cx| this.run(Act::Repos(ReposAct::ToggleDirtyOnly), window, cx))),
         )
-        .children(summary.map(|text| div().text_size(pt(10.5)).text_color(palette.secondary()).child(text)))
-        .child(div().flex_1())
         .child(
-            pill_button(palette, "repos-explore", Some("search"), "Explore GitHub…", false)
+            div()
+                .flex_none()
+                .text_size(pt(10.0))
+                .text_color(if dirty > 0 { palette.orange() } else { palette.secondary() })
+                .child(dirty_words(dirty)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(pt(10.0))
+                .text_color(palette.tertiary())
+                .when(!narrow, |this| this.child("Pinned repositories stay on top")),
+        )
+        .child(
+            quiet_button(palette, "repos-explore", "arrow-down", "Clone from GitHub")
+                .tip(palette, "Browse your GitHub repositories and clone one here")
                 .on_click(cx.listener(|this, _, window, cx| this.run(Act::Repo(crate::repo_sheets::RepoAct::Explore), window, cx))),
         )
         .child(
-            pill_button(palette, "repos-new", Some("plus"), "New Repository…", false)
+            quiet_button(palette, "repos-new", "plus", "New Repository")
                 .on_click(cx.listener(|this, _, window, cx| this.run(Act::Repo(crate::repo_sheets::RepoAct::New), window, cx))),
         )
+}
+
+fn dirty_words(count: usize) -> String {
+    match count {
+        0 => "all clean".into(),
+        1 => "1 dirty worktree".into(),
+        count => format!("{count} dirty worktrees"),
+    }
+}
+
+/// An action in the accent with nothing behind it until the pointer is there.
+fn quiet_button(palette: &Palette, id: impl Into<SharedString>, glyph: &'static str, title: &'static str) -> gpui::Stateful<Div> {
+    div()
+        .id(id.into())
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(pt(4.0))
+        .px(pt(8.0))
+        .py(pt(3.0))
+        .rounded_full()
+        .text_size(pt(12.0))
+        .text_color(palette.accent)
+        .cursor_pointer()
+        .hover(|style| style.bg(palette.primary(0.08)))
+        .child(icon(glyph).size(pt(11.0)).text_color(palette.accent))
+        .child(title)
 }
 
 /// A worktree's row; with `show_repo`, named after its repository too (a list across repositories).
@@ -165,10 +189,10 @@ pub(crate) fn worktree_row(shell: &Shell, worktree: &Worktree, show_repo: bool, 
                 .max_w(pt(260.0))
                 .truncate()
                 .px(pt(6.0))
-                .py(pt(1.0))
+                .py(pt(2.0))
                 .rounded_full()
                 .bg(palette.accent.opacity(0.15))
-                .text_size(pt(11.0))
+                .text_size(pt(12.0))
                 .text_color(palette.accent)
                 .child(format!("pod · {}", pod.name())),
         );
@@ -180,12 +204,8 @@ pub(crate) fn worktree_row(shell: &Shell, worktree: &Worktree, show_repo: bool, 
         name = name.child(icon("lock").size(pt(10.0)).text_color(palette.secondary()));
     }
     let mut trailing = div().flex().flex_none().items_center().gap(pt(8.0));
-    if let Some(live) = snapshot.live.get(&path) {
-        let running = live.agents() + live.servers + live.shells;
-        if running > 0 {
-            trailing = trailing.child(chip(format!("{running} running"), palette.green()));
-        }
-    }
+    let live = snapshot.live_summary([path.as_str()]);
+    trailing = trailing.children(crate::controls::live_label(shell, &live, 12.0));
     let now = snapshot.minute as f64 * 60.0;
     if let Some(pr) = snapshot.pulls.get(&path).and_then(|list| list.first()) {
         trailing = trailing.child(crate::badges::pull_badge(shell, format!("pull-{path}"), pr, crate::badges::PullStyle::Chip, cx));
@@ -198,13 +218,34 @@ pub(crate) fn worktree_row(shell: &Shell, worktree: &Worktree, show_repo: bool, 
         let target = baboon_core::panes::Target::Worktree { path: path.clone() };
         trailing = trailing.children(crate::badges::tab_badge(shell, format!("tab-badge-{path}"), &target, cx));
     }
-    let (for_terminal, for_delete) = (path.clone(), path.clone());
-    // A fixed trailing group, so the buttons line up on every row: the main checkout keeps
-    // the slot its delete button would have.
-    trailing = trailing
-        .child(div().flex().flex_none().justify_center().w(pt(26.0)).when(!worktree.is_main && worktree.is_repository, |this| {
+    let (for_terminal, for_delete, for_more) = (path.clone(), path.clone(), path.clone());
+    let group = SharedString::from(format!("worktree-row-{path}"));
+    let red = palette.red();
+    let slot = || div().flex().flex_none().justify_center().w(pt(32.0));
+    let removable = !worktree.is_main && worktree.is_repository;
+    // Fixed slots, so the buttons line up on every row: the main checkout keeps the one its
+    // delete button would have, and the window dots, which come and go, keep theirs.
+    let buttons = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .child(slot().when(removable, |this| {
             this.child(
-                icon_button(palette, SharedString::from(format!("delete-{path}")), "x", 12.0)
+                div()
+                    .id(SharedString::from(format!("delete-{path}")))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(pt(25.0))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(palette.primary(0.1)))
+                    .child(
+                        icon("trash")
+                            .size(pt(13.0))
+                            .text_color(palette.secondary())
+                            .group_hover(group.clone(), move |style| style.text_color(red)),
+                    )
                     .tip(palette, "Delete this worktree…")
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
@@ -212,8 +253,17 @@ pub(crate) fn worktree_row(shell: &Shell, worktree: &Worktree, show_repo: bool, 
                     })),
             )
         }))
+        .child(slot().child(crate::app_icons::open_button(
+            shell,
+            format!("cursor-{path}"),
+            crate::app_icons::OpensIn::Cursor,
+            vec![path.clone()],
+            "Open this worktree in Cursor",
+            25.0,
+            cx,
+        )))
         .child(
-            div().flex().flex_none().justify_center().w(pt(26.0)).child(
+            slot().child(
                 icon_button(palette, SharedString::from(format!("terminal-{path}")), "terminal", 13.0)
                     .tip(palette, "Open a terminal here")
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -222,42 +272,70 @@ pub(crate) fn worktree_row(shell: &Shell, worktree: &Worktree, show_repo: bool, 
                         this.run(Act::NewTerminal { path: for_terminal.clone() }, window, cx)
                     })),
             ),
-        );
+        )
+        // A folder no scan lists has no menu to open.
+        .child(slot().when(snapshot.worktrees.contains_key(&path), |this| {
+            this.child(
+                icon_button(palette, SharedString::from(format!("more-{path}")), "more", 14.0)
+                    .tip(palette, "More actions for this worktree")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        let Some(items) = this.snapshot.worktrees.get(&for_more).map(|one| crate::pod_menu::worktree(this, one)) else {
+                            return;
+                        };
+                        this.open_menu(window.mouse_position(), items, cx);
+                    })),
+            )
+        }))
+        .child(div().flex().flex_none().ml(pt(6.0)).w(pt(crate::badges::WINDOW_DOTS)).when(snapshot.windows_readable, |this| {
+            let state = snapshot.windows.get(&path).copied().unwrap_or_default();
+            this.child(crate::badges::window_controls(
+                shell,
+                &format!("row-windows-{path}"),
+                group.clone(),
+                std::slice::from_ref(&path),
+                state,
+                cx,
+            ))
+        }));
     let (open, menu) = (path.clone(), path.clone());
-    div()
-        .id(SharedString::from(format!("worktree-{path}")))
-        .flex()
-        .items_center()
-        .gap(pt(10.0))
-        .w_full()
-        .px(pt(14.0))
-        .py(pt(7.0))
-        .cursor_pointer()
-        .hover(|style| style.bg(palette.primary(0.05)))
-        .child(div().flex().flex_none().justify_center().w(pt(18.0)).child(
-            icon(if worktree.is_main { "box" } else { "branch" }).size(pt(13.0)).text_color(if worktree.is_main {
-                palette.accent
-            } else {
-                palette.secondary()
-            }),
-        ))
-        .child(
-            div().flex().flex_col().flex_1().min_w_0().gap(pt(2.0)).child(name).child(
-                div().truncate().font_family(crate::terminal::FONT).text_size(pt(11.5)).text_color(palette.secondary()).child(branch),
-            ),
-        )
-        .child(trailing)
-        .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenAround { path: open.clone() }, window, cx)))
-        .on_mouse_down(
-            gpui::MouseButton::Right,
-            cx.listener(move |this, _, window, cx| {
-                let Some(items) = this.snapshot.worktrees.get(&menu).map(|worktree| crate::pod_menu::worktree(this, worktree)) else {
-                    return;
-                };
-                this.open_menu(window.mouse_position(), items, cx);
-            }),
-        )
-        .into_any_element()
+    let row =
+        div()
+            .id(SharedString::from(format!("worktree-{path}")))
+            .flex()
+            .items_center()
+            .gap(pt(10.0))
+            .group(group)
+            .w_full()
+            .px(pt(6.0))
+            .py(pt(4.0))
+            .rounded(pt(8.0))
+            .cursor_pointer()
+            .hover(|style| style.bg(palette.primary(0.05)))
+            .child(div().flex().flex_none().justify_center().w(pt(18.0)).child(
+                icon(if worktree.is_main { "home" } else { "branch" }).size(pt(13.0)).text_color(if worktree.is_main {
+                    palette.accent
+                } else {
+                    palette.secondary()
+                }),
+            ))
+            .child(div().flex().flex_col().flex_1().min_w_0().gap(pt(2.0)).child(name).child(
+                div().truncate().font_family(crate::terminal::FONT).text_size(pt(12.0)).text_color(palette.secondary()).child(branch),
+            ))
+            .child(trailing)
+            .child(buttons)
+            .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenAround { path: open.clone() }, window, cx)))
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(move |this, _, window, cx| {
+                    let Some(items) = this.snapshot.worktrees.get(&menu).map(|worktree| crate::pod_menu::worktree(this, worktree)) else {
+                        return;
+                    };
+                    this.open_menu(window.mouse_position(), items, cx);
+                }),
+            );
+    // The row's light stops short of the card's edge.
+    div().w_full().px(pt(8.0)).py(pt(4.0)).child(row).into_any_element()
 }
 
 fn card(shell: &Shell, group: &RepoGroup, entry: &Entry, cx: &mut Context<Shell>) -> Div {
@@ -270,9 +348,12 @@ fn card(shell: &Shell, group: &RepoGroup, entry: &Entry, cx: &mut Context<Shell>
         .items_center()
         .gap(pt(9.0))
         .w_full()
-        .h(pt(38.0))
+        .min_h(pt(44.0))
         .px(pt(14.0))
-        .bg(palette.accent.opacity(0.07))
+        .py(pt(6.0))
+        // The card clips to its box, not its corners: the band rounds its own.
+        .rounded_t(pt(11.0))
+        .bg(palette.accent.opacity(0.14))
         .border_b_1()
         .border_color(palette.primary(0.08))
         .child(icon("box").size(pt(14.0)).text_color(palette.accent))
@@ -293,7 +374,7 @@ fn card(shell: &Shell, group: &RepoGroup, entry: &Entry, cx: &mut Context<Shell>
             div()
                 .id(SharedString::from(format!("local-only-{project}-{name}")))
                 .flex_none()
-                .child(chip("Local only", palette.orange()))
+                .child(tag("Local only", palette.secondary()))
                 .tip(palette, "No remote: this repository is on this Mac only"),
         );
         // Nothing to publish before the first scan has found its checkout.
@@ -318,15 +399,20 @@ fn card(shell: &Shell, group: &RepoGroup, entry: &Entry, cx: &mut Context<Shell>
                 .child(format!("{count} worktree{}", if count == 1 { "" } else { "s" })),
         )
         .child(
-            icon_button(palette, SharedString::from(format!("pin-{project}-{name}")), "pin", 13.0)
-                .tip(palette, if pinned { "Unpin from the top" } else { "Pin to the top" })
-                .when(pinned, |this| this.text_color(palette.accent))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.run(Act::Repos(ReposAct::Pin { project, name: pin_name.clone(), pinned: !pinned }), window, cx)
-                })),
+            icon_button_tinted(
+                palette,
+                SharedString::from(format!("pin-{project}-{name}")),
+                if pinned { "pin-fill" } else { "pin" },
+                13.0,
+                pinned.then_some(palette.accent),
+            )
+            .tip(palette, if pinned { "Unpin from the top" } else { "Pin to the top" })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.run(Act::Repos(ReposAct::Pin { project, name: pin_name.clone(), pinned: !pinned }), window, cx)
+            })),
         )
         .child(
-            icon_button(palette, SharedString::from(format!("new-worktree-{project}-{name}")), "plus", 13.0)
+            quiet_button(palette, format!("new-worktree-{project}-{name}"), "plus", "New Worktree")
                 .tip(palette, "New worktree of this repository…")
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.run(Act::Sheet(crate::sheets::SheetAct::NewPodWith { project, repo: new_name.clone() }), window, cx)
@@ -338,32 +424,26 @@ fn card(shell: &Shell, group: &RepoGroup, entry: &Entry, cx: &mut Context<Shell>
     }
     for (index, worktree) in entry.worktrees.iter().enumerate() {
         if index > 0 {
-            body = body.child(div().ml(pt(42.0)).h(gpui::px(1.0)).bg(palette.primary(0.07)));
+            body = body.child(div().ml(pt(46.0)).h(gpui::px(1.0)).bg(palette.primary(0.07)));
         }
         body = body.child(worktree_row(shell, worktree, false, cx));
     }
     body
 }
 
-fn project_head(shell: &Shell, project: &Project, detail: String) -> Div {
-    let palette = &shell.palette;
-    div()
-        .flex()
-        .items_center()
-        .gap(pt(8.0))
-        .w_full()
-        .pt(pt(4.0))
-        .child(icon("folder").size(pt(13.0)).text_color(palette.secondary()))
-        .child(div().text_size(pt(14.0)).font_weight(FontWeight::SEMIBOLD).child(project.name.clone()))
-        .child(div().text_size(pt(11.5)).text_color(palette.secondary()).child(detail))
-}
-
-pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
+pub fn page(shell: &Shell, window: &Window, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
     let snapshot = &shell.snapshot;
     let all = snapshot.scope == ProjectScope::All;
     let Some(project) = snapshot.selected() else {
-        return empty_state(palette, "box", "No project", "Add a project to see its repositories.", None).size_full();
+        return empty_state(
+            palette,
+            "box",
+            "No project",
+            "Add a project to see its repositories.",
+            Some(crate::pods::create_project_button(palette, cx)),
+        )
+        .size_full();
     };
     if !all && snapshot.repos.iter().all(|group| group.entries.is_empty()) {
         return empty_state(
@@ -395,7 +475,8 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     }
     let groups = repos_page::filtered(&snapshot.repos, &snapshot.statuses, shell.repos_dirty_only, &shell.search);
     let dirty: usize = snapshot.repos.iter().map(|group| group.dirty).sum();
-    let head = bar(shell, dirty, all.then(|| scope_summary(&groups, snapshot.projects.len())), cx);
+    let width = shell.page_width.get().map_or(f64::from(f32::from(window.viewport_size().width)) / snapshot.zoom, f64::from);
+    let head = bar(shell, dirty, all.then(|| scope_summary(&groups, snapshot.projects.len())), width < crate::pods::NARROW, cx);
     if groups.iter().all(|group| group.entries.is_empty()) {
         let place = if all { "any project".to_string() } else { project.name.clone() };
         let (glyph, title, message) = if shell.repos_dirty_only {
@@ -405,7 +486,7 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         };
         return div().flex().flex_col().size_full().child(head).child(empty_state(palette, glyph, title, &message, None).flex_1());
     }
-    let mut list = div().flex().flex_col().gap(pt(16.0)).w_full().p(pt(20.0));
+    let mut list = div().flex().flex_col().gap(pt(if all { 20.0 } else { 16.0 })).w_full().p(pt(20.0));
     for group in &groups {
         if all {
             let detail = match group.repo_count() {
@@ -417,7 +498,14 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                     if group.worktree_count() == 1 { "" } else { "s" }
                 ),
             };
-            list = list.child(project_head(shell, &group.project, detail));
+            let current = snapshot.selected_project == Some(group.project.id);
+            let mut section =
+                crate::pods::project_section(shell, &group.project, &detail, current, crate::pods::SectionAction::Repository, cx);
+            for entry in &group.entries {
+                section = section.child(card(shell, group, entry, cx));
+            }
+            list = list.child(section);
+            continue;
         }
         for entry in &group.entries {
             list = list.child(card(shell, group, entry, cx));

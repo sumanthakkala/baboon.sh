@@ -3,14 +3,15 @@
 //! more". A tile is a pod at a glance: its tickets, its name, its repositories with what is
 //! changed in each, what is running, its branch.
 
-use crate::controls::{card, chip, divider, empty_state, icon_button, pill_button, segment, segmented_well, Segment};
+use crate::app_icons::{open_button, OpensIn};
+use crate::controls::{card, divider, empty_state, icon_button, pill_button, segment, segmented_well, Segment};
 use crate::icons::icon;
 use crate::menu::MenuItem;
 use crate::page_type::PageType;
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
 use crate::tip::Tipped;
-use baboon_core::models::{Pod, PodMember, Project, Worktree, WorktreeStatus};
+use baboon_core::models::{IssueRef, Pod, PodMember, Project, Worktree, WorktreeStatus};
 use baboon_core::pods_page::{self, Arrangement, PodKind, PodSort, ProjectScope};
 use gpui::{div, prelude::*, AnyElement, Context, Div, FontWeight, MouseButton, SharedString, Window};
 use uuid::Uuid;
@@ -18,6 +19,8 @@ use uuid::Uuid;
 pub const TILE_MINIMUM: f64 = 340.0;
 pub const TILE_SPACING: f64 = 16.0;
 const PAGE_PADDING: f32 = 20.0;
+/// Under this the bar's buttons drop what they can: the scope its glyphs, the last its title.
+pub(crate) const NARROW: f64 = 860.0;
 
 pub fn page(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
@@ -37,14 +40,14 @@ pub fn page(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div 
         content = content.children(notices(shell, cx));
     }
     if kind == PodKind::Routines {
-        content = content.child(crate::routines::content(shell, cx));
+        content = content.child(crate::routines::content(shell, columns, cx));
     } else if snapshot.projects.is_empty() {
         content = content.child(empty_state(
             palette,
             "folder-plus",
             "Create your first project",
             "Pick the folder that holds your repositories. Baboon.sh will find every git repository inside it and group their worktrees into pods.",
-            None,
+            Some(create_project_button(palette, cx)),
         ));
     } else if snapshot.pods_in_scope() == 0 {
         content = content.child(empty_state(
@@ -82,9 +85,11 @@ pub fn page(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div 
                 format!("{shown} {noun}{}", if shown == 1 { "" } else { "s" })
             };
             let current = snapshot.selected_project == Some(group.project.id);
-            let mut section = project_section(shell, &group.project, &detail, current, cx);
+            let mut section = project_section(shell, &group.project, &detail, current, SectionAction::Pod, cx);
             if shown > 0 {
-                section = section.child(arranged(shell, &group.project, &group.pods, columns, searching, cx));
+                // Every project's pods are all here, none folded away: this is where another
+                // project's pod is found and opened without leaving the one being worked in.
+                section = section.child(arranged(shell, &group.project, &group.pods, columns, true, cx));
             }
             sections = sections.child(section);
         }
@@ -108,7 +113,7 @@ pub fn page(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div 
         .flex()
         .flex_col()
         .size_full()
-        .child(scope_bar(shell, cx))
+        .child(scope_bar(shell, width < NARROW, cx))
         // A selection is of one kind of pod: the bar shows only where there are pods to choose.
         .when(shell.pod_selection.active() && kind != PodKind::Routines, |this| this.child(selection_bar(shell, cx)))
         .child(divider(palette))
@@ -197,7 +202,7 @@ fn banner(palette: &Palette, glyph: &'static str, tint: gpui::Hsla, title: Strin
         .w_full()
         .p(pt(12.0))
         .rounded(pt(10.0))
-        .bg(tint.opacity(0.08))
+        .bg(tint.opacity(0.1))
         .child(icon(glyph).size(pt(16.0)).text_color(tint))
         .child(
             div()
@@ -221,7 +226,7 @@ pub(crate) fn accessibility_banner(shell: &Shell, cx: &mut Context<Shell>) -> Op
     Some(
         banner(
             palette,
-            "lock",
+            "hand",
             palette.accent,
             "Allow Accessibility access to toggle Cursor windows".to_string(),
             "Click Grant…, switch on Baboon.sh in System Settings, then Re-check. If the switch is already on and this banner stays, macOS remembers an older build of the app: use Reset & Grant Again.",
@@ -286,7 +291,7 @@ fn notices(shell: &Shell, cx: &mut Context<Shell>) -> Vec<AnyElement> {
         let mut rows = div().flex().flex_col();
         for (index, worktree) in outside.iter().enumerate() {
             if index > 0 {
-                rows = rows.child(div().ml(pt(42.0)).h(gpui::px(1.0)).bg(palette.primary(0.07)));
+                rows = rows.child(div().ml(pt(46.0)).h(gpui::px(1.0)).bg(palette.primary(0.07)));
             }
             rows = rows.child(crate::repos::worktree_row(shell, worktree, true, cx));
         }
@@ -304,6 +309,7 @@ fn notices(shell: &Shell, cx: &mut Context<Shell>) -> Vec<AnyElement> {
                         .w_full()
                         .px(pt(14.0))
                         .py(pt(10.0))
+                        .rounded_t(pt(11.0))
                         .bg(palette.accent.opacity(0.14))
                         .border_b_1()
                         .border_color(palette.primary(0.09))
@@ -460,22 +466,9 @@ fn selection_bar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
 }
 
 /// Above the pods: this project's or every project's, which kind, how many, how sorted.
-fn scope_bar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
+fn scope_bar(shell: &Shell, narrow: bool, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
     let snapshot = &shell.snapshot;
-    let mut scope = segmented_well(palette);
-    for choice in ProjectScope::ALL {
-        let one = Segment {
-            id: SharedString::from(format!("scope-{}", choice.raw())),
-            title: choice.title().into(),
-            icon: None,
-            selected: snapshot.scope == choice,
-        };
-        scope = scope.child(
-            segment(palette, &one, false, 22.0)
-                .on_click(cx.listener(move |this, _, window, cx| this.run(Act::SetScope(choice), window, cx))),
-        );
-    }
     let pods = snapshot.pods_in_scope();
     let reviews = snapshot.groups.iter().flat_map(|group| &group.pods).filter(|pod| pods_page::is_review(pod)).count();
     let mut kinds = segmented_well(palette);
@@ -483,7 +476,7 @@ fn scope_bar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         let title = match choice {
             PodKind::Work => format!("Pods {}", pods - reviews),
             PodKind::Reviews => format!("Reviews {reviews}"),
-            PodKind::Routines => "Routines".to_string(),
+            PodKind::Routines => crate::routines::kind_title(&shell.routines),
         };
         let one = Segment {
             id: SharedString::from(format!("kind-{}", choice.raw())),
@@ -496,7 +489,13 @@ fn scope_bar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::SetKind(choice), window, cx))),
         );
     }
-    let caption = pods_page::scope_caption(snapshot.scope, snapshot.projects.len(), pods, "pod");
+    let caption = match (snapshot.kind, shell.routines.loaded) {
+        (PodKind::Routines, false) => String::new(),
+        (PodKind::Routines, true) => {
+            pods_page::scope_caption(snapshot.scope, snapshot.projects.len(), shell.routines.rows.len(), "routine")
+        }
+        _ => pods_page::scope_caption(snapshot.scope, snapshot.projects.len(), pods, "pod"),
+    };
     let sort = div()
         .id("pods-sort")
         .flex()
@@ -527,10 +526,9 @@ fn scope_bar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         .w_full()
         .px(pt(PAGE_PADDING))
         .py(pt(8.0))
-        .child(scope)
+        .child(scope_switch(shell, "scope", narrow, cx))
         .child(kinds)
-        .child(div().text_size(pt(10.5)).text_color(palette.secondary()).child(caption))
-        .child(div().flex_1())
+        .child(div().flex_1().min_w_0().truncate().text_size(pt(10.5)).text_color(palette.secondary()).child(caption))
         .when(snapshot.kind != PodKind::Routines, |this| this.child(sort))
         // Nothing to choose from, no way to start choosing.
         .when(!shell.pod_selection.active() && !selectable(shell).is_empty(), |this| {
@@ -540,16 +538,107 @@ fn scope_bar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                     .on_click(cx.listener(|this, _, window, cx| this.run(Act::Choose(ChooseAct::Begin(None)), window, cx))),
             )
         })
-        .child(
-            pill_button(palette, "new-pod", Some("plus"), "New Pod", true)
-                .on_click(cx.listener(|this, _, window, cx| this.run(Act::Sheet(crate::sheets::SheetAct::NewPod(None)), window, cx))),
+        // One thing to make, and it is the kind on show.
+        .children(
+            match snapshot.kind {
+                // A routine being written is not thrown away by starting another.
+                PodKind::Routines if shell.routines.editor.is_some() || snapshot.projects.is_empty() => None,
+                PodKind::Routines => Some(("routine-new", "New Routine", Act::Routines(crate::routines::RoutinesAct::New))),
+                _ => Some(("new-pod", "New Pod", Act::Sheet(crate::sheets::SheetAct::NewPod(None)))),
+            }
+            .map(|(id, title, act)| {
+                pill_button(palette, id, Some("plus"), if narrow { "" } else { title }, true)
+                    .when(narrow, |this| this.gap(pt(0.0)).tip(palette, title))
+                    .on_click(cx.listener(move |this, _, window, cx| this.run(act.clone(), window, cx)))
+            }),
         )
+}
+
+/// This project, or every one. It decides what the whole page lists, so it is the loudest
+/// thing in the bar: the chosen side is solid accent, where the switches beside it are tinted.
+pub(crate) fn scope_switch(shell: &Shell, id: &str, narrow: bool, cx: &mut Context<Shell>) -> Div {
+    let palette = &shell.palette;
+    let mut well = segmented_well(palette).border_color(palette.accent.opacity(0.45));
+    for choice in ProjectScope::ALL {
+        let selected = shell.snapshot.scope == choice;
+        let ink = if selected { palette.on_accent() } else { palette.text() };
+        let (glyph, help) = match choice {
+            ProjectScope::Current => ("folder", "Only the selected project"),
+            ProjectScope::All => {
+                ("grid", "Every project, each under its own name. Anything here opens without changing the selected project.")
+            }
+        };
+        well = well.child(
+            div()
+                .id(SharedString::from(format!("{id}-{}", choice.raw())))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(pt(5.0))
+                .h(pt(26.0))
+                .px(pt(11.0))
+                .rounded_full()
+                .text_size(pt(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(ink)
+                .cursor_pointer()
+                .when(selected, |this| this.bg(palette.accent))
+                .when(!selected, |this| this.hover(|style| style.bg(palette.primary(0.09))))
+                .when(!narrow, |this| this.child(icon(glyph).size(pt(12.0)).text_color(ink)))
+                .child(choice.title())
+                .tip(palette, help)
+                .on_click(cx.listener(move |this, _, window, cx| this.run(Act::SetScope(choice), window, cx))),
+        );
+    }
+    well
+}
+
+/// What a page without a project offers.
+pub(crate) fn create_project_button(palette: &Palette, cx: &mut Context<Shell>) -> AnyElement {
+    pill_button(palette, "empty-create-project", Some("folder-plus"), "Create Project…", true)
+        .on_click(cx.listener(|this, _, window, cx| this.run(Act::Project(crate::project_sheet::ProjectAct::New), window, cx)))
+        .into_any_element()
+}
+
+/// What a project's section offers to make in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SectionAction {
+    Pod,
+    Repository,
+    Routine,
+}
+
+impl SectionAction {
+    fn title(self) -> &'static str {
+        match self {
+            SectionAction::Pod => "New Pod",
+            SectionAction::Repository => "New Repository",
+            SectionAction::Routine => "New Routine",
+        }
+    }
+
+    /// The act, in this project: a sheet that works on the selected project selects it first.
+    fn act(self, project: Uuid, current: bool) -> Act {
+        let here = |act: Act| if current { act } else { Act::Chain(vec![Act::SelectProject(project), act]) };
+        match self {
+            SectionAction::Pod => Act::Sheet(crate::sheets::SheetAct::NewPod(Some(project))),
+            SectionAction::Repository => here(Act::Repo(crate::repo_sheets::RepoAct::New)),
+            SectionAction::Routine => here(Act::Routines(crate::routines::RoutinesAct::New)),
+        }
+    }
 }
 
 /// One project's group when every project is showing: a faint rounded field with a hairline
 /// edge, the project's title row at the top and its tiles inside. The current project's field
 /// is tinted a touch more and edged in the accent.
-fn project_section(shell: &Shell, project: &Project, detail: &str, current: bool, cx: &mut Context<Shell>) -> Div {
+pub(crate) fn project_section(
+    shell: &Shell,
+    project: &Project,
+    detail: &str,
+    current: bool,
+    action: SectionAction,
+    cx: &mut Context<Shell>,
+) -> Div {
     let palette = &shell.palette;
     let id = project.id;
     let home = std::env::var("HOME").unwrap_or_default();
@@ -607,7 +696,10 @@ fn project_section(shell: &Shell, project: &Project, detail: &str, current: bool
             this.child(
                 div()
                     .id(SharedString::from(format!("switch-{id}")))
+                    .flex()
                     .flex_none()
+                    .items_center()
+                    .gap(pt(4.0))
                     .px(pt(8.0))
                     .py(pt(3.0))
                     .rounded_full()
@@ -615,13 +707,15 @@ fn project_section(shell: &Shell, project: &Project, detail: &str, current: bool
                     .text_color(palette.secondary())
                     .cursor_pointer()
                     .hover(|style| style.bg(palette.primary(0.08)))
+                    .child(icon("swap").size(pt(11.0)).text_color(palette.secondary()))
                     .child("Switch")
+                    .tip(palette, format!("Make {} the selected project", project.name))
                     .on_click(cx.listener(move |this, _, window, cx| this.run(Act::SelectProject(id), window, cx))),
             )
         })
         .child(
             div()
-                .id(SharedString::from(format!("section-new-pod-{id}")))
+                .id(SharedString::from(format!("section-new-{id}")))
                 .flex()
                 .flex_none()
                 .items_center()
@@ -634,10 +728,8 @@ fn project_section(shell: &Shell, project: &Project, detail: &str, current: bool
                 .cursor_pointer()
                 .hover(|style| style.bg(palette.primary(0.08)))
                 .child(icon("plus").size(pt(11.0)).text_color(palette.accent))
-                .child("New Pod")
-                .on_click(
-                    cx.listener(move |this, _, window, cx| this.run(Act::Sheet(crate::sheets::SheetAct::NewPod(Some(id))), window, cx)),
-                ),
+                .child(action.title())
+                .on_click(cx.listener(move |this, _, window, cx| this.run(action.act(id, current), window, cx))),
         );
     div()
         .flex()
@@ -663,8 +755,8 @@ fn project_section(shell: &Shell, project: &Project, detail: &str, current: bool
 }
 
 /// A project's pods, laid out: the pinned ones under their own label, always all of them; then
-/// the rest, two rows of them and "Show more" under.
-fn arranged(shell: &Shell, project: &Project, pods: &[Pod], columns: usize, searching: bool, cx: &mut Context<Shell>) -> Div {
+/// the rest, two rows of them and "Show more" under, or `every` one.
+fn arranged(shell: &Shell, project: &Project, pods: &[Pod], columns: usize, every: bool, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
     let snapshot = &shell.snapshot;
     let kind = snapshot.kind;
@@ -672,7 +764,7 @@ fn arranged(shell: &Shell, project: &Project, pods: &[Pod], columns: usize, sear
         snapshot.live_summary(pod.members.iter().map(|member| member.worktree.path.as_str())).agents() > 0
     });
     let expanded = shell.unfolded.contains(&project.id);
-    let (rest, hidden) = arrangement.visible_rest(columns, expanded, searching);
+    let (rest, hidden) = arrangement.visible_rest(columns, expanded, every);
     let grid = |pods: &[Pod], cx: &mut Context<Shell>| {
         let mut grid = div().grid().grid_cols(columns as u16).gap(pt(TILE_SPACING as f32)).w_full();
         for pod in pods {
@@ -702,6 +794,8 @@ fn arranged(shell: &Shell, project: &Project, pods: &[Pod], columns: usize, sear
         column = column.child(grid(rest, cx));
         if let Some(hidden) = hidden {
             let id = project.id;
+            let lit = SharedString::from(format!("show-more-lit-{id}"));
+            let accent = palette.accent;
             let rule = || div().flex_1().h(gpui::px(1.0)).bg(palette.primary(0.1));
             column = column.child(
                 div()
@@ -711,6 +805,7 @@ fn arranged(shell: &Shell, project: &Project, pods: &[Pod], columns: usize, sear
                     .gap(pt(10.0))
                     .w_full()
                     .cursor_pointer()
+                    .group(lit.clone())
                     .child(rule())
                     .child(
                         div()
@@ -725,9 +820,13 @@ fn arranged(shell: &Shell, project: &Project, pods: &[Pod], columns: usize, sear
                             .text_size(pt(12.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(palette.secondary())
+                            .group_hover(lit.clone(), move |style| style.bg(accent.opacity(0.14)).text_color(accent))
                             .child(if expanded { "Show less".to_string() } else { format!("Show {hidden} more") })
                             .child(
-                                icon(if expanded { "chevron-up" } else { "chevron-down" }).size(pt(10.0)).text_color(palette.secondary()),
+                                icon(if expanded { "chevron-up" } else { "chevron-down" })
+                                    .size(pt(10.0))
+                                    .text_color(palette.secondary())
+                                    .group_hover(lit, move |style| style.text_color(accent)),
                             ),
                     )
                     .child(rule())
@@ -751,7 +850,7 @@ pub(crate) fn status_summary(palette: &Palette, status: Option<&WorktreeStatus>)
             .child(count.to_string())
     };
     if status.changed_files > 0 {
-        row = row.child(counted("brush", status.changed_files, palette.orange()));
+        row = row.child(counted("pencil", status.changed_files, palette.orange()));
     }
     if status.commits_on_branch > 0 {
         row = row.child(counted("branch", status.commits_on_branch, palette.purple()));
@@ -763,7 +862,7 @@ pub(crate) fn status_summary(palette: &Palette, status: Option<&WorktreeStatus>)
         row = row.child(div().text_color(palette.secondary()).child(format!("↓{}", status.behind)));
     }
     if status.changed_files == 0 && status.ahead == 0 && status.behind == 0 && status.commits_on_branch == 0 {
-        row = row.child(icon("check").size(pt(11.0)).text_color(palette.green().opacity(0.8)));
+        row = row.child(icon("check-circle").size(pt(12.0)).text_color(palette.green().opacity(0.8)));
     }
     row
 }
@@ -774,8 +873,34 @@ fn member_row(shell: &Shell, pod: &Pod, member: &PodMember, cx: &mut Context<She
     let path = member.worktree.path.clone();
     let key = format!("{}-{}", pod.slug, member.repo_name);
     let now = snapshot.minute as f64 * 60.0;
+    let group = SharedString::from(format!("member-row-{}-{key}", pod.project_id));
+    // Under the pointer the row offers its two ways out; their room is kept, so nothing moves.
+    let ways = div()
+        .flex()
+        .flex_none()
+        .opacity(0.0)
+        .group_hover(group.clone(), |style| style.opacity(1.0))
+        .child(open_button(
+            shell,
+            format!("member-cursor-{key}"),
+            OpensIn::Cursor,
+            vec![path.clone()],
+            "Open this worktree in Cursor",
+            24.0,
+            cx,
+        ))
+        .child(open_button(
+            shell,
+            format!("member-terminal-{key}"),
+            OpensIn::Terminal,
+            vec![path.clone()],
+            "Open a terminal in this worktree",
+            24.0,
+            cx,
+        ));
     let row = div()
         .id(SharedString::from(format!("member-{key}")))
+        .group(group)
         .flex()
         .items_center()
         .gap(pt(6.0))
@@ -793,7 +918,8 @@ fn member_row(shell: &Shell, pod: &Pod, member: &PodMember, cx: &mut Context<She
             snapshot.windows_readable,
         ))
         .child(div().flex_1())
-        // The lock and the status stay at the edge.
+        // The buttons sit left of the lock and the status, which stay at the edge.
+        .child(ways)
         .children(crate::badges::ownership(palette, format!("member-lock-{key}"), snapshot.locks.get(&path), now))
         .child(status_summary(palette, snapshot.statuses.get(&path)))
         .on_click(cx.listener({
@@ -805,7 +931,7 @@ fn member_row(shell: &Shell, pod: &Pod, member: &PodMember, cx: &mut Context<She
         }));
     // The pull request gets its own line, so it is cut short instead of wrapping.
     let pull = snapshot.pulls.get(&path).and_then(|list| list.first()).map(|pr| {
-        div().pl(pt(18.0)).pb(pt(2.0)).w_full().child(crate::badges::pull_badge(
+        div().flex().pl(pt(18.0)).pb(pt(2.0)).w_full().child(crate::badges::pull_badge(
             shell,
             format!("member-pull-{key}"),
             pr,
@@ -834,6 +960,17 @@ pub fn tile_help(pinned: bool, wants_attention: bool, choosing: bool) -> String 
     lines.join("\n")
 }
 
+/// The shadow of a card under the pointer.
+pub(crate) fn lifted() -> Vec<gpui::BoxShadow> {
+    vec![gpui::BoxShadow {
+        color: gpui::black().opacity(0.14),
+        offset: gpui::point(gpui::px(0.0), gpui::px(2.0)),
+        blur_radius: gpui::px(10.0),
+        spread_radius: gpui::px(0.0),
+        inset: false,
+    }]
+}
+
 fn tile(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
     let palette = &shell.palette;
     let snapshot = &shell.snapshot;
@@ -841,11 +978,12 @@ fn tile(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
     let member_paths: Vec<String> = pod.members.iter().map(|member| member.worktree.path.clone()).collect();
     let open_tab = shell.selection.open.iter().any(|target| matches!(target, baboon_core::panes::Target::Pod { project_id, slug } if *project_id == pod.project_id && *slug == pod.slug));
 
+    let marked = shell.wants_attention(&member_paths);
     let mut head = div().flex().flex_col().flex_1().min_w_0().gap(pt(6.0));
     if !pod.issues().is_empty() {
         let mut chips = div().flex().flex_wrap().gap(pt(4.0));
         for issue in pod.issues() {
-            chips = chips.child(chip(issue.identifier.clone(), issue_tint(palette, &issue.state_type)));
+            chips = chips.child(issue_chip(palette, format!("tile-issue-{project}-{slug}-{}", issue.identifier), issue, cx));
         }
         head = head.child(chips);
     }
@@ -854,9 +992,9 @@ fn tile(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
             .flex()
             .items_start()
             .gap(pt(6.0))
-            .when(pod.is_pinned(), |this| this.child(icon("pin").size(pt(11.0)).mt(pt(3.0)).text_color(palette.accent)))
+            .when(pod.is_pinned(), |this| this.child(icon("pin-fill").size(pt(10.0)).mt(pt(4.0)).text_color(palette.secondary())))
             // An agent in the pod finished or stopped, and has not been looked at since.
-            .when(shell.wants_attention(&pod.member_paths()), |this| this.child(crate::motion::mark(shell).mt(pt(5.0))))
+            .when(marked, |this| this.child(crate::motion::mark(shell).mt(pt(5.0))))
             .child(div().min_w_0().line_clamp(2).text_size(pt(13.0)).font_weight(FontWeight::BOLD).child(pod.name())),
     );
 
@@ -878,7 +1016,10 @@ fn tile(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
     }
 
     let live = snapshot.live_summary(pod.members.iter().map(|member| member.worktree.path.as_str()));
+    let running = crate::controls::live_label(shell, &live, 12.0);
+    let spent = crate::indicators::spend_label(palette, &crate::indicators::spend_in(shell, &member_paths), 11.5);
     let (pin_project, pin_slug) = (project, slug.clone());
+    let group = SharedString::from(format!("tile-{project}-{slug}"));
     let foot = div()
         .flex()
         .items_center()
@@ -889,58 +1030,75 @@ fn tile(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
             div()
                 .flex_1()
                 .min_w_0()
-                .truncate()
+                .text_ellipsis_middle()
+                .overflow_hidden()
+                .whitespace_nowrap()
                 .font_family("Menlo")
                 .text_size(pt(11.5))
                 .child(pod.branch().unwrap_or_else(|| "detached HEAD".into())),
         )
-        // What every session in the pod's worktrees has spent.
-        .children(crate::indicators::spend_label(palette, &crate::indicators::spend_in(shell, &member_paths), 11.5))
+        // Quiet until the pointer is on the tile.
         .child(
-            icon_button(palette, SharedString::from(format!("tile-cursor-{slug}")), "code", 13.0)
-                .tip(palette, "Open the pod in Cursor")
-                .on_click(cx.listener({
-                    let paths = member_paths.clone();
-                    move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.run(Act::OpenInCursor(paths.clone()), window, cx);
-                    }
-                })),
-        )
-        .child(
-            icon_button(palette, SharedString::from(format!("tile-terminal-{slug}")), "terminal", 13.0)
-                .tip(palette, "Open a terminal in each worktree")
-                .on_click(cx.listener({
-                    let paths = member_paths.clone();
-                    move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.run(Act::OpenInTerminal(paths.clone()), window, cx);
-                    }
-                })),
-        )
-        .child(
-            icon_button(palette, SharedString::from(format!("tile-more-{slug}")), "more", 14.0).tip(palette, "More for this pod").on_click(
-                cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    let Some(items) = this.pod(pin_project, &pin_slug).map(|pod| crate::pod_menu::pod(this, pod)) else { return };
-                    this.open_menu(window.mouse_position(), items, cx);
-                }),
-            ),
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(pt(2.0))
+                .opacity(0.55)
+                .group_hover(group.clone(), |style| style.opacity(1.0))
+                .child(open_button(
+                    shell,
+                    format!("tile-cursor-{slug}"),
+                    OpensIn::Cursor,
+                    member_paths.clone(),
+                    "Open the pod in Cursor",
+                    26.0,
+                    cx,
+                ))
+                .child(open_button(
+                    shell,
+                    format!("tile-terminal-{slug}"),
+                    OpensIn::Terminal,
+                    member_paths.clone(),
+                    "Open a terminal in each worktree",
+                    26.0,
+                    cx,
+                ))
+                .child(
+                    icon_button(palette, SharedString::from(format!("tile-more-{slug}")), "more", 14.0)
+                        .tip(palette, "More for this pod")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            let Some(items) = this.pod(pin_project, &pin_slug).map(|pod| crate::pod_menu::pod(this, pod)) else {
+                                return;
+                            };
+                            this.open_menu(window.mouse_position(), items, cx);
+                        })),
+                ),
         );
 
     let (menu_project, menu_slug) = (project, slug.clone());
     let (choosing, chosen, missing) = (shell.pod_selection.active(), shell.pod_selection.contains(pod), pod.is_missing_on_disk());
     // The pod's Cursor windows as the window's own dots: there while a window is up, and the
-    // one that opens it under the pointer.
-    let group = SharedString::from(format!("tile-{project}-{slug}"));
-    let controls = (!choosing && !missing && snapshot.windows_readable).then(|| {
-        let state = crate::badges::windows_of(&snapshot.windows, member_paths.iter().map(String::as_str));
-        crate::badges::window_controls(shell, &format!("tile-windows-{slug}"), group.clone(), &member_paths, state, cx)
-    });
+    // one that opens it under the pointer. Under them, in words, the windows and the tab.
+    let windows = crate::badges::windows_of(&snapshot.windows, member_paths.iter().map(String::as_str));
+    let states: Vec<_> = member_paths.iter().map(|path| snapshot.windows.get(path)).collect();
+    let controls = (!choosing && !missing && snapshot.windows_readable)
+        .then(|| crate::badges::window_controls(shell, &format!("tile-windows-{slug}"), group.clone(), &member_paths, windows, cx));
+    let target = baboon_core::panes::Target::Pod { project_id: project, slug: slug.clone() };
+    let badges: Vec<AnyElement> = crate::badges::pod_windows(palette, &states, snapshot.windows_readable)
+        .map(IntoElement::into_any_element)
+        .into_iter()
+        .chain(crate::badges::tab_badge(shell, format!("tile-tab-{project}-{slug}"), &target, cx).map(IntoElement::into_any_element))
+        .collect();
+    let windows = (snapshot.windows_readable && windows.is_open()).then_some(&windows);
+    let edge = tile_edge(palette, chosen, marked, windows, open_tab);
+    let hover_edge = palette.accent.opacity(0.5);
+    let deeper = lifted();
     card(palette, 14.0)
         .id(SharedString::from(format!("tile-{project}-{slug}")))
         .group(group)
-        .tip(palette, tile_help(pod.is_pinned(), shell.wants_attention(&member_paths), choosing))
+        .tip(palette, tile_help(pod.is_pinned(), marked, choosing))
         .flex()
         .flex_col()
         .gap(pt(8.0))
@@ -948,12 +1106,37 @@ fn tile(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
         .min_h(pt(172.0))
         .cursor_pointer()
         .shadow_sm()
-        .when(open_tab, |this| this.border_color(palette.accent.opacity(0.7)))
-        .when(chosen, |this| this.border_2().border_color(palette.accent))
-        .hover(|style| style.border_color(palette.accent.opacity(0.5)))
-        .child(div().flex().items_start().gap(pt(8.0)).child(head).children(controls).children((choosing && !missing).then(|| {
-            // While choosing, every tile that can be chosen says whether it is.
+        .relative()
+        // The edge says a state where there is one, and answers the pointer where there is none.
+        .hover(move |style| if edge.is_none() { style.border_color(hover_edge).shadow(deeper) } else { style.shadow(deeper) })
+        // The whole tile is lit while an agent's finished work in it has not been looked at.
+        .when(edge.is_some_and(|(_, says)| says == "unseen"), |this| {
+            let (wash, _) = crate::motion::halo(palette, &shell.motion);
+            this.child(div().absolute().top_0().left_0().size_full().rounded(pt(13.0)).bg(wash))
+        })
+        .when_some(edge, |this, (tint, says)| {
+            let tint = if says == "unseen" { crate::motion::halo(palette, &shell.motion).1 } else { tint };
+            // Drawn over the card rather than as its own border, so a thicker edge moves nothing.
+            this.border_color(gpui::transparent_black()).child(
+                div()
+                    .absolute()
+                    .top(gpui::px(-1.0))
+                    .left(gpui::px(-1.0))
+                    .right(gpui::px(-1.0))
+                    .bottom(gpui::px(-1.0))
+                    .rounded(pt(14.0))
+                    .border(gpui::px(2.0))
+                    .border_color(tint),
+            )
+        })
+        .children((choosing && !missing).then(|| {
+            // While choosing, every tile that can be chosen says whether it is, on its corner:
+            // over the tile, so choosing moves nothing in it.
             div()
+                .absolute()
+                .top(pt(-6.0))
+                .left(pt(-6.0))
+                .bg(palette.editor)
                 .flex()
                 .flex_none()
                 .items_center()
@@ -963,19 +1146,26 @@ fn tile(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
                 .border_1()
                 .border_color(if chosen { palette.accent } else { palette.secondary() })
                 .when(chosen, |this| this.bg(palette.accent).child(icon("check").size(pt(10.0)).text_color(palette.on_accent())))
-        })))
+        }))
+        .child(
+            div().flex().items_start().gap(pt(8.0)).child(head).child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .items_end()
+                    .gap(pt(6.0))
+                    .children(controls)
+                    .children((!badges.is_empty()).then(|| div().flex().items_center().gap(pt(8.0)).children(badges))),
+            ),
+        )
         .child(div().flex_1())
         .child(members)
-        .children(live.summary().map(|text| {
-            div()
-                .flex()
-                .items_center()
-                .gap(pt(5.0))
-                .text_size(pt(12.0))
-                .text_color(palette.secondary())
-                .child(div().size(pt(6.0)).rounded_full().bg(if live.working_agents > 0 { palette.green() } else { palette.orange() }))
-                .child(text)
-        }))
+        // What runs in the pod, and what every session in its worktrees has spent.
+        .children(
+            (running.is_some() || spent.is_some())
+                .then(|| div().flex().items_center().gap(pt(8.0)).child(div().flex().flex_1().min_w_0().children(running)).children(spent)),
+        )
         .child(foot)
         // A click opens the pod; while choosing, it ticks the pod instead, and a ⌘-click starts
         // choosing with this pod. A pod whose folders are gone cannot be chosen.
@@ -1003,13 +1193,113 @@ fn tile(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
         .into_any_element()
 }
 
-/// A ticket's colour by where it stands in its workflow.
-pub(crate) fn issue_tint(palette: &Palette, state_type: &str) -> gpui::Hsla {
-    match state_type {
-        "started" => palette.yellow(),
+/// A tile's own edge and what it says: chosen first, then work that finished and has not been
+/// looked at, then the pod's windows (green up, orange all minimized), then a tab in the strip.
+/// Without one the tile has the card's hairline.
+fn tile_edge(
+    palette: &Palette,
+    chosen: bool,
+    unseen: bool,
+    windows: Option<&baboon_core::windows::WindowState>,
+    open_tab: bool,
+) -> Option<(gpui::Hsla, &'static str)> {
+    match windows {
+        _ if chosen => Some((palette.accent, "chosen")),
+        _ if unseen => Some((palette.accent, "unseen")),
+        Some(state) if state.all_minimized() => Some((palette.orange().opacity(0.7), "minimized")),
+        Some(_) => Some((palette.green().opacity(0.7), "open")),
+        None => open_tab.then(|| (palette.accent.opacity(0.7), "tab")),
+    }
+}
+
+/// A ticket as a small button in its state's colour: a click opens it in its tracker.
+fn issue_chip(palette: &Palette, id: String, issue: &IssueRef, cx: &mut Context<Shell>) -> gpui::Stateful<Div> {
+    let tint = issue_tint(palette, issue);
+    let url = issue.url.clone();
+    let place = if issue.tracker == "jira" { "Jira" } else { "Linear" };
+    div()
+        .id(SharedString::from(id))
+        .flex_none()
+        .px(pt(9.0))
+        .py(pt(4.0))
+        .rounded(pt(12.0))
+        .bg(tint.opacity(tint.a * 0.15))
+        .text_size(pt(12.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(tint)
+        .cursor_pointer()
+        .hover(move |style| style.bg(tint.opacity(tint.a * 0.28)))
+        .active(move |style| style.bg(tint.opacity(tint.a * 0.38)))
+        .child(issue.identifier.clone())
+        .tip(palette, format!("{}\n{} · click to open in {place}", issue.title, issue.state_name))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            this.run(Act::OpenUrl(url.clone()), window, cx)
+        }))
+}
+
+/// A ticket's colour by where it stands in its workflow; for a state of a team's own, the
+/// colour the tracker gives it. A near-white one says nothing, and is quiet instead.
+pub(crate) fn issue_tint(palette: &Palette, issue: &IssueRef) -> gpui::Hsla {
+    match issue.state_type.as_str() {
+        "started" => palette.blue(),
         "completed" => palette.green(),
         "canceled" | "cancelled" => palette.tertiary(),
-        "backlog" | "triage" => palette.secondary(),
-        _ => palette.blue(),
+        "backlog" => palette.secondary(),
+        _ => issue
+            .state_color
+            .as_deref()
+            .filter(|colour| !colour.eq_ignore_ascii_case("#e2e2e2"))
+            .and_then(|colour| u32::from_str_radix(colour.strip_prefix('#').filter(|digits| digits.len() == 6)?, 16).ok())
+            .map_or(palette.secondary(), crate::theme::hex),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use baboon_core::windows::WindowState;
+
+    fn ticket(state_type: &str, colour: Option<&str>) -> IssueRef {
+        IssueRef {
+            id: "1".into(),
+            identifier: "DEMO-123".into(),
+            title: "Fix login".into(),
+            url: "https://tracker.test/DEMO-123".into(),
+            branch_name: String::new(),
+            state_name: "Any".into(),
+            state_type: state_type.into(),
+            state_color: colour.map(str::to_string),
+            assignee_name: None,
+            tracker: "linear".into(),
+            extra: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_ticket_wears_its_states_colour_and_a_teams_own_states_the_trackers() {
+        let palette = Palette::standard();
+        let tint = |state: &str, colour: Option<&str>| issue_tint(&palette, &ticket(state, colour));
+        assert_eq!(tint("started", Some("#f2c94c")), palette.blue(), "work under way is one colour in every team");
+        assert_eq!(tint("completed", None), palette.green());
+        assert_eq!(tint("unstarted", Some("#ff8800")), crate::theme::hex(0xff8800));
+        // Nothing usable: quiet, never a guess.
+        for colour in [None, Some("#E2E2E2"), Some("orange"), Some("#12")] {
+            assert_eq!(tint("unstarted", colour), palette.secondary(), "{colour:?}");
+        }
+    }
+
+    #[test]
+    fn a_tiles_edge_says_the_strongest_thing_about_it() {
+        let palette = Palette::standard();
+        let said =
+            |chosen, unseen, windows: Option<&WindowState>, tab| tile_edge(&palette, chosen, unseen, windows, tab).map(|(_, says)| says);
+        let (up, down) = (WindowState { open: 2, minimized: 1 }, WindowState { open: 2, minimized: 2 });
+        assert_eq!(said(true, true, Some(&up), true), Some("chosen"));
+        assert_eq!(said(false, true, Some(&up), true), Some("unseen"), "finished work outshines an open window");
+        assert_eq!(said(false, false, Some(&up), true), Some("open"));
+        assert_eq!(said(false, false, Some(&down), true), Some("minimized"));
+        assert_eq!(said(false, false, None, true), Some("tab"));
+        assert_eq!(said(false, false, None, false), None);
     }
 }

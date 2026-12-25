@@ -51,7 +51,7 @@ pub enum PullStyle {
 /// conflicts, comments. One run, in the badge's colour, the tick in its own.
 fn pull_facts(palette: &Palette, pr: &PullRequest, compact: bool, small: bool) -> Div {
     let tint = pull_tint(palette, pr);
-    let (text, detail) = if small { (11.0, 10.0) } else { (12.0, 11.0) };
+    let (text, detail) = if small { (11.0, 10.0) } else { (12.0, 10.0) };
     let mut row = div()
         .flex()
         .items_center()
@@ -139,17 +139,20 @@ pub fn pull_badge(
         .overflow_hidden()
         // The number always shows; the words after it are what give way when room is short.
         .map(|this| match style {
-            PullStyle::Line => this.w_full(),
+            PullStyle::Line => this.max_w_full(),
             PullStyle::Chip => this,
             PullStyle::Compact => this.flex_none(),
         })
-        .px(pt(7.0))
-        .py(pt(2.0))
-        .rounded_full()
+        .map(|this| match style {
+            PullStyle::Line => this.px(pt(9.0)).py(pt(5.0)).rounded(pt(7.0)),
+            PullStyle::Chip => this.px(pt(9.0)).py(pt(4.0)).rounded(pt(12.0)),
+            PullStyle::Compact => this.px(pt(7.0)).py(pt(2.0)).rounded_full(),
+        })
         .cursor_pointer()
-        .bg(tint.opacity(0.14))
-        .hover(|hover| hover.bg(tint.opacity(0.24)))
-        .child(pull_facts(palette, pr, style == PullStyle::Compact, style != PullStyle::Chip))
+        .bg(tint.opacity(0.15))
+        .hover(move |hover| hover.bg(tint.opacity(0.28)))
+        .active(move |pressed| pressed.bg(tint.opacity(0.38)))
+        .child(pull_facts(palette, pr, style == PullStyle::Compact, style == PullStyle::Compact))
         .tip(palette, pull_tip(pr, "Click to open on GitHub · right-click to copy"))
         .on_click(cx.listener(move |this, _, window, cx| {
             cx.stop_propagation();
@@ -227,6 +230,44 @@ pub fn windows_of<'a>(windows: &std::collections::HashMap<String, WindowState>, 
         .fold(WindowState::default(), |all, one| WindowState { open: all.open + one.open, minimized: all.minimized + one.minimized })
 }
 
+/// The window dots' size and the room between them. A row that lines its buttons up keeps
+/// `WINDOW_DOTS` for them whether they show or not.
+const WINDOW_DOT: f32 = 30.0;
+const WINDOW_DOT_GAP: f32 = 8.0;
+pub const WINDOW_DOTS: f32 = WINDOW_DOT * 2.0 + WINDOW_DOT_GAP;
+
+/// The words for the windows of a pod whose worktrees have these states: nothing with none
+/// open, how many while only some are, else whether they are up or down.
+pub fn windows_words(states: &[Option<&WindowState>]) -> Option<String> {
+    let open: Vec<&WindowState> = states.iter().flatten().copied().filter(|state| state.is_open()).collect();
+    if open.is_empty() {
+        None
+    } else if open.len() < states.len() {
+        Some(format!("{} of {} open", open.len(), states.len()))
+    } else if open.iter().all(|state| state.all_minimized()) {
+        Some("Minimized".into())
+    } else {
+        Some("Open".into())
+    }
+}
+
+/// A pod's windows at a glance, under its dots.
+pub fn pod_windows(palette: &Palette, states: &[Option<&WindowState>], readable: bool) -> Option<Div> {
+    let words = windows_words(states).filter(|_| readable)?;
+    let down = states.iter().flatten().filter(|state| state.is_open()).all(|state| state.all_minimized());
+    Some(
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(pt(5.0))
+            .text_size(pt(10.0))
+            .text_color(palette.secondary())
+            .child(div().size(pt(8.0)).rounded_full().bg(if down { palette.orange() } else { palette.green() }))
+            .child(words),
+    )
+}
+
 /// Close / minimize or restore / open for the Cursor windows of `paths`, as the window's own
 /// three dots: red closes, yellow minimizes (green restores when all are down), and with no
 /// window a green dot opens one. With windows up the dots stay; with none the one dot shows
@@ -242,12 +283,14 @@ pub fn window_controls(shell: &Shell, id: &str, group: SharedString, paths: &[St
             .flex_none()
             .items_center()
             .justify_center()
-            .size(pt(14.0))
+            .size(pt(WINDOW_DOT))
             .rounded_full()
-            .bg(tint)
+            .bg(tint.opacity(0.9))
+            .border(gpui::px(0.5))
+            .border_color(gpui::black().opacity(0.15))
             .cursor_pointer()
-            .hover(|style| style.opacity(0.8))
-            .child(icon(glyph).size(pt(8.0)).text_color(gpui::black().opacity(0.6)))
+            .hover(move |style| style.bg(tint))
+            .child(icon(glyph).size(pt(12.0)).text_color(gpui::black().opacity(0.65)))
             .tip(palette, help)
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
@@ -256,7 +299,7 @@ pub fn window_controls(shell: &Shell, id: &str, group: SharedString, paths: &[St
     };
     let (red, yellow, green) = (gpui::rgb(0xff5f57).into(), gpui::rgb(0xffbd2e).into(), gpui::rgb(0x29c740).into());
     let windows = |what| Act::Pod(PodAct::Windows { paths: paths.to_vec(), what });
-    let row = div().flex().flex_none().items_center().gap(pt(6.0));
+    let row = div().flex().flex_none().items_center().gap(pt(WINDOW_DOT_GAP));
     if state.is_open() {
         row.child(dot("close", red, "x", "Close the Cursor windows", windows(WindowsMove::Close), cx)).child(if state.all_minimized() {
             dot("restore", green, "expand", "Restore windows", windows(WindowsMove::Restore), cx)
@@ -331,6 +374,17 @@ pub fn tab_badge(shell: &Shell, id: impl Into<SharedString>, target: &Target, cx
 mod tests {
     use super::*;
     use baboon_core::locks::Ownership;
+
+    #[test]
+    fn a_pods_windows_are_counted_until_every_worktree_has_one() {
+        let up = WindowState { open: 1, minimized: 0 };
+        let down = WindowState { open: 2, minimized: 2 };
+        let none = WindowState::default();
+        assert_eq!(windows_words(&[None, Some(&none)]), None);
+        assert_eq!(windows_words(&[Some(&up), None]).as_deref(), Some("1 of 2 open"));
+        assert_eq!(windows_words(&[Some(&up), Some(&down)]).as_deref(), Some("Open"));
+        assert_eq!(windows_words(&[Some(&down), Some(&down)]).as_deref(), Some("Minimized"));
+    }
 
     #[test]
     fn a_lock_names_its_agent_its_age_and_whether_it_still_counts() {

@@ -4,7 +4,7 @@
 //! checkout, never an API call. The page draws what the engine's worker last handed over;
 //! the schedule is looked at from the window's tick, never from this view.
 
-use crate::controls::{card, chip, empty_state, icon_button, pill_button};
+use crate::controls::{card, empty_state, icon_button, pill_button, segment, segmented_well, tag, Segment};
 use crate::icons::icon;
 use crate::input::{InputEvent, TextInput};
 use crate::menu::MenuItem;
@@ -451,21 +451,16 @@ impl Shell {
                     draft.skill_id = None;
                     draft.skill_name = None;
                 }
-                let typed = editor.time.read(cx).text().trim().to_string();
-                let time = typed.split_once(':').and_then(|(hour, minute)| Some((hour.parse::<i64>().ok()?, minute.parse::<i64>().ok()?)));
-                let problem = match time {
-                    _ if draft.name.is_empty() => Some("Give it a name".to_string()),
-                    Some((hour, minute)) if (0..24).contains(&hour) && (0..60).contains(&minute) => {
+                match savable(&draft.name, editor.time.read(cx).text()) {
+                    Ok((hour, minute)) => {
                         draft.schedule.hour = hour;
                         draft.schedule.minute = minute;
-                        None
                     }
-                    _ => Some(format!("“{typed}” is not a time: write it as 09:00")),
-                };
-                if problem.is_some() {
-                    editor.problem = problem;
-                    cx.notify();
-                    return;
+                    Err(problem) => {
+                        editor.problem = Some(problem);
+                        cx.notify();
+                        return;
+                    }
                 }
                 let id = draft.id;
                 self.routines.editor = None;
@@ -608,16 +603,41 @@ fn last_run_page(api: &baboon_server::api::Api, id: Uuid) -> Option<(baboon_core
     }
 }
 
+/// The hour and minute a routine can be saved with, or what is in the way.
+fn savable(name: &str, time: &str) -> Result<(i64, i64), String> {
+    if name.trim().is_empty() {
+        return Err("Give it a name".into());
+    }
+    let typed = time.trim();
+    typed
+        .split_once(':')
+        .and_then(|(hour, minute)| Some((hour.parse::<i64>().ok()?, minute.parse::<i64>().ok()?)))
+        .filter(|(hour, minute)| (0..24).contains(hour) && (0..60).contains(minute))
+        .ok_or_else(|| format!("“{typed}” is not a time: write it as 09:00"))
+}
+
 // MARK: Drawing
+
+/// The Routines kind as the Pods page's switch names it: how many there are once that is
+/// known, and how many are due.
+pub fn kind_title(view: &RoutinesView) -> String {
+    if !view.loaded {
+        return "Routines".into();
+    }
+    match view.rows.iter().filter(|row| row.routine.due.is_some()).count() {
+        0 => format!("Routines {}", view.rows.len()),
+        due => format!("Routines · {due} due"),
+    }
+}
 
 fn detail(palette: &Palette, glyph: &'static str, text: String, mono: bool) -> Div {
     div()
         .flex()
         .items_center()
         .gap(pt(7.0))
-        .text_size(pt(11.5))
+        .text_size(pt(12.0))
         .text_color(palette.secondary())
-        .child(icon(glyph).size(pt(11.0)).text_color(palette.tertiary()))
+        .child(div().flex().flex_none().justify_center().w(pt(14.0)).child(icon(glyph).size(pt(11.0)).text_color(palette.tertiary())))
         .child(div().flex_1().min_w_0().truncate().when(mono, |this| this.font_family("Menlo")).child(text))
 }
 
@@ -645,15 +665,28 @@ fn routine_card(shell: &Shell, row: &Row, cx: &mut Context<Shell>) -> AnyElement
     };
     let mut head = div()
         .flex()
-        .items_center()
+        .items_start()
         .gap(pt(8.0))
         .children(
             baboon_core::process::Provider::from_raw(&routine.agent)
-                .map(|provider| crate::workbench::sidebar::provider_mark(provider, 14.0)),
+                .map(|provider| crate::workbench::sidebar::provider_mark(provider, 14.0))
+                .map(|mark| div().flex_none().mt(pt(1.0)).child(mark)),
         )
-        .child(div().flex_1().min_w_0().truncate().text_size(pt(14.0)).font_weight(FontWeight::SEMIBOLD).child(routine.name.clone()));
+        .child(div().flex_1().min_w_0().line_clamp(2).text_size(pt(13.0)).font_weight(FontWeight::BOLD).child(routine.name.clone()));
     if routine.due.is_some() {
-        head = head.child(chip("Due", palette.accent));
+        // The one state that asks for something: solid where the others are tinted.
+        head = head.child(
+            div()
+                .flex_none()
+                .px(pt(7.0))
+                .py(pt(2.0))
+                .rounded_full()
+                .bg(palette.accent.opacity(0.9))
+                .text_size(pt(10.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(palette.on_accent())
+                .child("Due"),
+        );
     }
     if let Some(state) = row.state {
         let (title, tint) = match state {
@@ -661,12 +694,16 @@ fn routine_card(shell: &Shell, row: &Row, cx: &mut Context<Shell>) -> AnyElement
             State::Waiting => ("Waiting for you", palette.orange()),
             State::Ended => ("Done", palette.secondary()),
         };
-        head = head.child(chip(title, tint));
+        head = head.child(tag(title, tint));
     }
     let able = row.unavailable.is_none();
+    let group = SharedString::from(format!("routine-card-{id}"));
     let starting = shell.routines.starting.contains(&id);
     let mut actions = div().flex().items_center().gap(pt(8.0)).child(
         pill_button(palette, format!("routine-run-{id}"), Some(if starting { "clock" } else { "play" }), "Run", true)
+            .h(pt(22.0))
+            .px(pt(9.0))
+            .text_size(pt(12.0))
             .when(!able, |this| this.opacity(0.4))
             .when(able, |this| {
                 this.on_click(cx.listener(move |this, _, window, cx| this.run(Act::Routines(RoutinesAct::Run(id)), window, cx)))
@@ -688,24 +725,33 @@ fn routine_card(shell: &Shell, row: &Row, cx: &mut Context<Shell>) -> AnyElement
         .child(div().flex_1())
         .child(div().text_size(pt(11.0)).text_color(palette.tertiary()).child(last))
         .child(
-            icon_button(palette, format!("routine-edit-{id}"), "gear", 22.0)
+            icon_button(palette, format!("routine-edit-{id}"), "sliders", 13.0)
+                .opacity(0.55)
+                .group_hover(group.clone(), |style| style.opacity(1.0))
                 .tip(palette, "Edit this routine…")
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Routines(RoutinesAct::Edit(id)), window, cx))),
         )
         .child(
-            icon_button(palette, format!("routine-more-{id}"), "more", 22.0)
+            icon_button(palette, format!("routine-more-{id}"), "more", 14.0)
+                .opacity(0.55)
+                .group_hover(group.clone(), |style| style.opacity(1.0))
                 .tip(palette, "More for this routine")
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Routines(RoutinesAct::Menu(id)), window, cx))),
         );
+    let marked = routine.due.is_some() || shell.routines.highlight == Some(id);
+    let (shadow, edge) = (crate::pods::lifted(), palette.accent.opacity(0.5));
     card(palette, 14.0)
         .id(SharedString::from(format!("routine-{id}")))
+        .group(group)
         .flex()
         .flex_col()
         .gap(pt(8.0))
-        .w(pt(360.0))
+        .min_w_0()
         .min_h(pt(150.0))
         .p(pt(14.0))
-        .when(routine.due.is_some() || shell.routines.highlight == Some(id), |this| this.border_color(palette.accent.opacity(0.8)))
+        .shadow_sm()
+        .when(marked, |this| this.border_color(palette.accent.opacity(0.8)))
+        .hover(move |style| if marked { style.shadow(shadow) } else { style.shadow(shadow).border_color(edge) })
         .when(shell.routines.highlight == Some(id), |this| this.border_2())
         .child(head)
         .child(
@@ -715,7 +761,7 @@ fn routine_card(shell: &Shell, row: &Row, cx: &mut Context<Shell>) -> AnyElement
                 .gap(pt(3.0))
                 .child(detail(
                     palette,
-                    "play",
+                    "sparkles",
                     if routine.invocation.is_empty() { "Your own message".into() } else { routine.invocation.clone() },
                     true,
                 ))
@@ -783,23 +829,38 @@ fn choice(shell: &Shell, id: &'static str, title: String, act: RoutinesAct, cx: 
         .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Routines(act.clone()), window, cx)))
 }
 
-fn toggle(shell: &Shell, id: String, title: &'static str, on: bool, act: RoutinesAct, cx: &mut Context<Shell>) -> gpui::Stateful<Div> {
+/// One of a few, side by side: each choice's id, title, whether it is the one, and its act.
+fn one_of(shell: &Shell, choices: Vec<(&'static str, &'static str, bool, RoutinesAct)>, cx: &mut Context<Shell>) -> Div {
+    let mut well = segmented_well(&shell.palette);
+    for (id, title, selected, act) in choices {
+        let one = Segment { id: id.into(), title: title.into(), icon: None, selected };
+        well = well.child(
+            segment(&shell.palette, &one, false, 22.0)
+                .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Routines(act.clone()), window, cx))),
+        );
+    }
+    div().flex().child(well)
+}
+
+/// A day of the week as a circle, filled when the routine runs on it.
+fn day_circle(shell: &Shell, day: i64, name: &'static str, on: bool, cx: &mut Context<Shell>) -> gpui::Stateful<Div> {
     let palette = &shell.palette;
     div()
-        .id(SharedString::from(id))
+        .id(SharedString::from(format!("routine-day-{day}")))
         .flex()
+        .flex_none()
         .items_center()
         .justify_center()
-        .h(pt(26.0))
-        .px(pt(10.0))
-        .rounded(pt(6.0))
-        .text_size(pt(12.0))
+        .size(pt(24.0))
+        .rounded_full()
+        .text_size(pt(11.0))
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
         .when(on, |this| this.bg(palette.accent).text_color(palette.on_accent()))
         .when(!on, |this| this.bg(palette.primary(0.07)).text_color(palette.secondary()))
-        .child(title)
-        .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Routines(act.clone()), window, cx)))
+        .child(name[..1].to_string())
+        .tip(palette, name)
+        .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Routines(RoutinesAct::Weekday(day)), window, cx)))
 }
 
 fn editor(shell: &Shell, editor: &Editor, cx: &mut Context<Shell>) -> Div {
@@ -807,25 +868,21 @@ fn editor(shell: &Shell, editor: &Editor, cx: &mut Context<Shell>) -> Div {
     let draft = &editor.draft;
     let project = shell.snapshot.projects.iter().find(|project| project.id == draft.project_id);
     let repo = draft.repo_name.clone().or_else(|| project.and_then(|project| project.repos.first().map(|repo| repo.name.clone())));
-    let mut agents = div().flex().gap(pt(6.0));
-    for (raw, title) in [("claudeCode", "Claude Code"), ("codex", "Codex"), ("droid", "Droid"), ("crush", "Crush")] {
-        agents = agents.child(toggle(shell, format!("routine-agent-{raw}"), title, draft.agent == raw, RoutinesAct::Agent(raw.into()), cx));
-    }
+    let agents = [
+        ("routine-agent-claudeCode", "claudeCode", "Claude Code"),
+        ("routine-agent-codex", "codex", "Codex"),
+        ("routine-agent-droid", "droid", "Droid"),
+        ("routine-agent-crush", "crush", "Crush"),
+    ];
+    let agents = one_of(shell, agents.map(|(id, raw, title)| (id, title, draft.agent == raw, RoutinesAct::Agent(raw.into()))).to_vec(), cx);
     let skill = match (&draft.skill_name, draft.invocation.is_empty()) {
         (Some(name), _) => name.clone(),
         (None, false) => draft.invocation.clone(),
         (None, true) => "No skill — only the message below".to_string(),
     };
     let mut days = div().flex().gap(pt(5.0));
-    for (day, title) in [(2, "Mon"), (3, "Tue"), (4, "Wed"), (5, "Thu"), (6, "Fri"), (7, "Sat"), (1, "Sun")] {
-        days = days.child(toggle(
-            shell,
-            format!("routine-day-{day}"),
-            title,
-            draft.schedule.weekdays.contains(&day),
-            RoutinesAct::Weekday(day),
-            cx,
-        ));
+    for (day, name) in [(2, "Monday"), (3, "Tuesday"), (4, "Wednesday"), (5, "Thursday"), (6, "Friday"), (7, "Saturday"), (1, "Sunday")] {
+        days = days.child(day_circle(shell, day, name, draft.schedule.weekdays.contains(&day), cx));
     }
     let scheduled = draft.schedule.enabled;
     let mut form = card(palette, 14.0)
@@ -894,11 +951,14 @@ fn editor(shell: &Shell, editor: &Editor, cx: &mut Context<Shell>) -> Div {
         .child(labelled(
             palette,
             "Schedule",
-            div()
-                .flex()
-                .gap(pt(6.0))
-                .child(toggle(shell, "routine-unscheduled".into(), "Only when I click Run", !scheduled, RoutinesAct::Scheduled(false), cx))
-                .child(toggle(shell, "routine-scheduled".into(), "On a schedule", scheduled, RoutinesAct::Scheduled(true), cx)),
+            one_of(
+                shell,
+                vec![
+                    ("routine-unscheduled", "Only when I click Run", !scheduled, RoutinesAct::Scheduled(false)),
+                    ("routine-scheduled", "On a schedule", scheduled, RoutinesAct::Scheduled(true)),
+                ],
+                cx,
+            ),
         ));
     if scheduled {
         form = form
@@ -907,25 +967,14 @@ fn editor(shell: &Shell, editor: &Editor, cx: &mut Context<Shell>) -> Div {
             .child(labelled(
                 palette,
                 "When it is time",
-                div()
-                    .flex()
-                    .gap(pt(6.0))
-                    .child(toggle(
-                        shell,
-                        "routine-remind".into(),
-                        "Remind me",
-                        draft.schedule.mode == Mode::Remind,
-                        RoutinesAct::Mode(Mode::Remind),
-                        cx,
-                    ))
-                    .child(toggle(
-                        shell,
-                        "routine-run-itself".into(),
-                        "Run by itself",
-                        draft.schedule.mode == Mode::Run,
-                        RoutinesAct::Mode(Mode::Run),
-                        cx,
-                    )),
+                one_of(
+                    shell,
+                    vec![
+                        ("routine-remind", "Remind me", draft.schedule.mode == Mode::Remind, RoutinesAct::Mode(Mode::Remind)),
+                        ("routine-run-itself", "Run by itself", draft.schedule.mode == Mode::Run, RoutinesAct::Mode(Mode::Run)),
+                    ],
+                    cx,
+                ),
             ))
             .child(labelled(
                 palette,
@@ -940,6 +989,8 @@ fn editor(shell: &Shell, editor: &Editor, cx: &mut Context<Shell>) -> Div {
         form = form.child(div().text_size(pt(12.0)).text_color(palette.red()).child(problem.clone()));
     }
     let id = draft.id;
+    // Faint until it can be saved; a click still says what is missing.
+    let ready = savable(editor.name.read(cx).text(), editor.time.read(cx).text()).is_ok();
     let act = |act: RoutinesAct| {
         cx.listener(move |this: &mut Shell, _: &gpui::ClickEvent, window, cx| this.run(Act::Routines(act.clone()), window, cx))
     };
@@ -956,20 +1007,25 @@ fn editor(shell: &Shell, editor: &Editor, cx: &mut Context<Shell>) -> Div {
             .child(pill_button(palette, "routine-cancel", None, "Cancel", false).on_click(act(RoutinesAct::Cancel)))
             .child(
                 pill_button(palette, "routine-save-run", Some("play"), "Save and Run", false)
+                    .when(!ready, |this| this.opacity(0.45))
                     .on_click(act(RoutinesAct::Save { run: true })),
             )
-            .child(pill_button(palette, "routine-save", None, "Save", true).on_click(act(RoutinesAct::Save { run: false }))),
+            .child(
+                pill_button(palette, "routine-save", None, "Save", true)
+                    .when(!ready, |this| this.opacity(0.45))
+                    .on_click(act(RoutinesAct::Save { run: false })),
+            ),
     )
 }
 
 /// What the Pods page shows under its Routines kind.
-pub fn content(shell: &Shell, cx: &mut Context<Shell>) -> Div {
+pub fn content(shell: &Shell, columns: usize, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
     let view = &shell.routines;
     if let Some(open) = &view.editor {
         return div().flex().flex_col().w_full().child(editor(shell, open, cx));
     }
-    let new = pill_button(palette, "routine-new", Some("plus"), "New Routine", true)
+    let new = pill_button(palette, "routine-empty-new", Some("plus"), "New Routine", true)
         .on_click(cx.listener(|this, _, window, cx| this.run(Act::Routines(RoutinesAct::New), window, cx)));
     if shell.snapshot.projects.is_empty() {
         return div().w_full().child(empty_state(
@@ -977,7 +1033,7 @@ pub fn content(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             "clock",
             "Routines run in a project",
             "Add a project first; a routine starts an agent in one of its repositories.",
-            None,
+            Some(crate::pods::create_project_button(palette, cx)),
         ));
     }
     let query = shell.search.trim().to_lowercase();
@@ -997,53 +1053,61 @@ pub fn content(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             Some(new.into_any_element()),
         ));
     }
-    let due = view.rows.iter().filter(|row| row.routine.due.is_some()).count();
-    let mut body = div().flex().flex_col().gap(pt(14.0)).w_full().child(
-        div()
-            .flex()
-            .items_center()
-            .gap(pt(10.0))
-            .child(div().text_size(pt(12.5)).text_color(palette.secondary()).child(format!(
-                "{} routine{}{}",
-                view.rows.len(),
-                if view.rows.len() == 1 { "" } else { "s" },
-                if due > 0 { format!(" · {due} due") } else { String::new() }
-            )))
-            .child(div().flex_1())
-            .child(new),
-    );
     if shown.is_empty() {
-        return body.child(
-            div()
-                .pt(pt(40.0))
-                .w_full()
-                .flex()
-                .justify_center()
-                .text_color(palette.secondary())
-                .child(format!("No routines match “{}”", shell.search.trim())),
-        );
+        return div()
+            .pt(pt(40.0))
+            .w_full()
+            .flex()
+            .justify_center()
+            .text_color(palette.secondary())
+            .child(format!("No routines match “{}”", shell.search.trim()));
     }
-    // One section per project when every project is in scope.
-    let all = shell.snapshot.scope == ProjectScope::All;
-    let mut projects: Vec<&str> = Vec::new();
-    for row in &shown {
-        if !projects.contains(&row.project.as_str()) {
-            projects.push(&row.project);
-        }
-    }
-    for project in projects {
-        if all {
-            body = body.child(div().text_size(pt(13.0)).font_weight(FontWeight::SEMIBOLD).child(if project.is_empty() {
-                "No project".to_string()
-            } else {
-                project.to_string()
-            }));
-        }
-        let mut grid = div().flex().flex_wrap().gap(pt(12.0)).w_full();
-        for row in shown.iter().filter(|row| row.project == project) {
+    let grid = |rows: &[&Row], cx: &mut Context<Shell>| {
+        let mut grid = div().grid().grid_cols(columns as u16).gap(pt(crate::pods::TILE_SPACING as f32)).w_full();
+        for row in rows {
             grid = grid.child(routine_card(shell, row, cx));
         }
-        body = body.child(grid);
+        grid
+    };
+    if shell.snapshot.scope != ProjectScope::All {
+        return grid(&shown, cx);
+    }
+    // One section per project when every project is in scope, those without a routine too:
+    // that is where one is made. A search shows only the projects it finds something in.
+    let mut body = div().flex().flex_col().gap(pt(20.0)).w_full();
+    for project in &shell.snapshot.projects {
+        let rows: Vec<&Row> = shown.iter().copied().filter(|row| row.routine.project_id == project.id).collect();
+        if rows.is_empty() && !query.is_empty() {
+            continue;
+        }
+        let detail = match rows.len() {
+            0 => "no routines yet".to_string(),
+            1 => "1 routine".to_string(),
+            count => format!("{count} routines"),
+        };
+        let current = shell.snapshot.selected_project == Some(project.id);
+        let section = crate::pods::project_section(shell, project, &detail, current, crate::pods::SectionAction::Routine, cx);
+        body = body.child(if rows.is_empty() { section } else { section.child(grid(&rows, cx)) });
+    }
+    // One whose project was removed still has a place to be seen and deleted from.
+    let stray: Vec<&Row> =
+        shown.iter().copied().filter(|row| !shell.snapshot.projects.iter().any(|project| project.id == row.routine.project_id)).collect();
+    if !stray.is_empty() {
+        body = body.child(div().text_size(pt(13.0)).font_weight(FontWeight::SEMIBOLD).child("No project")).child(grid(&stray, cx));
     }
     body
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_routine_can_be_saved_once_it_has_a_name_and_a_time_of_day() {
+        assert_eq!(savable("Morning sweep", " 07:30 "), Ok((7, 30)));
+        assert_eq!(savable("  ", "07:30"), Err("Give it a name".to_string()));
+        for time in ["25:00", "7", "07:60", ""] {
+            assert!(savable("Morning sweep", time).unwrap_err().contains("not a time"), "{time}");
+        }
+    }
 }
