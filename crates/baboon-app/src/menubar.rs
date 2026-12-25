@@ -10,7 +10,7 @@
 //! window forward first unless the act is one that needs no window (`is_quiet`). Under test
 //! there is one window and it draws the panel alone (`MenuBar::alone`).
 
-use crate::controls::{divider, icon_button};
+use crate::controls::{divider, icon_button, selection, selection_edge};
 use crate::icons::icon;
 use crate::menu::MenuItem;
 use crate::page_type::PageType;
@@ -111,6 +111,10 @@ pub fn is_quiet(act: &Act) -> bool {
             | Act::SetScope(_)
             // What these change is on the panel's own page.
             | Act::Burn(crate::burn::BurnAct::Rescan)
+            | Act::Repos(crate::repos::ReposAct::Pin { .. })
+            | Act::Sheet(
+                crate::sheets::SheetAct::Abort(_) | crate::sheets::SheetAct::Clear(_) | crate::sheets::SheetAct::ClearFinished
+            )
             | Act::Grotto(crate::grotto::GrottoAct::Keep(_) | crate::grotto::GrottoAct::StashClipboard)
             | Act::GitOps(
                 GitOpsAct::Show(_) | GitOpsAct::Refresh | GitOpsAct::Deploy { .. } | GitOpsAct::DismissProblem | GitOpsAct::Pin { .. }
@@ -260,7 +264,7 @@ pub(crate) fn section_label(palette: &Palette, glyph: &'static str, title: &str,
         .px(pt(8.0))
         .pt(pt(8.0))
         .pb(pt(3.0))
-        .child(icon(glyph).size(pt(10.0)).text_color(palette.secondary()))
+        .child(icon(glyph).size(pt(10.0)).text_color(palette.accent))
         .child(div().text_size(pt(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(palette.secondary()).child(title.to_uppercase()))
         .child(div().min_w_0().truncate().text_size(pt(10.5)).text_color(palette.tertiary()).child(detail.to_string()))
 }
@@ -302,9 +306,12 @@ pub(crate) fn wide_button(id: &'static str, glyph: &'static str, title: &str, ti
         .border_color(tint.opacity(0.35))
         .cursor_pointer()
         .hover(move |style| style.bg(tint.opacity(0.26)).border_color(tint.opacity(0.7)))
-        .child(icon(glyph).size(pt(15.0)).text_color(tint))
+        .child(icon(glyph).size(pt(16.0)).text_color(tint))
         .child(div().text_size(pt(13.0)).font_weight(FontWeight::SEMIBOLD).child(title.to_string()))
 }
+
+/// The place each of a row's buttons keeps, whether it is there or not.
+const SLOT: f32 = 26.0;
 
 /// A row's window button, in the colour of what it does: green restores, orange minimizes,
 /// red closes.
@@ -315,11 +322,11 @@ fn tinted_button(id: SharedString, glyph: &'static str, tint: Hsla) -> Stateful<
         .flex_none()
         .items_center()
         .justify_center()
-        .size(pt(24.0))
+        .size(pt(SLOT))
         .rounded(pt(6.0))
         .cursor_pointer()
         .hover(move |style| style.bg(tint.opacity(0.16)))
-        .child(icon(glyph).size(pt(12.0)).text_color(tint))
+        .child(icon(glyph).size(pt(14.0)).text_color(tint))
 }
 
 /// What a click on a row will do, said before it is done: what is open comes forward, and with
@@ -360,9 +367,10 @@ fn row_controls(
     // The delete slot sits at the outer edge: an empty one (a main checkout) leaves no gap
     // between the other icons.
     let trash = match delete {
-        Delete::Slot => Some(div().size(pt(24.0)).into_any_element()),
+        Delete::Slot => Some(div().size(pt(SLOT)).into_any_element()),
         Delete::Ask(help, act) => Some(
-            icon_button(palette, SharedString::from(format!("bar-delete-{key}")), "trash", 12.0)
+            icon_button(palette, SharedString::from(format!("bar-delete-{key}")), "trash", 13.0)
+                .size(pt(SLOT))
                 .tip(palette, help)
                 .on_click(click(act, cx))
                 .into_any_element(),
@@ -372,27 +380,32 @@ fn row_controls(
         .flex()
         .flex_none()
         .items_center()
-        .gap(pt(2.0))
+        .gap(pt(1.0))
         .children(trash)
         .child(
-            icon_button(palette, SharedString::from(format!("bar-cursor-{key}")), "code", 12.0)
+            icon_button(palette, SharedString::from(format!("bar-cursor-{key}")), "code", 14.0)
+                .size(pt(SLOT))
                 .tip(palette, if many { "Open each worktree in Cursor" } else { "Open this worktree in Cursor" })
                 .on_click(click(Act::OpenInCursor(paths.clone()), cx)),
         )
         .child(
-            icon_button(palette, SharedString::from(format!("bar-terminal-{key}")), "terminal", 12.0)
+            icon_button(palette, SharedString::from(format!("bar-terminal-{key}")), "terminal", 14.0)
+                .size(pt(SLOT))
                 .tip(palette, if many { "Open a terminal in each worktree" } else { "Open a terminal in this worktree" })
                 .on_click(click(Act::OpenInTerminal(paths.clone()), cx)),
         )
-        .child(icon_button(palette, SharedString::from(format!("bar-more-{key}")), "more", 13.0).tip(palette, "More actions").on_click(
-            cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                let items = more(this);
-                if !items.is_empty() {
-                    this.open_panel_menu(window, items, cx);
-                }
-            }),
-        ));
+        .child(
+            icon_button(palette, SharedString::from(format!("bar-more-{key}")), "more", 14.0)
+                .size(pt(SLOT))
+                .tip(palette, "More actions")
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    let items = more(this);
+                    if !items.is_empty() {
+                        this.open_panel_menu(window, items, cx);
+                    }
+                })),
+        );
     let open = state.as_ref().is_some_and(|state| state.open > 0) && shell.snapshot.windows_readable;
     if open {
         let minimized = state.as_ref().is_some_and(|state| state.minimized == state.open);
@@ -402,17 +415,17 @@ fn row_controls(
                     .tip(palette, "Restore the Cursor windows")
                     .on_click(click(Act::Pod(PodAct::Windows { paths: paths.clone(), what: WindowsMove::Restore }), cx))
             } else {
-                tinted_button(SharedString::from(format!("bar-minimize-{key}")), "minus", palette.orange())
+                tinted_button(SharedString::from(format!("bar-minimize-{key}")), "minus-circle", palette.orange())
                     .tip(palette, "Minimize the Cursor windows")
                     .on_click(click(Act::Pod(PodAct::Windows { paths: paths.clone(), what: WindowsMove::Minimize }), cx))
             })
             .child(
-                tinted_button(SharedString::from(format!("bar-close-{key}")), "x", palette.red())
+                tinted_button(SharedString::from(format!("bar-close-{key}")), "x-circle", palette.red())
                     .tip(palette, "Close the Cursor windows")
                     .on_click(click(Act::Pod(PodAct::Windows { paths: paths.clone(), what: WindowsMove::Close }), cx)),
             );
     } else {
-        controls = controls.child(div().size(pt(24.0))).child(div().size(pt(24.0)));
+        controls = controls.child(div().size(pt(SLOT))).child(div().size(pt(SLOT)));
     }
     controls
 }
@@ -527,18 +540,7 @@ fn pod_row(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
         }
     }
     let live = snapshot.live_summary(paths.iter().map(String::as_str));
-    if let Some(text) = live.summary() {
-        second = second.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(pt(4.0))
-                .text_size(pt(10.5))
-                .text_color(palette.secondary())
-                .child(div().size(pt(6.0)).rounded_full().bg(if live.working_agents > 0 { palette.green() } else { palette.orange() }))
-                .child(text),
-        );
-    }
+    second = second.children(crate::controls::live_label(shell, &live, 11.0));
 
     let (menu_project, menu_slug) = (project, slug.clone());
     let (more_project, more_slug) = (project, slug.clone());
@@ -555,7 +557,7 @@ fn pod_row(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
                     state.as_ref(),
                     snapshot.windows_readable,
                 )))
-                .when(pod.is_pinned(), |this| this.child(icon("pin").size(pt(10.0)).text_color(palette.accent)))
+                .when(pod.is_pinned(), |this| this.child(icon("pin-fill").size(pt(10.0)).text_color(palette.secondary())))
                 .when(shell.wants_attention(&pod.member_paths()), |this| this.child(crate::motion::mark(shell)))
                 .child(div().flex_1().min_w_0().truncate().text_size(pt(13.0)).font_weight(FontWeight::MEDIUM).child(pod.name()))
                 .child(row_controls(
@@ -658,6 +660,16 @@ fn worktree_row(shell: &Shell, worktree: &Worktree, show_repo: bool, cx: &mut Co
 
 // MARK: The panel's parts
 
+/// The app's own icon, at twice the size it is drawn.
+fn app_icon() -> std::sync::Arc<gpui::Image> {
+    static ICON: std::sync::OnceLock<std::sync::Arc<gpui::Image>> = std::sync::OnceLock::new();
+    ICON.get_or_init(|| {
+        let bytes = include_bytes!("../../../resources/AppIcon-88.png").to_vec();
+        std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes))
+    })
+    .clone()
+}
+
 fn header(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
     let project_name = shell.snapshot.selected().map(|project| project.name.clone()).unwrap_or_else(|| "Baboon.sh".to_string());
@@ -708,9 +720,11 @@ fn header(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         .gap(pt(8.0))
         .px(pt(14.0))
         .py(pt(8.0))
+        .child(gpui::img(app_icon()).flex_none().size(pt(24.0)))
         .child(project)
         .child(div().flex_1())
-        .child(crate::awake_controls::button(shell, "bar-awake", 14.0, true, cx));
+        // The cup is a switch as much as a glyph: larger, so its fill can be read.
+        .child(crate::awake_controls::button(shell, "bar-awake", 20.0, true, cx));
     // A terminal at the project's root: the default one, or the list of them.
     if let Some(root) = shell.snapshot.selected().map(|project| project.root_path.clone()) {
         let menu_root = root.clone();
@@ -781,37 +795,9 @@ fn header(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     )
 }
 
-/// What is under way: one line that leads to the window's list, with Show and Abort there.
-fn activity(shell: &Shell, cx: &mut Context<Shell>) -> Option<Stateful<Div>> {
-    let palette = &shell.palette;
-    let operations = shell.operations.list();
-    if operations.is_empty() {
-        return None;
-    }
-    let running = operations.iter().filter(|progress| !progress.is_finished).count();
-    let failed = operations.iter().any(|progress| progress.is_finished && (progress.has_failures() || progress.cancel_requested));
-    let (tint, said) = match (running, failed) {
-        (0, true) => (palette.red(), format!("{} finished, with problems", operations.len())),
-        (0, false) => (palette.green(), format!("{} finished", operations.len())),
-        (count, _) => (palette.accent, format!("{count} running")),
-    };
-    Some(
-        div()
-            .id("bar-activity")
-            .flex()
-            .items_center()
-            .gap(pt(8.0))
-            .px(pt(14.0))
-            .py(pt(7.0))
-            .cursor_pointer()
-            .hover(|style| style.bg(palette.primary(0.06)))
-            .child(div().size(pt(8.0)).rounded_full().bg(tint))
-            .child(div().text_size(pt(12.5)).font_weight(FontWeight::MEDIUM).child(format!("Activity · {said}")))
-            .child(div().flex_1())
-            .child(div().text_size(pt(11.5)).text_color(palette.secondary()).child("Show"))
-            .tip(palette, "Show the progress in the window\nOr abort one")
-            .on_click(cx.listener(|this, _, window, cx| this.run(Act::Sheet(crate::sheets::SheetAct::Activity), window, cx))),
-    )
+/// What is under way: the window's own list, each with its step, Show and Abort.
+fn activity(shell: &Shell, cx: &mut Context<Shell>) -> Option<Div> {
+    (!shell.operations.list().is_empty()).then(|| div().px(pt(12.0)).py(pt(10.0)).child(crate::indicators::activity_list(shell, 204.0, cx)))
 }
 
 /// The view switcher at popover width: glyphs only, each with its name as a tip.
@@ -827,12 +813,14 @@ fn switcher(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                 .flex_1()
                 .items_center()
                 .justify_center()
-                .h(pt(26.0))
+                .h(pt(33.0))
                 .rounded(pt(7.0))
-                .when(selected, |this| this.bg(palette.accent.opacity(0.22)))
+                .border_1()
+                .border_color(if selected { selection_edge(palette) } else { gpui::transparent_black() })
+                .when(selected, |this| this.bg(selection(palette)))
                 .when(!selected, |this| this.cursor_pointer().hover(|style| style.bg(palette.primary(0.08))))
                 // The same drawn icons as the tabs, at rest: the panel is a glance, not a stage.
-                .child(crate::glyphs::page_icon(shell, view, false, if selected { palette.accent } else { palette.secondary() }, 14.0))
+                .child(crate::glyphs::page_icon(shell, view, false, if selected { palette.text() } else { palette.secondary() }, 17.0))
                 .tip(palette, view.title())
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::MenuBar(MenuBarAct::Section(view)), window, cx))),
         );
@@ -993,28 +981,50 @@ fn repos(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
         for entry in &group.entries {
             let (project, repo) = (group.project.id, entry.repo.name.clone());
             let count = entry.worktrees.len();
+            let pinned = entry.repo.pinned;
+            let pin = Act::Repos(crate::repos::ReposAct::Pin { project, name: repo.clone(), pinned: !pinned });
             rows = rows.child(
                 div()
                     .flex()
                     .items_center()
                     .gap(pt(6.0))
+                    .mt(pt(6.0))
+                    .mb(pt(2.0))
                     .px(pt(8.0))
-                    .pt(pt(6.0))
-                    .pb(pt(2.0))
+                    .py(pt(3.0))
+                    .rounded(pt(6.0))
+                    .bg(palette.accent.opacity(0.14))
                     .child(icon("box").size(pt(12.0)).text_color(palette.accent))
                     .child(div().min_w_0().truncate().text_size(pt(12.5)).font_weight(FontWeight::SEMIBOLD).child(entry.repo.name.clone()))
                     .child(div().flex_1())
-                    .child(div().text_size(pt(10.5)).text_color(palette.tertiary()).child(if count == 1 {
+                    .child(div().text_size(pt(10.5)).text_color(palette.secondary()).child(if count == 1 {
                         "1 worktree".to_string()
                     } else {
                         format!("{count} worktrees")
                     }))
                     .child(
-                        icon_button(palette, SharedString::from(format!("bar-new-worktree-{project}-{repo}")), "plus", 12.0)
-                            .tip(palette, "New worktree of this repository\nA pod with it alone picked")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.run(Act::Sheet(crate::sheets::SheetAct::NewPodWith { project, repo: repo.clone() }), window, cx)
-                            })),
+                        crate::controls::icon_button_tinted(
+                            palette,
+                            SharedString::from(format!("bar-pin-{project}-{repo}")),
+                            if pinned { "pin-fill" } else { "pin" },
+                            12.0,
+                            pinned.then_some(palette.accent),
+                        )
+                        .tip(palette, if pinned { "Unpin from the top" } else { "Pin to the top" })
+                        .on_click(click(pin, cx)),
+                    )
+                    .child(
+                        crate::controls::icon_button_tinted(
+                            palette,
+                            SharedString::from(format!("bar-new-worktree-{project}-{repo}")),
+                            "plus",
+                            12.0,
+                            Some(palette.accent),
+                        )
+                        .tip(palette, "New worktree of this repository\nA pod with it alone picked")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.run(Act::Sheet(crate::sheets::SheetAct::NewPodWith { project, repo: repo.clone() }), window, cx)
+                        })),
                     ),
             );
             for worktree in &entry.worktrees {
@@ -1110,10 +1120,10 @@ pub fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
     let section = shell.menu_bar.section;
     let mut column = div().relative().flex().flex_col().w(pt(WIDTH)).text_color(palette.text());
+    column = column.child(header(shell, cx)).child(divider(palette));
     if let Some(band) = attention_band(shell, cx) {
         column = column.child(band).child(divider(palette));
     }
-    column = column.child(header(shell, cx)).child(divider(palette));
     if let Some(activity) = activity(shell, cx) {
         column = column.child(activity).child(divider(palette));
     }
@@ -1129,7 +1139,7 @@ pub fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                         .gap(pt(8.0))
                         .px(pt(12.0))
                         .pb(pt(8.0))
-                        .child(wide_button("bar-new-pod", "plus", "New Pod", palette.accent).on_click(
+                        .child(wide_button("bar-new-pod", "plus-circle", "New Pod", palette.accent).on_click(
                             cx.listener(|this, _, window, cx| this.run(Act::Sheet(crate::sheets::SheetAct::NewPod(None)), window, cx)),
                         ))
                         .child(
@@ -1166,7 +1176,7 @@ impl Render for Root {
     }
 }
 
-/// The agents that finished while the user was elsewhere, at the top of the panel where the eye
+/// The agents that finished while the user was elsewhere, under the panel's head where the eye
 /// lands: a click opens the one clicked, in the window, which clears its mark.
 fn attention_band(shell: &Shell, cx: &mut Context<Shell>) -> Option<Div> {
     let palette = &shell.palette;
@@ -1251,6 +1261,9 @@ mod tests {
             Act::Pod(PodAct::Reveal(vec!["/w".into()])),
             Act::CopyText("x".into()),
             Act::MenuBar(MenuBarAct::Section(MainView::Repos)),
+            // What is under way is listed in the panel, and answered there.
+            Act::Sheet(crate::sheets::SheetAct::ClearFinished),
+            Act::Repos(crate::repos::ReposAct::Pin { project: uuid::Uuid::nil(), name: "acme".into(), pinned: true }),
         ] {
             assert!(is_quiet(&act), "{act:?}");
         }

@@ -920,12 +920,12 @@ fn the_menu_bar_panel_lists_pods_and_repositories_and_acts_on_them() {
     assert_eq!(window.read(|shell| shell.selection.main_view), MainView::GitOps);
     window.run(baboon_app::Act::ShowMainView(MainView::Pods));
     // A click on a section's glyph shows it; back to the pods.
-    window.click(143.0, 67.0);
+    window.click(143.0, 77.0);
     assert_eq!(window.read(|shell| shell.menu_bar.section), MainView::Repos);
-    window.click(57.0, 67.0);
+    window.click(57.0, 77.0);
     assert_eq!(window.read(|shell| shell.menu_bar.section), MainView::Pods);
     // The "…" of a row is the pod's own menu, drawn in the panel; picking from it acts.
-    window.click(381.0, 201.0);
+    window.click(380.0, 215.0);
     let titles = window.read(|shell| {
         shell
             .menu
@@ -937,20 +937,43 @@ fn the_menu_bar_panel_lists_pods_and_repositories_and_acts_on_them() {
     window.picture("menubar-menu");
     window.run(baboon_app::Act::DismissMenu);
     // A button of the row acts and goes no further: the pod is not opened by it.
-    window.click(408.0, 201.0);
+    window.click(406.0, 215.0);
     assert_eq!(window.read(|shell| shell.selection.workbench.clone()), None);
     // New Pod is the window's sheet.
-    window.click(119.0, 110.0);
+    window.click(119.0, 123.0);
     assert!(window.read(|shell| matches!(shell.sheet, Some(baboon_app::sheets::Sheet::NewPod(_)))));
     window.run(baboon_app::Act::Sheet(baboon_app::sheets::SheetAct::Dismiss));
     // The row itself is the pod's windows — what is open comes to the front, and with nothing
     // open it opens in what the click setting names — never a tab in this window: Open
     // Workbench in the row's menu is that.
-    window.click(160.0, 201.0);
+    window.click(160.0, 215.0);
     assert_eq!(window.read(|shell| shell.selection.workbench.clone()), None);
     let Target::Pod { project_id, slug } = target.clone() else { unreachable!() };
     window.run(baboon_app::Act::OpenPod { project: project_id, slug });
     assert_eq!(window.read(|shell| shell.selection.workbench.clone()), Some(target));
+}
+
+#[test]
+fn the_menu_bar_panel_lists_what_is_under_way_and_answers_it_there() {
+    use baboon_app::sheets::SheetAct;
+    use baboon_core::operations::Progress;
+    let mut window = Driven::open(460.0, 760.0, badged("cursor-dark"), |shell| shell.menu_bar.alone = true);
+    window.update(|shell, cx| {
+        let made = Progress::titled("Creating pod", "Pod created", "DEMO-123", &["Add worktrees", "Open the pod"]);
+        shell.operations.begin(made, true, false).finish();
+        let running = Progress::titled("Creating repository", "Repository created", "acme", &["Initialise git", "Push"]);
+        shell.operations.begin(running, true, false);
+        cx.notify();
+    });
+    window.settle();
+    window.picture("menubar-activity");
+    // The newest is first, and Abort is its second button: pressed here, it stops here.
+    window.click(413.0, 164.0);
+    let cancelled = window.read(|shell| shell.operations.list().iter().map(|one| one.cancel_requested).collect::<Vec<_>>());
+    assert_eq!(cancelled, [false, true]);
+    window.run(baboon_app::Act::Sheet(SheetAct::ClearFinished));
+    assert_eq!(window.read(|shell| shell.operations.list().len()), 1);
+    assert!(window.read(|shell| shell.sheet.is_none()));
 }
 
 #[test]

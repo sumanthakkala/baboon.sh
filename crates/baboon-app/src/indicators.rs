@@ -773,8 +773,8 @@ pub fn activity_detail(progress: &baboon_core::operations::Progress) -> String {
 }
 
 /// The Activity list: newest first, each operation with its bar, the step it is on, and
-/// Show, then Abort while it runs or Clear once it is over.
-fn activity_list(shell: &Shell, cx: &mut Context<Shell>) -> Div {
+/// Show, then Abort while it runs or Clear once it is over. It scrolls past `tallest`.
+pub(crate) fn activity_list(shell: &Shell, tallest: f32, cx: &mut Context<Shell>) -> Div {
     use crate::sheets::SheetAct;
     use crate::tip::Tipped;
     let palette = &shell.palette;
@@ -797,7 +797,7 @@ fn activity_list(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     if operations.is_empty() {
         return out.child(quiet(palette, "Nothing is running.".to_string()));
     }
-    let mut rows = div().id("activity-rows").flex().flex_col().gap(pt(8.0)).max_h(pt(360.0)).overflow_y_scroll();
+    let mut rows = div().id("activity-rows").flex().flex_col().gap(pt(8.0)).max_h(pt(tallest)).overflow_y_scroll();
     for progress in operations.iter().rev() {
         let id = progress.id;
         let tint = if progress.cancel_requested {
@@ -813,13 +813,13 @@ fn activity_list(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             ring_tinted(palette, progress.fraction(), 13.0, tint).into_any_element()
         } else {
             let name = if progress.cancel_requested {
-                "stop"
+                "minus-circle"
             } else if progress.has_failures() {
-                "close"
+                "x-circle"
             } else {
-                "check"
+                "check-circle"
             };
-            icon(name).size(pt(12.0)).flex_none().text_color(tint).into_any_element()
+            icon(name).size(pt(14.0)).flex_none().text_color(tint).into_any_element()
         };
         let small = |key: &'static str, title: &'static str, enabled: bool| {
             div()
@@ -942,7 +942,7 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
     let palette = &shell.palette;
     let now = shell.snapshot.minute as f64 * 60.0;
     let body = match &popover.about {
-        About::Activity => activity_list(shell, cx),
+        About::Activity => activity_list(shell, 360.0, cx),
         About::Readings => crate::pulse::readings_guide(palette),
         About::Context { session } => {
             let turns = shell.talks.get(session).map(|talk| talk.read.turns.as_slice());
