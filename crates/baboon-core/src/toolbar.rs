@@ -47,11 +47,12 @@ pub struct Inventory {
 /// A docked app's launcher in the bar: its icon, the ring around it and the gap either side.
 pub const BAR_APP: f32 = 30.0;
 
-/// A page's tab: its drawn glyph's height, the padding at its ends with its title and without,
-/// and the gap to the next.
+/// A page's tab: its drawn glyph's height, the padding at its ends with its title, without it
+/// and where every point counts, and the gap to the next.
 pub const TAB_GLYPH: f32 = 18.0;
-pub const TAB_INSET: f32 = 14.0;
-pub const TAB_INSET_FOLDED: f32 = 10.0;
+const TAB_INSET: f32 = 14.0;
+const TAB_INSET_FOLDED: f32 = 10.0;
+const TAB_INSET_TIGHT: f32 = 3.0;
 pub const TAB_GAP: f32 = 4.0;
 /// What a tab adds beyond those: the gap before its title, its hairline, and a wide glyph.
 const TAB_TITLE_GAP: f32 = 5.0;
@@ -120,16 +121,6 @@ fn icon_button(glyph: f32) -> f32 {
     glyph + 12.0
 }
 
-/// A tab of the switcher; its glyph alone without a title.
-fn tab_width(title: &str) -> f32 {
-    let glyph = TAB_GLYPH + TAB_GLYPH_EXTRA + TAB_EDGE + TAB_GAP;
-    if title.is_empty() {
-        glyph + 2.0 * TAB_INSET_FOLDED
-    } else {
-        glyph + 2.0 * TAB_INSET + TAB_TITLE_GAP + text(title, 13.0)
-    }
-}
-
 impl Layout {
     pub fn new(density: Density) -> Layout {
         Layout { density, stats: usize::MAX, clocks: usize::MAX }
@@ -138,6 +129,22 @@ impl Layout {
     /// Tight or compact: the switcher shows glyphs and the buttons fold into the More menu.
     pub fn folds(&self) -> bool {
         self.density <= Density::Compact
+    }
+
+    /// The padding at a tab's ends, `alone` when it is drawn as its glyph without a title.
+    pub fn tab_inset(&self, alone: bool) -> f32 {
+        match (alone, self.density) {
+            (_, Density::Tight) => TAB_INSET_TIGHT,
+            (true, _) => TAB_INSET_FOLDED,
+            (false, _) => TAB_INSET,
+        }
+    }
+
+    /// A tab of the switcher; its glyph alone without a title.
+    fn tab_width(&self, title: &str) -> f32 {
+        let alone = self.folds() || title.is_empty();
+        let title = if alone { 0.0 } else { TAB_TITLE_GAP + text(title, 13.0) };
+        TAB_GLYPH + TAB_GLYPH_EXTRA + TAB_EDGE + TAB_GAP + 2.0 * self.tab_inset(alone) + title
     }
 
     /// How many clocks the strip shows: what the fit left room for; none, and no strip, when tight.
@@ -173,7 +180,7 @@ impl Layout {
             leading += CLOCK_GAP + clocks.iter().sum::<f32>() + STRIP;
         }
         // The switcher: a glyph a tab, and its title unless folded.
-        let mut principal = 8.0 + content.tab_titles.iter().map(|title| tab_width(if self.folds() { "" } else { title })).sum::<f32>();
+        let mut principal = 8.0 + content.tab_titles.iter().map(|title| self.tab_width(title)).sum::<f32>();
         if content.top_bar_apps > 0 {
             principal += 2.0 + content.top_bar_apps as f32 * BAR_APP;
         }
@@ -254,6 +261,25 @@ mod tests {
 
     fn clocks(cities: &[&str]) -> Vec<f32> {
         cities.iter().map(|city| clock_width("12:59 PM", city)).collect()
+    }
+
+    /// The narrowest window the app allows, with everything that never folds away on show.
+    #[test]
+    fn the_smallest_window_holds_the_bar_while_an_operation_runs() {
+        let content = Inventory {
+            project_name: "Demo".into(),
+            clocks: Vec::new(),
+            stats: Vec::new(),
+            tab_titles: ["Pods", "Repositories", "Git Ops", "Silicon Burn", "Grotto"].map(String::from).into(),
+            top_bar_apps: 0,
+            tab_badge: None,
+            has_filter: true,
+            has_terminal: true,
+            has_activity: true,
+            zoom_percent: "100%".into(),
+        };
+        let layout = Layout::resolve(720.0, 1.0, &content);
+        assert!(layout.fits(720.0, 1.0, &content), "{layout:?} {:?}", layout.needs(1.0, &content));
     }
 
     fn sample() -> Inventory {

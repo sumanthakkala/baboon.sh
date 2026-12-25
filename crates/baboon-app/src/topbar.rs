@@ -194,7 +194,7 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
         let folds = folds || (view == MainView::DockedApps && has_bar_apps);
         let help = switcher_help(view, waiting, shell.docked.settings.locked, folds);
         let mut tab = crate::controls::segment_led(palette, &one, folds, 29.0, Some(drawn))
-            .px(pt(if folds { baboon_core::toolbar::TAB_INSET_FOLDED } else { baboon_core::toolbar::TAB_INSET }))
+            .px(pt(layout.tab_inset(folds)))
             .text_size(pt(13.0))
             .when(selected, |this| this.bg(gpui::transparent_black()).border_color(gpui::transparent_black()));
         if waiting > 0 {
