@@ -6,12 +6,27 @@ use baboon_core::themes::Art;
 use gpui::{canvas, div, linear_color_stop, linear_gradient, point, prelude::*, px, size, Bounds, Div, Hsla, PathBuilder, Pixels, Window};
 
 pub fn backdrop(palette: &Palette) -> Div {
+    backdrop_in(palette, gpui::rems(0.0))
+}
+
+/// The same with its corners rounded, for a small picture of a theme.
+pub fn backdrop_in(palette: &Palette, radius: gpui::Rems) -> Div {
     let fill = match palette.background.as_slice() {
         [] => gpui::Background::from(gpui::black()),
         [only] => gpui::Background::from(*only),
+        [first, middle, _] => linear_gradient(135.0, linear_color_stop(*first, 0.0), linear_color_stop(*middle, 0.5)),
         [first, .., last] => linear_gradient(135.0, linear_color_stop(*first, 0.0), linear_color_stop(*last, 1.0)),
     };
-    let mut ground = div().absolute().top_0().left_0().size_full().overflow_hidden().bg(fill);
+    let mut ground = div().absolute().top_0().left_0().size_full().overflow_hidden().rounded(radius).bg(fill);
+    // A gradient here has two stops. One that turns through a third colour is two of them: the
+    // first reaches that colour half way and stays there, and the last fades in over it.
+    if let [_, _, last] = palette.background.as_slice() {
+        ground = ground.child(div().absolute().top_0().left_0().size_full().rounded(radius).bg(linear_gradient(
+            135.0,
+            linear_color_stop(last.opacity(0.0), 0.5),
+            linear_color_stop(*last, 1.0),
+        )));
+    }
     for art in palette.art {
         ground = match *art {
             Art::Blobs(blobs) => blobs.iter().fold(ground, |ground, blob| match tint(blob.color, 0.9) {

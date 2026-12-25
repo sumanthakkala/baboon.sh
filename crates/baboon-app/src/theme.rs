@@ -30,6 +30,13 @@ fn rgba(red: f64, green: f64, blue: f64, alpha: f64) -> Hsla {
     Rgba { r: red as f32, g: green as f32, b: blue as f32, a: alpha as f32 }.into()
 }
 
+/// A colour taken towards black by a share, and made solid.
+fn sunk(colour: Hsla, share: f32) -> Hsla {
+    let colour: Rgba = colour.into();
+    let keep = 1.0 - share;
+    Rgba { r: colour.r * keep, g: colour.g * keep, b: colour.b * keep, a: 1.0 }.into()
+}
+
 pub fn hex(value: u32) -> Hsla {
     gpui::rgb(value).into()
 }
@@ -73,7 +80,9 @@ impl Palette {
             glass: theme.glass,
             border: resolve(theme.surface_border),
             accent: resolve(theme.accent),
-            editor: theme.editor_background.map(resolve).unwrap_or(surface),
+            // A theme that names no ground for its editor gets one from its cards, sunk a
+            // little: the text then sits in a well, not on the card around it.
+            editor: theme.editor_background.map(resolve).unwrap_or_else(|| sunk(surface, if dark { 0.35 } else { 0.04 })),
         }
     }
 
@@ -158,6 +167,11 @@ mod tests {
         assert!(!Palette::of(baboon_core::themes::named("paper"), true).dark, "a light theme is light whatever macOS is in");
         let ember = Palette::of(baboon_core::themes::named("ember"), false);
         assert!(ember.dark && ember.glass && ember.surface.a < 1.0);
+        // An editor's ground is never the card it sits on, unless the theme says so itself.
+        for theme in baboon_core::themes::ALL.iter().filter(|theme| theme.editor_background.is_none()) {
+            let palette = Palette::of(theme, true);
+            assert!(palette.editor.l < palette.surface.l && palette.editor.a == 1.0, "{}", theme.id);
+        }
         assert_eq!(Palette::standard().id, "cursor-dark");
         assert_eq!(pt(16.0), rems(1.0));
     }
