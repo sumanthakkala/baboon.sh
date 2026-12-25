@@ -7,7 +7,7 @@
 //! stall this one). Nothing is hidden or quit by this app except the row's own Quit.
 //! Unlocked, nothing is placed: a pick only brings the app forward.
 
-use crate::controls::{empty_state, icon_button, pill_button};
+use crate::controls::{empty_state, icon_button, icon_button_tinted, pill_button, selection, selection_edge};
 use crate::icons::icon;
 use crate::input::{InputEvent, TextInput};
 use crate::menu::MenuItem;
@@ -825,20 +825,17 @@ fn tile(shell: &Shell, app: &Entry, cx: &mut Context<Shell>) -> AnyElement {
         _ => app.name.clone(),
     };
     let (pick, menu) = (id.clone(), id.clone());
-    let face = match shell.app_icons.image(&app.path) {
-        // The app's own icon, with the accent around it while it shows.
-        Some(image) => div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(pt(34.0))
-            .rounded(pt(9.0))
-            .border_2()
-            .border_color(if showing { palette.accent } else { gpui::transparent_black() })
-            .hover(|style| style.opacity(0.85))
-            .child(gpui::img(image).flex_none().size(pt(28.0))),
-        None => letter_face(palette, &app.name, 30.0, showing),
-    };
+    // The icon in a ring of its own: the accent's while the app shows, a wash under the pointer.
+    let face = div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(pt(TILE_ICON + 14.0))
+        .rounded_full()
+        .border_1()
+        .border_color(if showing { selection_edge(palette) } else { gpui::transparent_black() })
+        .map(|this| if showing { this.bg(selection(palette)) } else { this.hover(|style| style.bg(palette.primary(0.07))) })
+        .child(app_face(shell, app, TILE_ICON));
     let tile = div()
         .id(SharedString::from(format!("docked-tile-{id}")))
         .relative()
@@ -847,7 +844,7 @@ fn tile(shell: &Shell, app: &Entry, cx: &mut Context<Shell>) -> AnyElement {
         .flex_none()
         .items_center()
         .gap(pt(2.0))
-        .px(pt(4.0))
+        .w(pt(64.0))
         .cursor_pointer()
         .child(probe)
         .child(face)
@@ -864,21 +861,120 @@ fn tile(shell: &Shell, app: &Entry, cx: &mut Context<Shell>) -> AnyElement {
     crate::first_click::launcher(shell, tile).into_any_element()
 }
 
-/// An app drawn as its first letter: what a tile is until its icon has been read.
-fn letter_face(palette: &crate::theme::Palette, name: &str, size: f32, showing: bool) -> Div {
+/// The apps' icons in the row: the Dock's size, since the icon is all there is to know one by.
+const TILE_ICON: f32 = 40.0;
+/// The row over the docked windows.
+const ROW: f32 = 84.0;
+
+/// An app's own icon, or its first letter until the icon has been read.
+fn app_face(shell: &Shell, app: &Entry, size: f32) -> AnyElement {
+    match shell.app_icons.image(&app.path) {
+        Some(image) => gpui::img(image).flex_none().size(pt(size)).into_any_element(),
+        // An icon has a margin of its own round its tile; the letter's tile keeps the same.
+        None => letter_face(&shell.palette, &app.name, size * 0.82).into_any_element(),
+    }
+}
+
+fn letter_face(palette: &crate::theme::Palette, name: &str, size: f32) -> Div {
     let letter: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
     div()
         .flex()
+        .flex_none()
         .items_center()
         .justify_center()
         .size(pt(size))
         .rounded(pt(size * 0.27))
-        .bg(if showing { palette.accent.opacity(0.9) } else { palette.primary(0.12) })
+        .bg(palette.primary(0.14))
         .text_size(pt(size * 0.47))
         .font_weight(FontWeight::BOLD)
-        .text_color(if showing { palette.on_accent() } else { palette.text() })
-        .hover(|style| style.opacity(0.85))
+        .text_color(palette.text())
         .child(letter)
+}
+
+/// Settings → Docked Apps: the apps, each with where it is and whether it is in the top bar.
+pub fn settings_apps(shell: &Shell, cx: &mut Context<Shell>) -> Div {
+    use crate::forms::{footer, line, note, section};
+    use baboon_core::docked::control::Phase;
+    let palette = &shell.palette;
+    let settings = &shell.docked.settings;
+    let mut rows: Vec<AnyElement> = Vec::new();
+    if settings.apps.is_empty() {
+        rows.push(
+            note(palette, "No apps yet. Add App… chooses one on this Mac — a browser, a mail app, a notebook — and docks it at once.")
+                .into_any_element(),
+        );
+    }
+    for app in &settings.apps {
+        let id = app.id().to_string();
+        let on_bar = settings.is_in_top_bar(&id);
+        let missing = shell.docked.status(&id).phase == Phase::NotInstalled;
+        let (bar, gone, path) = (id.clone(), id.clone(), app.path.clone());
+        rows.push(
+            line()
+                .min_h(pt(46.0))
+                .child(app_face(shell, app, 26.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().truncate().child(app.name.clone()))
+                        .child(div().truncate().text_size(pt(11.0)).text_color(palette.secondary()).child(app.path.clone())),
+                )
+                .when(missing, |this| {
+                    this.child(
+                        div()
+                            .id(SharedString::from(format!("docked-missing-{id}")))
+                            .child(icon("warning").size(pt(13.0)).text_color(palette.orange()))
+                            .tip(palette, "Not found on this Mac"),
+                    )
+                })
+                .child(
+                    div()
+                        .id(SharedString::from(format!("docked-topbar-{id}")))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(pt(7.0))
+                        .cursor_pointer()
+                        .child(div().text_size(pt(12.0)).text_color(palette.secondary()).child("Top bar"))
+                        .child(crate::settings::switch(palette, on_bar))
+                        .tip(
+                            palette,
+                            format!("Also show {} in the top bar, beside the Docked Apps tab: one click there opens it", app.name),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.run(Act::Docked(DockedAct::TopBar { id: bar.clone(), on: !on_bar }), window, cx)
+                        })),
+                )
+                .child(
+                    icon_button(palette, SharedString::from(format!("docked-reveal-{id}")), "folder", 13.0)
+                        .tip(palette, "Reveal in Finder")
+                        .on_click(cx.listener(move |this, _, window, cx| this.run(Act::RevealInFinder(path.clone()), window, cx))),
+                )
+                .child(
+                    icon_button(palette, SharedString::from(format!("docked-remove-{id}")), "minus-circle", 13.0)
+                        .tip(palette, format!("Remove {} from the docked apps", app.name))
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| this.run(Act::Docked(DockedAct::Remove(gone.clone())), window, cx)),
+                        ),
+                )
+                .into_any_element(),
+        );
+    }
+    rows.push(
+        line()
+            .child(
+                pill_button(palette, "docked-settings-add", Some("plus"), "Add App…", false)
+                    .on_click(cx.listener(|this, _, window, cx| this.run(Act::Docked(DockedAct::Choose), window, cx))),
+            )
+            .into_any_element(),
+    );
+    section(palette, Some("Apps"), rows).child(footer(
+        palette,
+        "This is the order of the row on the tab: drag an icon along it to move it. An app is found again after it is renamed or moved. Top bar puts its icon beside the Docked Apps tab too.",
+    ))
 }
 
 /// The docked apps chosen for the top bar, after the Docked Apps tab: each its icon, the
@@ -902,7 +998,7 @@ pub fn bar_apps(shell: &Shell, cx: &mut Context<Shell>) -> Option<Div> {
         let running = view.running.contains(&id);
         let face = match shell.app_icons.image(&app.path) {
             Some(image) => gpui::img(image).flex_none().size(pt(18.0)).into_any_element(),
-            None => letter_face(palette, &app.name, 18.0, false).into_any_element(),
+            None => letter_face(palette, &app.name, 18.0).into_any_element(),
         };
         let (open, menu) = (id.clone(), id.clone());
         row = row.child(crate::first_click::launcher(
@@ -924,8 +1020,8 @@ pub fn bar_apps(shell: &Shell, cx: &mut Context<Shell>) -> Option<Div> {
                         .justify_center()
                         .size(pt(24.0))
                         .rounded_full()
-                        .when(showing, |this| this.bg(palette.accent.opacity(if palette.dark { 0.3 } else { 0.2 })))
-                        .when(!showing, |this| this.hover(|style| style.bg(palette.primary(0.08))))
+                        .when(showing, |this| this.bg(selection(palette)))
+                        .when(!showing, |this| this.hover(|style| style.bg(palette.primary(0.07))))
                         .child(face),
                 )
                 // The Dock's dot, under the ring: it marks, it takes no click of its own.
@@ -966,8 +1062,8 @@ fn layout_button(
     act: DockedAct,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
-    icon_button(palette, id, glyph, 26.0)
-        .when(current, |this| this.bg(palette.primary(0.1)).text_color(palette.text()))
+    icon_button_tinted(palette, id, glyph, 16.0, current.then(|| palette.text()))
+        .when(current, |this| this.bg(palette.primary(0.1)))
         .tip(palette, tip)
         .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Docked(act.clone()), window, cx)))
         .into_any_element()
@@ -978,7 +1074,7 @@ fn naming_card(palette: &Palette, field: &Entity<TextInput>, cx: &mut Context<Sh
     let typed = !field.read(cx).text().trim().is_empty();
     div()
         .absolute()
-        .top(pt(54.0))
+        .top(pt(ROW + 2.0))
         .right(pt(14.0))
         .w(pt(280.0))
         .flex()
@@ -1082,7 +1178,6 @@ fn pane_placeholder(shell: &Shell, pane: &baboon_core::docked::Pane, split: bool
     let view = &shell.docked;
     let settings = &view.settings;
     let app = pane.app.as_deref().and_then(|id| settings.apps.iter().find(|app| app.id() == id));
-    let running = app.is_some_and(|app| view.running.contains(app.id()));
     let menu_path = pane.path.clone();
     let mut card = div()
         .id(SharedString::from(format!("docked-pane-{:?}", pane.path)))
@@ -1091,10 +1186,12 @@ fn pane_placeholder(shell: &Shell, pane: &baboon_core::docked::Pane, split: bool
         .flex_col()
         .items_center()
         .justify_center()
-        .gap(pt(8.0))
+        .gap(pt(10.0))
+        .px(pt(24.0))
         .rounded(pt(10.0))
         .border_1()
-        .border_color(palette.primary(0.1))
+        .border_color(palette.primary(if app.is_some() { 0.1 } else { 0.2 }))
+        .when(app.is_none(), |this| this.border_dashed())
         .bg(palette.primary(0.03))
         .on_mouse_down(
             MouseButton::Right,
@@ -1103,11 +1200,10 @@ fn pane_placeholder(shell: &Shell, pane: &baboon_core::docked::Pane, split: bool
     match app {
         Some(app) => {
             let (title, message, buttons) = pane_words(shell, app);
-            let _ = running;
             card = card
-                .child(icon("dock").size(pt(22.0)).text_color(palette.tertiary()))
-                .child(div().text_size(pt(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(palette.text()).child(title))
-                .child(div().max_w(pt(440.0)).text_center().text_size(pt(12.0)).text_color(palette.secondary()).child(message))
+                .child(app_face(shell, app, 48.0))
+                .child(div().text_center().text_size(pt(15.0)).font_weight(FontWeight::SEMIBOLD).text_color(palette.text()).child(title))
+                .child(div().max_w(pt(380.0)).text_center().text_size(pt(13.0)).text_color(palette.secondary()).child(message))
                 .child(div().flex().gap(pt(8.0)).children(buttons.into_iter().enumerate().map(|(index, (label, act))| {
                     pill_button(palette, SharedString::from(format!("docked-pane-act-{}-{index}", app.id())), None, label, index == 0)
                         .on_click(cx.listener(move |this, _, window, cx| this.run(act.clone(), window, cx)))
@@ -1184,7 +1280,7 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         tiles = tiles.child(tile(shell, app, cx));
     }
     tiles = tiles.child(
-        icon_button(palette, "docked-add", "plus", 26.0)
+        icon_button(palette, "docked-add", "plus", 22.0)
             .tip(palette, "Add an app: choose one on this Mac and it is docked here at once")
             .on_click(cx.listener(|this, _, window, cx| this.run(Act::Docked(DockedAct::Choose), window, cx))),
     );
@@ -1213,13 +1309,18 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         ))
         .child(layout_button(palette, "docked-stacked", "split-down", split && stacked, "Stacked: the app picked above, the next in the row below.", DockedAct::Split { stacked: true }, cx))
         .child(
-            icon_button(palette, "docked-presets", if settings.presets.is_empty() { "star" } else { "pin" }, 26.0)
+            icon_button_tinted(palette, "docked-presets", "bookmark", 16.0, (!settings.presets.is_empty()).then_some(palette.accent))
                 .tip(palette, "Presets: keep the layout as it is now under a name, and bring a kept one back")
                 .on_click(cx.listener(|this, _, window, cx| this.run(Act::Docked(DockedAct::Presets), window, cx))),
         )
         .child(
-            icon_button(palette, "docked-lock", if locked { "lock" } else { "circle" }, 26.0)
-                .when(!locked, |this| this.text_color(palette.orange()))
+            icon_button_tinted(
+                palette,
+                "docked-lock",
+                if locked { "lock" } else { "unlock" },
+                16.0,
+                (!locked).then(|| palette.orange()),
+            )
                 .tip(
                     palette,
                     if locked {
@@ -1238,7 +1339,7 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         .items_center()
         .justify_center()
         .w_full()
-        .h(pt(52.0))
+        .h(pt(ROW))
         .px(pt(14.0))
         .border_b_1()
         .border_color(palette.primary(0.08))
