@@ -186,11 +186,29 @@ impl Changes {
 pub fn status_tint(palette: &Palette, status: Status) -> Hsla {
     match status {
         Status::Added | Status::Untracked => palette.green(),
+        Status::Copied => palette.green(),
         Status::Deleted => palette.red(),
-        Status::Conflicted => palette.red(),
-        Status::Renamed | Status::Copied => palette.blue(),
-        Status::Modified | Status::TypeChanged => palette.orange(),
+        Status::Renamed | Status::TypeChanged => palette.blue(),
+        Status::Modified | Status::Conflicted => palette.orange(),
     }
+}
+
+/// A file's status as a small square of its colour with its letter, wherever a page names it.
+pub fn status_tag(palette: &Palette, status: Status) -> gpui::Div {
+    let tint = status_tint(palette, status);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(pt(16.0))
+        .rounded(pt(4.0))
+        .bg(tint.opacity(0.18))
+        .font_family(crate::terminal::FONT)
+        .text_size(pt(10.0))
+        .font_weight(gpui::FontWeight::BOLD)
+        .text_color(tint)
+        .child(status.letter())
 }
 
 impl Shell {

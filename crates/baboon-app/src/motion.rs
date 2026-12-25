@@ -440,7 +440,7 @@ pub fn sliding_well(shell: &Shell, key: &'static str, well: Div, selected: Optio
     slide.borrow_mut().asked = selected;
     let (now, moving) = (shell.motion.now(), shell.motion.moving());
     let palette = &shell.palette;
-    let (fill, edge) = (palette.accent.opacity(if palette.dark { 0.3 } else { 0.2 }), palette.accent.opacity(0.55));
+    let (fill, edge) = (crate::controls::selection(palette), crate::controls::selection_edge(palette));
     let painter = slide.clone();
     well.relative()
         .child(

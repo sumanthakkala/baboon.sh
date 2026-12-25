@@ -54,9 +54,6 @@ pub struct Jump {
     _subscription: Subscription,
 }
 
-/// The colours the worktrees of a tab are told apart by, in their order there.
-pub const WORKTREE_TINTS: [u32; 7] = [0x4C8DFF, 0xC86DD7, 0x12B5CB, 0xF28C38, 0x2FBF71, 0xF06292, 0xE3B341];
-
 /// A worktree's colour: its place among the worktrees of the tab in front.
 pub fn worktree_tint(shell: &Shell, path: &str) -> gpui::Hsla {
     let index = shell
@@ -65,7 +62,7 @@ pub fn worktree_tint(shell: &Shell, path: &str) -> gpui::Hsla {
         .as_ref()
         .and_then(|target| crate::workbench::worktrees(&shell.snapshot, target).iter().position(|worktree| worktree.path == path))
         .unwrap_or(0);
-    crate::theme::hex(WORKTREE_TINTS[index % WORKTREE_TINTS.len()])
+    crate::theme::hex(baboon_core::overview::tint(index))
 }
 
 impl Jump {

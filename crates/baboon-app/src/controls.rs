@@ -19,6 +19,121 @@ pub fn selection(palette: &Palette) -> Hsla {
     palette.accent.opacity(0.22)
 }
 
+/// The hairline round a selected control that stands alone: a segment, a tab, a tile.
+pub fn selection_edge(palette: &Palette) -> Hsla {
+    palette.accent.opacity(0.28)
+}
+
+/// The height of a page's head, and of a sidebar's, so the rules under them meet.
+pub const HEAD: f32 = 62.0;
+
+/// A page's head: one row, its actions pushed to the right by whoever fills it.
+pub fn page_head(palette: &Palette) -> Div {
+    div().flex().flex_none().items_center().gap(pt(11.0)).w_full().h(pt(HEAD)).px(pt(16.0)).border_b_1().border_color(palette.primary(0.1))
+}
+
+/// A head's two lines: what the page is, and what there is to say about it.
+pub fn head_titles(palette: &Palette, title: impl Into<SharedString>, subtitle: Option<SharedString>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .gap(pt(1.0))
+        .child(div().truncate().text_size(pt(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(palette.text()).child(title.into()))
+        .children(subtitle.map(|text| div().truncate().text_size(pt(12.0)).text_color(palette.secondary()).child(text)))
+}
+
+/// A repository's bar and name in its colour: whose page this is.
+pub fn swatch(name: impl Into<SharedString>, tint: Hsla) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(pt(6.0))
+        .child(div().w(pt(4.0)).h(pt(18.0)).rounded(pt(2.0)).bg(tint))
+        .child(div().text_size(pt(10.0)).font_weight(FontWeight::SEMIBOLD).text_color(tint).child(name.into()))
+}
+
+/// A number in its own colour: how many changes, how many sessions. One pill for all of them,
+/// so a number never looks like a different kind of thing for the row it is on.
+pub fn count_pill(value: impl ToString, tint: Hsla) -> Div {
+    use crate::page_type::PageType;
+    div()
+        .flex_none()
+        .px(pt(7.0))
+        .py(pt(1.0))
+        .rounded_full()
+        .bg(tint.opacity(tint.a * 0.18))
+        .text_size(pt(11.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .tabular()
+        .text_color(tint)
+        .child(value.to_string())
+}
+
+/// A word about a thing, quieter than a chip: "Local only", "fork", "paused".
+pub fn tag(text: impl Into<SharedString>, tint: Hsla) -> Div {
+    div()
+        .flex_none()
+        .px(pt(7.0))
+        .py(pt(2.0))
+        .rounded_full()
+        .bg(tint.opacity(tint.a * 0.15))
+        .text_size(pt(10.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(tint)
+        .child(text.into())
+}
+
+/// A button in a colour of its own, for an action that belongs to a state: deploy, review.
+pub fn tinted_button(
+    id: impl Into<SharedString>,
+    glyph: Option<&'static str>,
+    title: impl Into<SharedString>,
+    tint: Hsla,
+) -> Stateful<Div> {
+    div()
+        .id(id.into())
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(pt(5.0))
+        .px(pt(9.0))
+        .py(pt(4.0))
+        .rounded(pt(12.0))
+        .bg(tint.opacity(0.15))
+        .text_size(pt(12.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(tint)
+        .cursor_pointer()
+        .hover(move |style| style.bg(tint.opacity(0.28)))
+        .active(move |style| style.bg(tint.opacity(0.38)))
+        .when_some(glyph, |this, name| this.child(icon(name).size(pt(11.0)).text_color(tint)))
+        .child(title.into())
+}
+
+/// What is running somewhere, in the accent behind its dot: green while an agent works, orange
+/// while one waits, a bolt when only servers and shells run. Nothing when nothing does.
+pub fn live_label(shell: &crate::shell::Shell, live: &baboon_core::pods_page::LiveSummary, size: f32) -> Option<Div> {
+    let palette = &shell.palette;
+    let text = live.summary()?;
+    Some(
+        div()
+            .flex()
+            .min_w_0()
+            .items_center()
+            .gap(pt(5.0))
+            .text_size(pt(size))
+            .text_color(palette.accent)
+            .child(if live.agents() > 0 {
+                crate::motion::agent_dot(shell, live.working_agents > 0, 7.0).into_any_element()
+            } else {
+                icon("bolt").size(pt(9.0)).text_color(palette.accent).into_any_element()
+            })
+            .child(div().truncate().child(text)),
+    )
+}
+
 /// The capsule a segmented switch sits in; the caller adds each segment's click.
 pub fn segmented_well(palette: &Palette) -> Div {
     div()
@@ -54,9 +169,7 @@ pub fn segment_led(palette: &Palette, segment: &Segment, icon_only: bool, height
         .font_weight(if segment.selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
         .text_color(ink)
         .cursor_pointer()
-        .when(segment.selected, |this| {
-            this.bg(palette.accent.opacity(if palette.dark { 0.3 } else { 0.2 })).border_1().border_color(palette.accent.opacity(0.55))
-        })
+        .when(segment.selected, |this| this.bg(selection(palette)).border_1().border_color(selection_edge(palette)))
         .when(!segment.selected, |this| {
             this.border_1().border_color(gpui::transparent_black()).hover(|style| style.bg(palette.primary(0.07)))
         })
@@ -69,9 +182,25 @@ pub fn segment_led(palette: &Palette, segment: &Segment, icon_only: bool, height
 
 /// A glyph that is a button: a round hover behind it, the pointer a hand.
 pub fn icon_button(palette: &Palette, id: impl Into<SharedString>, glyph: &'static str, size: f32) -> Stateful<Div> {
+    icon_button_tinted(palette, id, glyph, size, None)
+}
+
+/// The same with a colour of its own, for one that says a state: pinned, on. Without one the
+/// glyph is quiet and comes up under the pointer.
+pub fn icon_button_tinted(
+    palette: &Palette,
+    id: impl Into<SharedString>,
+    glyph: &'static str,
+    size: f32,
+    tint: Option<Hsla>,
+) -> Stateful<Div> {
+    let id: SharedString = id.into();
+    let lit = SharedString::from(format!("{id}-lit"));
+    let ink = tint.unwrap_or_else(|| palette.text());
     let box_size = size + 12.0;
     div()
-        .id(id.into())
+        .id(id)
+        .group(lit.clone())
         .flex()
         .flex_none()
         .items_center()
@@ -79,9 +208,13 @@ pub fn icon_button(palette: &Palette, id: impl Into<SharedString>, glyph: &'stat
         .size(pt(box_size))
         .rounded_full()
         .cursor_pointer()
-        .text_color(palette.secondary())
-        .hover(|style| style.bg(palette.primary(0.1)).text_color(palette.text()))
-        .child(icon(glyph).size(pt(size)).text_color(palette.secondary()))
+        .hover(|style| style.bg(palette.primary(0.1)))
+        .child(
+            icon(glyph)
+                .size(pt(size))
+                .text_color(tint.unwrap_or_else(|| palette.secondary()))
+                .group_hover(lit, move |style| style.text_color(ink)),
+        )
 }
 
 /// A small tinted capsule: a ticket's identifier, a count, a state.

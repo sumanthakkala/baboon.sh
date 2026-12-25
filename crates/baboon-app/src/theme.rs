@@ -122,6 +122,10 @@ impl Palette {
         hex(if self.dark { 0x0A84FF } else { 0x007AFF })
     }
 
+    pub fn teal(&self) -> Hsla {
+        hex(if self.dark { 0x40C8E0 } else { 0x1E8FA8 })
+    }
+
     pub fn purple(&self) -> Hsla {
         hex(if self.dark { 0xBF5AF2 } else { 0x9B4DCA })
     }

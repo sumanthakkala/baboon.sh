@@ -196,12 +196,54 @@ fn drawing(name: &str) -> Option<&'static str> {
             r#"<path d="M12 2v20M3.300 7l17.400 10M20.700 7L3.300 17M9.500 3.500L12 6l2.500-2.500M9.500 20.500L12 18l2.500 2.500"/>"#
         }
         "location" => r#"<path d="M21 3L3 10.500l7.500 3L13.500 21z"/>"#,
+        "pencil" => r#"<path d="M17 3a2.800 2.800 0 1 1 4 4L7.500 20.500 2 22l1.500-5.500zM15 5l4 4"/>"#,
+        "check-circle" => r#"<circle cx="12" cy="12" r="9"/><path d="M8.500 12.200l2.400 2.400 4.600-5"/>"#,
+        "x-circle" => r#"<circle cx="12" cy="12" r="9"/><path d="M15 9l-6 6M9 9l6 6"/>"#,
+        "minus-circle" => r#"<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/>"#,
+        "plus-circle" => r#"<circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>"#,
+        "unlock" => r#"<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.900-1"/>"#,
+        "pin-fill" => {
+            r#"<path fill="black" d="M9 10.800a2 2 0 0 1-1.100 1.800l-1.800.900A2 2 0 0 0 5 15.200V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.800a2 2 0 0 0-1.100-1.800l-1.800-.900A2 2 0 0 1 15 10.800V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/><path d="M12 17v5"/>"#
+        }
+        "pin-off" => {
+            r#"<path d="M2 2l20 20M12 17v5M9 9v1.800a2 2 0 0 1-1.100 1.800l-1.800.900A2 2 0 0 0 5 15.200V16a1 1 0 0 0 1 1h11M15 9.300V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H7.900"/>"#
+        }
+        "star-fill" => {
+            r#"<path fill="black" d="M12 3l2.800 5.700 6.200.900-4.500 4.400 1.100 6.200L12 17.300l-5.600 2.900 1.100-6.200L3 9.600l6.200-.900z"/>"#
+        }
+        "diff" => r#"<path d="M12 3v12M6 9h12M6 21h12"/>"#,
+        "hand" => {
+            r#"<path d="M18 11V6a2 2 0 0 0-4 0M14 10V4a2 2 0 0 0-4 0v2M10 10.500V6a2 2 0 0 0-4 0v8M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.800 0-4.500-.900-6-2.300l-3.600-3.600a2 2 0 0 1 2.800-2.800L7 15"/>"#
+        }
+        "brain" => {
+            r#"<path d="M12 5a3 3 0 0 0-6-.200A4 4 0 0 0 3.500 10a4 4 0 0 0 .500 6.500A4 4 0 0 0 12 18zM12 5a3 3 0 0 1 6-.200A4 4 0 0 1 20.500 10a4 4 0 0 1-.500 6.500A4 4 0 0 1 12 18zM9 13a4 4 0 0 0 3-4M15 13a4 4 0 0 1-3-4"/>"#
+        }
+        "stop" => r#"<rect x="6" y="6" width="12" height="12" rx="2" fill="black"/>"#,
+        "bolt" => r#"<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>"#,
+        "bookmark" => r#"<path d="M19 21l-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>"#,
+        "swap" => r#"<path d="M8 3L4 7l4 4M4 7h16M16 21l4-4-4-4M20 17H4"/>"#,
         _ => return None,
     })
 }
 
 /// The glyphs there are, for a test and a render of all of them.
-pub const NAMES: [&str; 115] = [
+pub const NAMES: [&str; 131] = [
+    "pencil",
+    "check-circle",
+    "x-circle",
+    "minus-circle",
+    "plus-circle",
+    "unlock",
+    "pin-fill",
+    "pin-off",
+    "star-fill",
+    "diff",
+    "hand",
+    "brain",
+    "stop",
+    "bolt",
+    "bookmark",
+    "swap",
     "info",
     "fan",
     "wind",

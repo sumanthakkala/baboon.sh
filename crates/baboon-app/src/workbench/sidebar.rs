@@ -13,7 +13,6 @@
 
 use crate::icons::icon;
 use crate::menu::MenuItem;
-use crate::page_type::PageType;
 use crate::pane_drag::{Dragged, PaneDraggable};
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
@@ -516,21 +515,8 @@ pub fn live_glyph(palette: &Palette, motion: &crate::motion::Motion, item: &Live
     icon(glyph).size(pt(size)).text_color(tint).into_any_element()
 }
 
-/// A number on a row, in its own colour: how many changes, how many sessions. One pill for all of
-/// them, so a number never looks like a different kind of thing for the row it is on.
 fn pill(value: impl ToString, tint: Hsla) -> AnyElement {
-    div()
-        .flex_none()
-        .px(pt(7.0))
-        .py(pt(1.0))
-        .rounded_full()
-        .bg(tint.opacity(tint.a * 0.18))
-        .text_size(pt(11.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .tabular()
-        .text_color(tint)
-        .child(value.to_string())
-        .into_any_element()
+    crate::controls::count_pill(value, tint).into_any_element()
 }
 
 /// A marker the width of an action, so letters, dots, rings and buttons stand in one column.
@@ -979,7 +965,7 @@ fn standing(palette: &Palette, status: &baboon_core::models::WorktreeStatus) -> 
     let mut line = div().flex().flex_none().items_center().gap(pt(5.0)).text_size(pt(12.0)).text_color(palette.secondary());
     if status.changed_files > 0 {
         line = line
-            .child(icon("brush").size(pt(11.0)).text_color(palette.orange()))
+            .child(icon("pencil").size(pt(11.0)).text_color(palette.orange()))
             .child(div().text_color(palette.orange()).child(status.changed_files.to_string()));
     }
     if status.ahead > 0 {
@@ -989,7 +975,7 @@ fn standing(palette: &Palette, status: &baboon_core::models::WorktreeStatus) -> 
         line = line.child(format!("↓{}", status.behind));
     }
     if status.changed_files == 0 && status.ahead == 0 && status.behind == 0 && status.commits_on_branch == 0 {
-        line = line.child(icon("check").size(pt(11.0)).text_color(palette.green().opacity(0.8)));
+        line = line.child(icon("check-circle").size(pt(11.0)).text_color(palette.green().opacity(0.8)));
     }
     line
 }
@@ -1289,7 +1275,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, repository:
                 m::ONE_LINE_ROW,
                 0,
                 Some(open),
-                icon("brush").size(pt(13.0)).text_color(palette.orange()).into_any_element(),
+                icon("diff").size(pt(13.0)).text_color(palette.orange()).into_any_element(),
                 one_line(palette, "Changes", selected),
                 trailing,
                 selected,
@@ -1301,7 +1287,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, repository:
         Item::ChangeGroup { worktree, side, title, count: files } => {
             let (glyph, tint) = match side {
                 DiffSide::Staged => ("inbox", palette.green()),
-                DiffSide::Unstaged => ("brush", palette.orange()),
+                DiffSide::Unstaged => ("pencil", palette.orange()),
                 _ => ("branch", palette.purple()),
             };
             let actions = match side {
