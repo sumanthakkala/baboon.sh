@@ -6587,7 +6587,7 @@ fn silicon_burn_shows_the_overview_and_a_provider_and_takes_its_choices() {
         window.read(|shell| (shell.burn.settings.page, shell.burn.providers.len(), shell.burn.settings.is_enabled(Provider::Codex))),
         (Page::Overview, 3, false)
     );
-    let mut light = Driven::open(1400.0, 1000.0, fixture("github-light", ProjectScope::Current), move |shell| {
+    let mut light = Driven::open(1400.0, 1000.0, fixture("paper", ProjectScope::Current), move |shell| {
         shell.selection.main_view = MainView::SiliconBurn;
         shell.burn.now = Some(now);
         shell.burn.calendar = Calendar::Fixed(0);
