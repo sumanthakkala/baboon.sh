@@ -396,9 +396,7 @@ fn styled(palette: &Palette, inline: &Inline) -> StyledText {
         let style = match mark {
             Mark::Bold => HighlightStyle { font_weight: Some(FontWeight::BOLD), ..Default::default() },
             Mark::Italic => HighlightStyle { font_style: Some(FontStyle::Italic), ..Default::default() },
-            Mark::Code => {
-                HighlightStyle { background_color: Some(palette.primary(0.09)), color: Some(palette.orange()), ..Default::default() }
-            }
+            Mark::Code => HighlightStyle { background_color: Some(palette.primary(0.08)), ..Default::default() },
             Mark::Strike => {
                 HighlightStyle { strikethrough: Some(StrikethroughStyle { thickness: gpui::px(1.0), color: None }), ..Default::default() }
             }
@@ -410,7 +408,53 @@ fn styled(palette: &Palette, inline: &Inline) -> StyledText {
         };
         (range.clone(), style)
     });
-    StyledText::new(SharedString::from(inline.text.clone())).with_highlights(flatten(highlights.collect()))
+    StyledText::new(SharedString::from(inline.text.clone()))
+        .with_highlights(flatten(highlights.collect()))
+        .with_font_family_overrides(code_ranges(inline).into_iter().map(|range| (range, SharedString::from(crate::terminal::FONT))))
+}
+
+/// Where a line is code, in order: the stretches set in the code face.
+fn code_ranges(inline: &Inline) -> Vec<Range<usize>> {
+    let mut ranges: Vec<Range<usize>> =
+        inline.marks.iter().filter(|(range, mark)| *mark == Mark::Code && !range.is_empty()).map(|(range, _)| range.clone()).collect();
+    ranges.sort_by_key(|range| range.start);
+    ranges
+}
+
+/// The size of a document's text. A message's is the page's own.
+pub const DOCUMENT: f32 = 15.0;
+
+/// How big a heading is: a document has room for a title, a message is read among others.
+fn heading_size(level: usize, document: bool) -> f32 {
+    let level = level.clamp(1, 6) - 1;
+    match document {
+        true => DOCUMENT * [1.7, 1.4, 1.2, 1.05, 1.0, 1.0][level],
+        false => [22.0, 18.0, 15.5, 14.0, 13.5, 13.0][level],
+    }
+}
+
+/// A list item's marker: a task's is a box, filled once it is done.
+fn marker_mark(palette: &Palette, marker: &str) -> AnyElement {
+    let edge = |filled: bool| {
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .mt(pt(3.5))
+            .size(pt(14.0))
+            .rounded(pt(3.5))
+            .border_1()
+            .border_color(if filled { palette.accent } else { palette.primary(0.35) })
+    };
+    match marker {
+        "☑" => edge(true)
+            .bg(palette.accent)
+            .child(crate::icons::icon("check").size(pt(10.0)).text_color(palette.on_accent()))
+            .into_any_element(),
+        "☐" => edge(false).into_any_element(),
+        other => div().flex_none().min_w(pt(12.0)).text_color(palette.secondary()).child(other.to_string()).into_any_element(),
+    }
 }
 
 /// Highlights as GPUI wants them: in order and not overlapping. Where two marks cover the
@@ -462,8 +506,17 @@ pub fn block(palette: &Palette, block: &Block) -> AnyElement {
     block_in(palette, block, &Page::default(), 0)
 }
 
-/// One block of a page, drawn; `index` is its place in the page.
+/// One block of a message, drawn; `index` is its place in the page.
 pub fn block_in(palette: &Palette, block: &Block, page: &Page, index: usize) -> AnyElement {
+    drawn(palette, block, page, index, false)
+}
+
+/// One block of a document on a page of its own: the same, with a document's headings.
+pub fn document_block_in(palette: &Palette, block: &Block, page: &Page, index: usize) -> AnyElement {
+    drawn(palette, block, page, index, true)
+}
+
+fn drawn(palette: &Palette, block: &Block, page: &Page, index: usize, document: bool) -> AnyElement {
     match block {
         Block::Image { alt, source, link } => {
             let name = if alt.is_empty() { source.rsplit('/').next().unwrap_or(source).to_string() } else { alt.clone() };
@@ -501,14 +554,15 @@ pub fn block_in(palette: &Palette, block: &Block, page: &Page, index: usize) -> 
                 .into_any_element()
         }
         Block::Heading { level, text } => {
-            let size = [26.0, 21.0, 17.5, 15.5, 14.0, 13.0][level.clamp(&1, &6) - 1];
+            let size = heading_size(*level, document);
             div()
                 .w_full()
                 .pt(pt(if *level <= 2 { 14.0 } else { 9.0 }))
                 .pb(pt(4.0))
                 .text_size(pt(size))
-                .font_weight(FontWeight::BOLD)
-                .when(*level <= 2, |this| this.border_b_1().border_color(palette.primary(0.1)).mb(pt(4.0)))
+                .line_height(pt(size * 1.35))
+                .font_weight(if *level == 1 { FontWeight::BOLD } else { FontWeight::SEMIBOLD })
+                .when(document && *level <= 2, |this| this.border_b_1().border_color(palette.primary(0.1)).mb(pt(4.0)))
                 .child(self::text(palette, text, page, index, 0))
                 .into_any_element()
         }
@@ -519,7 +573,7 @@ pub fn block_in(palette: &Palette, block: &Block, page: &Page, index: usize) -> 
             .py(pt(2.0))
             .pl(pt(6.0 + *depth as f32 * 20.0))
             .gap(pt(7.0))
-            .child(div().flex_none().min_w(pt(12.0)).text_color(palette.secondary()).child(marker.clone()))
+            .child(marker_mark(palette, marker))
             .child(div().flex_1().min_w_0().child(self::text(palette, text, page, index, 0)))
             .into_any_element(),
         Block::Quote(text) => div()
@@ -527,8 +581,8 @@ pub fn block_in(palette: &Palette, block: &Block, page: &Page, index: usize) -> 
             .my(pt(4.0))
             .pl(pt(12.0))
             .py(pt(3.0))
-            .border_l_2()
-            .border_color(palette.primary(0.25))
+            .border_l(gpui::px(3.0))
+            .border_color(palette.accent.opacity(0.6))
             .text_color(palette.secondary())
             .child(self::text(palette, text, page, index, 0))
             .into_any_element(),
@@ -537,7 +591,7 @@ pub fn block_in(palette: &Palette, block: &Block, page: &Page, index: usize) -> 
             let mut lines = div().flex().flex_col().w_full();
             for (number, line) in text.split('\n').enumerate() {
                 let shown = if line.is_empty() { " ".to_string() } else { line.replace('\t', "    ") };
-                let row = div().h(pt(18.0)).whitespace_nowrap();
+                let row = div().min_h(pt(18.0)).line_height(pt(18.0));
                 lines = lines.child(match colors.get(number).filter(|spans| !spans.is_empty()) {
                     Some(spans) => {
                         // Where a place in the line is once every tab before it is four spaces.
@@ -553,7 +607,10 @@ pub fn block_in(palette: &Palette, block: &Block, page: &Page, index: usize) -> 
                     None => row.child(shown),
                 });
             }
+            let lit = SharedString::from(format!("{}-{index}-code", page.key));
             div()
+                .group(lit.clone())
+                .relative()
                 .w_full()
                 .my(pt(6.0))
                 .p(pt(11.0))
@@ -568,6 +625,29 @@ pub fn block_in(palette: &Palette, block: &Block, page: &Page, index: usize) -> 
                     this.child(div().pb(pt(5.0)).text_size(pt(10.5)).text_color(palette.tertiary()).child(language.clone()))
                 })
                 .child(lines)
+                // A page with no name of its own cannot tell one block's button from another's.
+                .when(!page.key.is_empty(), |this| {
+                    let copied = text.clone();
+                    this.child(
+                        div()
+                            .absolute()
+                            .top(pt(5.0))
+                            .right(pt(5.0))
+                            .opacity(0.0)
+                            .group_hover(lit.clone(), |style| style.opacity(1.0))
+                            .child(
+                                crate::controls::pill_button(
+                                    palette,
+                                    SharedString::from(format!("{}-{index}-copy", page.key)),
+                                    Some("copy"),
+                                    "Copy",
+                                    false,
+                                )
+                                .bg(palette.surface)
+                                .on_click(move |_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.clone()))),
+                            ),
+                    )
+                })
                 .into_any_element()
         }
         Block::Rule => div().w_full().my(pt(10.0)).h(gpui::px(1.0)).bg(palette.primary(0.14)).into_any_element(),
@@ -585,7 +665,8 @@ pub fn block_in(palette: &Palette, block: &Block, page: &Page, index: usize) -> 
                             .child(self::text(palette, cell, page, index, 1 + number * 64 + column)),
                     );
                 }
-                line.when(heading, |this| this.bg(palette.primary(0.05)))
+                line.when(heading, |this| this.bg(palette.primary(0.06)))
+                    .when(!heading && number.is_multiple_of(2), |this| this.bg(palette.primary(0.035)))
             };
             let mut table = div()
                 .flex()
@@ -636,6 +717,22 @@ mod tests {
             marks("**bold with *slant* inside**").1,
             vec![("bold with slant inside".into(), Mark::Bold), ("slant".into(), Mark::Italic)]
         );
+    }
+
+    #[test]
+    fn code_in_a_line_is_set_in_the_code_face_and_nothing_else_is() {
+        let read = inline("run `cargo test` then **see** `log`");
+        let set: Vec<&str> = code_ranges(&read).into_iter().map(|range| &read.text[range]).collect();
+        assert_eq!(set, ["cargo test", "log"]);
+    }
+
+    #[test]
+    fn a_messages_headings_are_smaller_than_a_documents() {
+        assert!((1..=2).all(|level| heading_size(level, false) < heading_size(level, true)));
+        for document in [false, true] {
+            let sizes: Vec<f32> = (1..=6).map(|level| heading_size(level, document)).collect();
+            assert!(sizes.windows(2).all(|pair| pair[0] >= pair[1]), "{sizes:?}");
+        }
     }
 
     #[test]
