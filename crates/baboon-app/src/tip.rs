@@ -25,7 +25,6 @@ impl Render for Tip {
             .flex()
             .flex_col()
             .gap(pt(1.0))
-            .max_w(pt(380.0))
             .mt(pt(6.0))
             .px(pt(8.0))
             .py(pt(5.0))
@@ -38,7 +37,10 @@ impl Render for Tip {
             .text_color(self.ink);
         for (index, line) in self.text.lines().enumerate() {
             card = card.child(
+                // The bound is on the line, not the card: a card bounded from outside is as high
+                // as its lines were before they wrapped.
                 div()
+                    .max_w(pt(362.0))
                     .when(index == 0, |this| this.font_weight(FontWeight::MEDIUM))
                     .when(index > 0, |this| this.text_color(self.quiet))
                     .child(line.to_string()),

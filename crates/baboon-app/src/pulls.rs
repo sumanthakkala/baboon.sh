@@ -618,6 +618,12 @@ fn changes(palette: &Palette, pr: &PullRequest) -> AnyElement {
 }
 
 /// CI in one shape: the tick or the cross, passed of total, conflicts and comments.
+/// Whether the word for how the checks stand fits a cell this wide, beside the marks it shares it with.
+fn worded(width: f32, conflicting: bool, comments: u64) -> bool {
+    let marks = if conflicting { 16.0 } else { 0.0 } + if comments > 0 { 36.0 } else { 0.0 };
+    width >= 60.0 + marks
+}
+
 fn checks(palette: &Palette, pr: &PullRequest) -> Div {
     let mut line = div()
         .flex()
@@ -646,7 +652,9 @@ fn checks(palette: &Palette, pr: &PullRequest) -> Div {
                 Some("FAILURE" | "ERROR") => ("x-circle", palette.red(), "failing"),
                 _ => ("clock", palette.orange(), "running"),
             };
-            line = line.child(icon(glyph).size(pt(11.0)).text_color(tint)).child(word);
+            // Squeezed, the mark says it alone: the word would push the comments out of the cell.
+            let room = worded(columns_now().checks, pr.mergeable.as_deref() == Some("CONFLICTING"), pr.comments);
+            line = line.child(icon(glyph).size(pt(11.0)).text_color(tint)).when(room, |this| this.child(word));
         }
         _ => line = line.child(div().text_color(palette.tertiary()).child("—")),
     }
@@ -1317,6 +1325,13 @@ fn agent_pulse(shell: &Shell, entry: &baboon_core::board::Entry) -> Option<AnyEl
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_word_for_the_checks_gives_way_before_a_mark_beside_it_is_cut() {
+        assert!(worded(84.0, false, 0), "alone it fits the narrowest cell");
+        assert!(worded(100.0, false, 6) && !worded(84.0, false, 6));
+        assert!(worded(118.0, true, 6) && !worded(100.0, true, 6));
+    }
 
     #[test]
     fn a_band_wears_the_colour_its_pull_requests_have() {
