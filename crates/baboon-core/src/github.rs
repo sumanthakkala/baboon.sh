@@ -783,16 +783,17 @@ pub mod changes {
 pub mod table {
     /// The title keeps this much while the other columns give way, before it gives way too.
     pub const TITLE_MIN: f32 = 240.0;
-    /// The review button's column, reserved whether or not the row has one, so nothing moves;
-    /// never narrowed, or the button would be cut.
-    pub const ACTIONS: f32 = 66.0;
+    /// The review button's column, reserved whether or not the row shows one, so nothing moves.
+    pub const ACTIONS: f32 = 74.0;
+    /// The same with the button down to its glyph, once the other columns have no more to give.
+    pub const ACTIONS_LEAST: f32 = 28.0;
     pub const GAP: f32 = 12.0;
     /// The page's and the row's padding, both sides.
     pub const PADDING: f32 = 64.0;
     /// Each narrowing column's width with room to spare, and the least it is narrowed to:
     /// status, people, number, ticket, place, checks, changes, updated.
-    pub const NATURAL: [f32; 8] = [176.0, 170.0, 52.0, 76.0, 176.0, 118.0, 96.0, 52.0];
-    pub const FLOORS: [f32; 8] = [104.0, 96.0, 40.0, 52.0, 96.0, 66.0, 72.0, 40.0];
+    pub const NATURAL: [f32; 8] = [176.0, 170.0, 52.0, 76.0, 176.0, 118.0, 96.0, 60.0];
+    pub const FLOORS: [f32; 8] = [96.0, 80.0, 40.0, 50.0, 72.0, 84.0, 72.0, 54.0];
 
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub struct Columns {
@@ -805,14 +806,17 @@ pub mod table {
         pub checks: f32,
         pub changes: f32,
         pub updated: f32,
+        pub actions: f32,
     }
 
     impl Columns {
         pub fn fit(width: f32) -> Columns {
             // What is left for the title and the narrowing columns: the padding, the actions
             // and the gaps between the row's ten cells are spoken for.
-            let available = width - PADDING - ACTIONS - 9.0 * GAP;
             let (natural, floors): (f32, f32) = (NATURAL.iter().sum(), FLOORS.iter().sum());
+            let least = PADDING + ACTIONS_LEAST + 9.0 * GAP + TITLE_MIN + floors;
+            let actions = if width < least { ACTIONS_LEAST } else { ACTIONS };
+            let available = width - PADDING - actions - 9.0 * GAP;
             let spare = natural - floors;
             // 1 with room for every column at its width and the title's minimum; 0 at the floors.
             let share = if spare > 0.0 { ((available - TITLE_MIN - floors) / spare).clamp(0.0, 1.0) } else { 1.0 };
@@ -827,6 +831,7 @@ pub mod table {
                 checks: at(5),
                 changes: at(6),
                 updated: at(7),
+                actions,
             }
         }
 
@@ -836,7 +841,7 @@ pub mod table {
 
         /// What the title is left with.
         pub fn title(&self) -> f32 {
-            self.width - PADDING - ACTIONS - 9.0 * GAP - self.all().iter().sum::<f32>()
+            self.width - PADDING - self.actions - 9.0 * GAP - self.all().iter().sum::<f32>()
         }
     }
 }
@@ -865,6 +870,10 @@ mod tests {
             previous = now;
         }
         assert_eq!(table::Columns::fit(600.0).all(), table::FLOORS, "at the floors when very narrow");
+        // Beside its sidebar in a small window the row still fits, with some of the title.
+        let small = table::Columns::fit(800.0);
+        assert_eq!((wide.actions, small.actions), (table::ACTIONS, table::ACTIONS_LEAST));
+        assert!(small.title() >= 48.0, "{}", small.title());
     }
 
     #[test]

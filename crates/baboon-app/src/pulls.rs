@@ -14,9 +14,10 @@ use crate::theme::{pt, Palette};
 use crate::tip::Tipped;
 use baboon_core::board::{Group, Scope};
 use baboon_core::github::table::Columns;
+use baboon_core::github::table::ACTIONS;
 use baboon_core::github::{PullRequest, PullRequestState};
 use baboon_core::review_settings::Mode;
-use baboon_core::reviews::People;
+use baboon_core::reviews::{People, ReviewStatus};
 use baboon_server::api::{PullBoard, PullRow};
 use gpui::{div, prelude::*, AnyElement, Context, Div, FontWeight, Hsla, MouseButton, SharedString, Window};
 use std::collections::HashMap;
@@ -464,22 +465,54 @@ impl Shell {
 
 // MARK: Drawing
 
-/// The one phrase a pull request wears everywhere, and its colour.
-pub fn headline(palette: &Palette, pr: &PullRequest) -> (&'static str, Hsla) {
-    match pr.state {
-        PullRequestState::Merged => ("Merged", palette.purple()),
-        PullRequestState::Closed => ("Closed", palette.red()),
-        PullRequestState::Open if pr.is_draft => ("Draft", palette.secondary()),
-        PullRequestState::Open => match pr.review_decision.as_deref() {
-            Some("APPROVED") => ("Approved", palette.green()),
-            Some("CHANGES_REQUESTED") => ("Changes requested", palette.red()),
-            Some("REVIEW_REQUIRED") => ("Review required", palette.orange()),
-            _ => ("Open", palette.green()),
-        },
+/// A band's colour and glyph: the colour a pull request in that state has everywhere else, and
+/// one of its own for each way a review can be waited on.
+fn band_look(palette: &Palette, group: Group) -> (Hsla, &'static str) {
+    match group {
+        Group::Open => (palette.blue(), "pull-request"),
+        Group::Draft => (palette.secondary(), "pencil"),
+        Group::Merged => (palette.purple(), "merge"),
+        Group::Closed => (palette.secondary(), "x-circle"),
+        Group::AskedOfYou => (palette.orange(), "person"),
+        Group::Watched => (palette.teal(), "bell"),
+        Group::NewCommits => (palette.blue(), "refresh"),
+        Group::ReviewedByYou => (palette.secondary(), "check-circle"),
     }
 }
 
-const REVIEW: f32 = baboon_core::github::table::ACTIONS;
+/// How a row's Review button is shown: always, or only under the pointer; and filled, when the
+/// pull request is asking for the user's review.
+fn review_button_look(status: ReviewStatus) -> (bool, bool) {
+    (status != ReviewStatus::None, status.is_ask())
+}
+
+/// What the page's head says under its title: whose pull requests, how many are open, how many
+/// of those wait for a change, and how many ask for the user's review.
+fn board_summary(scope: &str, open: usize, changing: usize, asks: usize) -> String {
+    let mut parts = vec![scope.to_string(), format!("{open} open")];
+    if changing > 0 {
+        parts.push(format!("{changing} needing a change"));
+    }
+    match asks {
+        0 => {}
+        1 => parts.push("1 asks for your review".into()),
+        _ => parts.push(format!("{asks} ask for your review")),
+    }
+    parts.join(" · ")
+}
+
+/// The author has something to do: a reviewer asked for changes, or a check failed.
+fn needs_a_change(pr: &PullRequest) -> bool {
+    pr.review_decision.as_deref() == Some("CHANGES_REQUESTED")
+        || pr.checks.as_ref().is_some_and(|checks| checks.failed > 0 || matches!(checks.rollup.as_deref(), Some("FAILURE" | "ERROR")))
+}
+
+/// Where a row sits in its band's card, whose corners are round only at its ends.
+#[derive(Clone, Copy)]
+struct Place {
+    first: bool,
+    last: bool,
+}
 
 thread_local! {
     /// The columns of the table being drawn: fitted to the page's width once per frame, read by
@@ -590,7 +623,7 @@ fn checks(palette: &Palette, pr: &PullRequest) -> Div {
         .flex()
         .flex_none()
         .items_center()
-        .gap(pt(6.0))
+        .gap(pt(5.0))
         .w(pt(columns_now().checks))
         .overflow_hidden()
         .text_size(pt(11.5))
@@ -598,27 +631,33 @@ fn checks(palette: &Palette, pr: &PullRequest) -> Div {
     match &pr.checks {
         Some(summary) if summary.total > 0 => {
             let (glyph, tint) = if summary.failed > 0 {
-                ("x", palette.red())
+                ("x-circle", palette.red())
             } else if summary.pending > 0 {
                 ("clock", palette.orange())
             } else {
-                ("check", palette.green())
+                ("check-circle", palette.green())
             };
             line = line.child(icon(glyph).size(pt(11.0)).text_color(tint)).child(format!("{}/{}", summary.passed, summary.total));
         }
         // Only the roll-up is known: the word for it.
         Some(summary) if summary.rollup.is_some() => {
             let (glyph, tint, word) = match summary.rollup.as_deref() {
-                Some("SUCCESS") => ("check", palette.green(), "passing"),
-                Some("FAILURE" | "ERROR") => ("x", palette.red(), "failing"),
+                Some("SUCCESS") => ("check-circle", palette.green(), "passing"),
+                Some("FAILURE" | "ERROR") => ("x-circle", palette.red(), "failing"),
                 _ => ("clock", palette.orange(), "running"),
             };
             line = line.child(icon(glyph).size(pt(11.0)).text_color(tint)).child(word);
         }
-        _ => line = line.child(div().text_color(palette.tertiary()).child("no checks")),
+        _ => line = line.child(div().text_color(palette.tertiary()).child("—")),
     }
     if pr.mergeable.as_deref() == Some("CONFLICTING") {
-        line = line.child(div().text_color(palette.red()).child("conflicts"));
+        line = line.child(
+            div()
+                .id(SharedString::from(format!("pr-conflicts-{}", pr.url)))
+                .flex_none()
+                .child(icon("warning").size(pt(11.0)).text_color(palette.orange()))
+                .tip(palette, "The branch conflicts with its base"),
+        );
     }
     if pr.comments > 0 {
         line = line.child(
@@ -633,11 +672,11 @@ fn checks(palette: &Palette, pr: &PullRequest) -> Div {
     line
 }
 
-fn row(shell: &Shell, row: &PullRow, all_projects: bool, cx: &mut Context<Shell>) -> AnyElement {
+fn row(shell: &Shell, row: &PullRow, all_projects: bool, place_in: Place, cx: &mut Context<Shell>) -> AnyElement {
     let palette = &shell.palette;
     let entry = &row.entry;
     let pr = &entry.pr;
-    let (phrase, tint) = headline(palette, pr);
+    let (phrase, tint) = (pr.headline(), crate::badges::pull_tint(palette, pr));
     let asks = entry.review_status().is_ask() || entry.review_status().tag().is_none();
     let status = div()
         .flex()
@@ -653,9 +692,7 @@ fn row(shell: &Shell, row: &PullRow, all_projects: bool, cx: &mut Context<Shell>
                 .gap(pt(6.0))
                 .child(div().flex_none().size(pt(7.0)).rounded_full().bg(tint))
                 .child(div().truncate().text_size(pt(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(tint).child(phrase))
-                .when(pr.is_draft && phrase != "Draft", |this| {
-                    this.child(div().text_size(pt(10.5)).text_color(palette.secondary()).child("draft"))
-                }),
+                .when(pr.shows_draft_tag(), |this| this.child(div().text_size(pt(10.5)).text_color(palette.secondary()).child("draft"))),
         )
         .children(row.tag.clone().filter(|_| pr.state == PullRequestState::Open).map(|tag| {
             div()
@@ -722,7 +759,7 @@ fn row(shell: &Shell, row: &PullRow, all_projects: bool, cx: &mut Context<Shell>
                     .truncate()
                     .text_size(pt(12.5))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(palette.accent)
+                    .text_color(crate::pods::issue_tint(palette, issue))
                     .child(issue.identifier.clone()),
             )
             .when(entry.issues.len() > 1, |this| {
@@ -794,19 +831,31 @@ fn row(shell: &Shell, row: &PullRow, all_projects: bool, cx: &mut Context<Shell>
         .map(|at| crate::graph::ago(shell.pulls.now() as i64, at as i64))
         .unwrap_or_default();
     let (url, id) = (pr.url.clone(), entry.id());
-    // A review is of something still open; what is merged or closed has only its menu.
-    let (review, reviewable) = (entry.id(), pr.state == baboon_core::github::PullRequestState::Open);
-    div()
+    let group = SharedString::from(format!("pull-row-{}", entry.id()));
+    let Place { first, last } = place_in;
+    let ends = move |layer: Div| layer.when(first, |this| this.rounded_t(pt(8.0))).when(last, |this| this.rounded_b(pt(8.0)));
+    let fill = || ends(div().absolute().top_0().left_0().size_full());
+    // One with a pod here is the work to pick up: a deeper wash of its state and a wider edge.
+    let (wash, edge, bar) = if entry.pod.is_some() { (0.17, 0.95, 5.0) } else { (0.075, 0.8, 3.0) };
+    ends(div())
         .id(SharedString::from(format!("pull-{}", entry.id())))
+        .group(group.clone())
+        .relative()
         .flex()
         .items_center()
         .gap(pt(12.0))
         .w_full()
-        .h(pt(46.0))
+        .h(pt(50.0))
         .px(pt(12.0))
-        .rounded(pt(7.0))
         .cursor_pointer()
-        .hover(|style| style.bg(palette.primary(0.05)))
+        .bg(palette.surface.opacity(if palette.glass { 0.38 } else { 0.55 }))
+        .child(fill().bg(tint.opacity(wash)).border_l(pt(bar)).border_color(tint.opacity(edge)))
+        .child(
+            fill()
+                .when(row.unseen, |this| this.bg(palette.accent.opacity(0.05)))
+                .group_hover(group.clone(), |style| style.bg(palette.primary(0.05))),
+        )
+        .when(!first, |this| this.child(div().absolute().top_0().left_0().w_full().h(gpui::px(0.5)).bg(palette.primary(0.08))))
         .child(status)
         .child(people)
         .child(
@@ -829,22 +878,17 @@ fn row(shell: &Shell, row: &PullRow, all_projects: bool, cx: &mut Context<Shell>
         .child(changes(palette, pr))
         .child(
             div()
+                .relative()
                 .flex_none()
                 .w(pt(columns_now().updated))
                 .text_right()
                 .text_size(pt(11.0))
                 .tabular()
                 .text_color(palette.tertiary())
-                .child(updated),
+                .child(div().group_hover(group.clone(), |style| style.opacity(0.0)).child(updated))
+                .child(links(palette, entry, &group, cx)),
         )
-        .child(div().flex().flex_none().justify_end().w(pt(REVIEW)).children(reviewable.then(|| {
-            crate::controls::pill_button(palette, format!("review-{review}"), None, "Review", false).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.run(Act::Review(crate::reviews::ReviewAct::Open(review.clone())), window, cx)
-                },
-            ))
-        })))
+        .child(review_button(palette, entry, &group, cx))
         .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenUrl(url.clone()), window, cx)))
         .on_mouse_down(
             MouseButton::Right,
@@ -853,6 +897,86 @@ fn row(shell: &Shell, row: &PullRow, all_projects: bool, cx: &mut Context<Shell>
         .into_any_element()
 }
 
+fn shown_on_hover(element: gpui::Stateful<Div>, group: &SharedString) -> gpui::Stateful<Div> {
+    element.opacity(0.0).group_hover(group.clone(), |style| style.opacity(1.0))
+}
+
+/// Review, in a column kept for it whether or not the pointer is here, so nothing in the row
+/// moves. It stays in view on a pull request that has something to do with the user, and is
+/// its glyph alone when the table has no room for the word.
+fn review_button(palette: &Palette, entry: &baboon_core::board::Entry, group: &SharedString, cx: &mut Context<Shell>) -> Div {
+    let (pr, width) = (&entry.pr, columns_now().actions);
+    let mut line = div().flex().flex_none().items_center().justify_end().w(pt(width));
+    // A review is of something still open; what is merged or closed has nothing here.
+    if pr.state == PullRequestState::Open {
+        let (stays, filled) = review_button_look(entry.review_status());
+        let (ink, ground) = if filled { (palette.on_accent(), palette.accent) } else { (palette.accent, palette.accent.opacity(0.12)) };
+        let (hovered, id) = (if filled { palette.accent.opacity(0.85) } else { palette.accent.opacity(0.24) }, entry.id());
+        let button = div()
+            .id(SharedString::from(format!("review-{id}")))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(pt(4.0))
+            .px(pt(if width < ACTIONS { 7.0 } else { 8.0 }))
+            .h(pt(24.0))
+            .rounded_full()
+            .bg(ground)
+            .text_size(pt(11.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(ink)
+            .cursor_pointer()
+            .hover(move |style| style.bg(hovered))
+            .child(icon("sparkle-search").size(pt(10.0)).text_color(ink))
+            .when(width >= ACTIONS, |this| this.child("Review"))
+            .tip(
+                palette,
+                format!(
+                    "Set up a review of #{}: its pod, an agent and a skill.\nRight-click the row for the skills straight away.",
+                    pr.number
+                ),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.run(Act::Review(crate::reviews::ReviewAct::Open(id.clone())), window, cx)
+            }));
+        line = line.child(if stays { button } else { shown_on_hover(button, group) });
+    }
+    line
+}
+
+/// Copy the link, open it: they stand where the time does, while the pointer is on the row.
+fn links(palette: &Palette, entry: &baboon_core::board::Entry, group: &SharedString, cx: &mut Context<Shell>) -> Div {
+    let pr = &entry.pr;
+    let (copied, opened) = (pr.url.clone(), pr.url.clone());
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .right_0()
+        .flex()
+        .items_center()
+        .child(shown_on_hover(
+            crate::controls::icon_button(palette, format!("pull-link-{}", entry.id()), "link", 12.0)
+                .tip(palette, "Copy the pull request's link")
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.run(Act::CopyText(copied.clone()), window, cx)
+                })),
+            group,
+        ))
+        .child(shown_on_hover(
+            crate::controls::icon_button(palette, format!("pull-open-{}", entry.id()), "globe", 12.0)
+                .tip(palette, "Open on GitHub")
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.run(Act::OpenUrl(opened.clone()), window, cx)
+                })),
+            group,
+        ))
+}
+
+/// The names of the columns, under every band's head: a long list keeps them near.
 fn columns(palette: &Palette) -> Div {
     let head = |title: &'static str, width: f32| div().flex_none().w(pt(width)).overflow_hidden().whitespace_nowrap().child(title);
     div()
@@ -861,21 +985,21 @@ fn columns(palette: &Palette) -> Div {
         .items_center()
         .gap(pt(12.0))
         .w_full()
-        .h(pt(26.0))
-        .px(pt(32.0))
-        .text_size(pt(10.5))
+        .h(pt(24.0))
+        .px(pt(12.0))
+        .text_size(pt(9.5))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(palette.tertiary())
         .child(head("STATUS", columns_now().status))
         .child(head("AUTHOR · REVIEWERS", columns_now().people))
-        .child(head("", columns_now().number))
-        .child(div().flex_1().child("PULL REQUEST"))
+        .child(head("PR", columns_now().number).text_right())
+        .child(div().flex_1().min_w_0().truncate().child("PULL REQUEST"))
         .child(head("TICKET", columns_now().ticket))
         .child(head("REPOSITORY · POD", columns_now().place))
         .child(head("CHECKS", columns_now().checks))
         .child(head("CHANGES", columns_now().changes))
-        .child(head("", columns_now().updated))
-        .child(head("", REVIEW))
+        .child(head("UPDATED", columns_now().updated).text_right())
+        .child(head("", columns_now().actions))
 }
 
 fn people_menu(palette: &Palette, title: &str, chosen: Option<&str>, reviewers: bool, cx: &mut Context<Shell>) -> AnyElement {
@@ -903,22 +1027,36 @@ fn people_menu(palette: &Palette, title: &str, chosen: Option<&str>, reviewers: 
         .into_any_element()
 }
 
+/// How many pull requests ask for the user's review: filled while one has not been looked at.
+pub(crate) fn ask_count(palette: &Palette, asks: usize, unseen: bool) -> Div {
+    div()
+        .flex_none()
+        .px(pt(6.0))
+        .py(pt(1.0))
+        .rounded_full()
+        .bg(if unseen { palette.accent } else { palette.primary(0.1) })
+        .text_size(pt(10.5))
+        .font_weight(FontWeight::BOLD)
+        .tabular()
+        .text_color(if unseen { palette.on_accent() } else { palette.secondary() })
+        .child(asks.to_string())
+}
+
 fn filter_bar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
     let view = &shell.pulls;
     let board = &view.board;
     let mut modes = segmented_well(palette);
     for mode in Mode::ALL {
-        let title =
-            if mode == Mode::Review && board.asks > 0 { format!("{} · {}", mode.title(), board.asks) } else { mode.title().to_string() };
         let one = Segment {
             id: SharedString::from(format!("pulls-mode-{}", mode.raw())),
-            title: title.into(),
+            title: mode.title().into(),
             icon: None,
             selected: board.mode == mode,
         };
         modes = modes.child(
             segment(palette, &one, false, 22.0)
+                .children((mode == Mode::Review && board.asks > 0).then(|| ask_count(palette, board.asks, board.unseen > 0)))
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Pulls(PullsAct::Mode(mode)), window, cx))),
         );
     }
@@ -1001,31 +1139,37 @@ fn board_item(shell: &Shell, index: usize, cx: &mut Context<Shell>) -> AnyElemen
     let last = index + 1 == view.listed.flat.len();
     let item: AnyElement = match row_index {
         None => {
-            let tint = match group {
-                Group::Open | Group::AskedOfYou => palette.green(),
-                Group::Merged => palette.purple(),
-                Group::Closed => palette.red(),
-                Group::Watched | Group::NewCommits => palette.orange(),
-                Group::Draft | Group::ReviewedByYou => palette.secondary(),
-            };
+            let (tint, glyph) = band_look(palette, *group);
             div()
                 .flex()
-                .items_center()
-                .gap(pt(7.0))
-                .pt(pt(14.0))
-                .pb(pt(4.0))
-                .px(pt(12.0))
-                .child(div().size(pt(7.0)).rounded_full().bg(tint))
-                .child(div().text_size(pt(12.5)).font_weight(FontWeight::SEMIBOLD).child(group.title()))
-                .child(div().text_size(pt(11.0)).tabular().text_color(palette.tertiary()).child(rows.len().to_string()))
+                .flex_col()
+                .pt(pt(if band == 0 { 14.0 } else { 20.0 }))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(pt(8.0))
+                        .w_full()
+                        .h(pt(28.0))
+                        .px(pt(12.0))
+                        .rounded(pt(6.0))
+                        .bg(tint.opacity(0.1))
+                        .text_size(pt(11.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(tint)
+                        .child(icon(glyph).size(pt(12.0)).text_color(tint))
+                        .child(group.title().to_uppercase())
+                        .child(div().px(pt(6.0)).py(pt(1.0)).rounded_full().bg(tint.opacity(0.18)).tabular().child(rows.len().to_string())),
+                )
+                .child(columns(palette))
                 .into_any_element()
         }
         Some(at) => match rows.get(at) {
-            Some(each) => row(shell, each, view.all, cx),
+            Some(each) => row(shell, each, view.all, Place { first: at == 0, last: at + 1 == rows.len() }, cx),
             None => div().into_any_element(),
         },
     };
-    div().w_full().px(pt(20.0)).when(last, |this| this.pb(pt(16.0))).child(item).into_any_element()
+    div().w_full().px(pt(20.0)).when(last, |this| this.pb(pt(24.0))).child(item).into_any_element()
 }
 
 pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
@@ -1045,33 +1189,27 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             })
             .unwrap_or_default()
     };
-    let head = div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(pt(10.0))
-        .w_full()
-        .h(pt(52.0))
+    let scope = if view.all {
+        "Every project".to_string()
+    } else {
+        // The project picked in the sidebar, by name; else the selected one.
+        view.project
+            .or(shell.snapshot.selected_project)
+            .and_then(|id| shell.snapshot.project(id))
+            .map_or_else(|| "This project".to_string(), |project| project.name.clone())
+    };
+    let open = || view.rows().map(|row| &row.entry.pr).filter(|pr| pr.state == PullRequestState::Open && !pr.is_draft);
+    let summary = board_summary(&scope, open().count(), open().filter(|pr| needs_a_change(pr)).count(), board.asks);
+    let head = crate::controls::page_head(palette)
         .px(pt(20.0))
-        .border_b_1()
-        .border_color(palette.primary(0.08))
+        .child(icon("pull-request").flex_none().size(pt(15.0)).text_color(palette.accent))
+        .child(crate::controls::head_titles(palette, "Pull Requests", Some(summary.into())).flex_1())
+        .child(div().flex_none().text_size(pt(11.0)).text_color(palette.tertiary()).child(freshness))
         .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .child(div().text_size(pt(15.0)).font_weight(FontWeight::SEMIBOLD).child("Pull Requests"))
-                .child(div().text_size(pt(11.0)).text_color(palette.secondary()).child(if view.all {
-                    "Every project".to_string()
-                } else {
-                    // The project picked in the sidebar, by name; else the selected one.
-                    view.project
-                        .or(shell.snapshot.selected_project)
-                        .and_then(|id| shell.snapshot.project(id))
-                        .map_or_else(|| "This project".to_string(), |project| project.name.clone())
-                })),
-        )
-        .child(div().text_size(pt(11.0)).text_color(palette.tertiary()).child(freshness));
+            crate::controls::icon_button(palette, "pulls-refresh", "refresh", 14.0)
+                .tip(palette, "Ask GitHub again for every branch and pull request in scope")
+                .on_click(cx.listener(|this, _, window, cx| this.run(Act::Pulls(PullsAct::Refresh), window, cx))),
+        );
     let mut body = div()
         .flex()
         .flex_col()
@@ -1085,13 +1223,21 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         let (title, message) = match (&board.error, view.loading, board.mode) {
             (Some(error), _, _) => ("Could not read GitHub".to_string(), error.clone()),
             (None, true, _) => ("Reading pull requests…".to_string(), String::new()),
+            (None, false, _) if view.author.is_some() || view.reviewer.is_some() => {
+                ("Nothing matches the filters".to_string(), "Clear the author or reviewer filter to see the rest.".to_string())
+            }
             (None, false, Mode::Review) => (
                 "Nothing asks for your review".to_string(),
                 "Pull requests that request you, or the people and teams you watch, are listed here.".to_string(),
             ),
             (None, false, _) => ("No pull requests".to_string(), "None of the branches checked out here has a pull request.".to_string()),
         };
-        return body.child(empty_state(palette, if board.error.is_some() { "warning" } else { "pull-request" }, &title, &message, None));
+        let again = board.error.is_some().then(|| {
+            crate::controls::pill_button(palette, "pulls-try-again", None, "Try Again", true)
+                .on_click(cx.listener(|this, _, window, cx| this.run(Act::Pulls(PullsAct::Refresh), window, cx)))
+                .into_any_element()
+        });
+        return body.child(empty_state(palette, if board.error.is_some() { "warning" } else { "pull-request" }, &title, &message, again));
     }
     if let Some(error) = &board.error {
         body = body.child(
@@ -1120,7 +1266,7 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     )
     .w_full()
     .h_0();
-    body.child(ruler).child(columns(palette)).child(div().id("pulls-scroll").flex_1().min_h_0().w_full().child(list))
+    body.child(ruler).child(div().id("pulls-scroll").flex_1().min_h_0().w_full().child(list))
 }
 
 /// What the agents in the pod behind a pull request are doing, in the mark the rest of the app
@@ -1166,4 +1312,56 @@ fn agent_pulse(shell: &Shell, entry: &baboon_core::board::Entry) -> Option<AnyEl
             .tip(palette, help)
             .into_any_element(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_band_wears_the_colour_its_pull_requests_have() {
+        let palette = Palette::standard();
+        let tint = |group| band_look(&palette, group).0;
+        let mut pr = PullRequest {
+            number: 7,
+            title: "Fix".into(),
+            url: "https://github.com/acme/api/pull/7".into(),
+            state: PullRequestState::Open,
+            is_draft: false,
+            review_decision: None,
+            mergeable: None,
+            comments: 0,
+            checks: None,
+            base_ref_name: "main".into(),
+            updated_at: None,
+            head_ref_name: "fix".into(),
+            additions: None,
+            deletions: None,
+            changed_files: None,
+        };
+        assert_eq!(tint(Group::Open), crate::badges::pull_tint(&palette, &pr));
+        pr.state = PullRequestState::Merged;
+        assert_eq!(tint(Group::Merged), crate::badges::pull_tint(&palette, &pr));
+        pr.state = PullRequestState::Closed;
+        assert_eq!(tint(Group::Closed), crate::badges::pull_tint(&palette, &pr));
+        // Closed is over, not wrong; what is asked of you stands out from what is merely open.
+        assert_ne!(tint(Group::Closed), palette.red());
+        assert_ne!(tint(Group::AskedOfYou), tint(Group::Open));
+        assert_ne!(tint(Group::Watched), tint(Group::AskedOfYou));
+    }
+
+    #[test]
+    fn review_is_filled_when_asked_for_and_waits_for_the_pointer_when_it_is_nobodys_business() {
+        assert_eq!(review_button_look(ReviewStatus::Requested), (true, true));
+        assert_eq!(review_button_look(ReviewStatus::ReRequested), (true, true));
+        assert_eq!(review_button_look(ReviewStatus::NewCommits), (true, false));
+        assert_eq!(review_button_look(ReviewStatus::None), (false, false));
+    }
+
+    #[test]
+    fn the_head_counts_what_is_open_what_waits_and_what_asks() {
+        assert_eq!(board_summary("Demo", 0, 0, 0), "Demo · 0 open");
+        assert_eq!(board_summary("Every project", 5, 2, 1), "Every project · 5 open · 2 needing a change · 1 asks for your review");
+        assert!(board_summary("Demo", 1, 0, 3).ends_with("1 open · 3 ask for your review"));
+    }
 }
