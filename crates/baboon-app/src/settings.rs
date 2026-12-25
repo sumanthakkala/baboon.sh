@@ -5,7 +5,8 @@
 //! through `Engine::set_setting`, on the worker; a change shows at once and the copy is what
 //! the engine kept afterwards. Every key is the one the state file has always used.
 
-use crate::controls::{card, pill_button};
+use crate::controls::{icon_button_tinted, pill_button};
+use crate::forms;
 use crate::icons::icon;
 use crate::input::{InputEvent, TextInput};
 use crate::menu::MenuItem;
@@ -15,7 +16,7 @@ use crate::theme::{pt, Palette};
 use crate::tip::Tipped;
 use baboon_core::settings_catalog::{self as catalog, Group, Tab};
 use baboon_core::window::MainView;
-use gpui::{div, prelude::*, AnyElement, Context, Div, Entity, FontWeight, SharedString, Subscription, Window};
+use gpui::{div, prelude::*, AnyElement, Context, Div, Entity, FontWeight, SharedString, Stateful, Subscription, Window};
 use serde_json::{json, Value};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -48,6 +49,8 @@ pub struct SettingsView {
     pub data_folder: String,
     pub search: Option<Entity<TextInput>>,
     pub query: String,
+    /// How far the list of panes is scrolled.
+    pub panes: gpui::ScrollHandle,
     /// The Reviews pane's fields.
     pub review: crate::review_pane::ReviewPane,
     /// The GitHub pane: its token field and where the token in use comes from.
@@ -78,6 +81,11 @@ enum Row {
     Button {
         title: &'static str,
         act: Act,
+    },
+    /// Something the app knows, said on the right of its name.
+    Fact {
+        title: &'static str,
+        text: String,
     },
     /// A switch for one member of a list kept in a fixed order.
     Member {
@@ -154,6 +162,7 @@ pub fn titles(shell: &Shell, tab: Tab) -> Vec<String> {
             Row::Toggle { title, .. } | Row::Choice { title, .. } | Row::Button { title, .. } | Row::Member { title, .. } => {
                 title.to_string()
             }
+            Row::Fact { title, .. } => title.to_string(),
             Row::Note(text) => text,
         })
         .collect()
@@ -166,12 +175,12 @@ fn pane_rows(tab: Tab, view: &SettingsView) -> Vec<Row> {
             toggle("Launch at login", &["launchAtLogin"], false),
             toggle("Close the progress sheet by itself once a pod operation is done", &["autoCloseOperationLog"], false),
             Row::Head("Data"),
-            Row::Note(format!("Everything Baboon.sh keeps is in {}", view.data_folder)),
+            Row::Fact { title: "Data folder", text: view.data_folder.clone() },
             Row::Button { title: "Reveal Data Folder", act: Act::RevealInFinder(view.data_folder.clone()) },
             Row::Head("Back up and restore"),
-            Row::Note("One file with the app's data, the agents' sessions and settings, your repositories' unpushed work and your databases.".into()),
             Row::Button { title: "Back Up Baboon…", act: Act::Backup(crate::backup_sheets::BackupAct::OpenBackup) },
             Row::Button { title: "Restore from a Backup…", act: Act::Backup(crate::backup_sheets::BackupAct::OpenRestore) },
+            Row::Note("One file with the app's data, the agents' sessions and settings, your repositories' unpushed work and your databases.".into()),
         ],
         Tab::Notifications => vec![
             Row::Head("When an agent finishes or stops"),
@@ -268,14 +277,13 @@ fn pane_rows(tab: Tab, view: &SettingsView) -> Vec<Row> {
         Tab::Reviews => vec![Row::Note("Whose review requests notify you, and the skills a review uses, are set from Git Ops for now.".into())],
         Tab::DockedApps => vec![
             toggle("Show the Docked Apps tab", &["dockedApps", "showTab"], true),
+            Row::Note("The tab appears once an app is docked: its own window is kept over the tab while the tab shows.".into()),
             Row::Toggle {
                 title: "Keep docked windows in place",
                 path: &["dockedApps", "locked"],
                 default: true,
                 note: Some("Locked, a docked window is put back over its area; unlocked, a pick only brings the app forward."),
             },
-            Row::Note("Apps are added from the tab's own row, or here once one is docked: the tab appears when there is an app to show.".into()),
-            Row::Button { title: "Add App…", act: Act::Docked(crate::docked::DockedAct::Choose) },
         ],
         Tab::Tickets | Tab::GitHub | Tab::Pets => Vec::new(),
     }
@@ -317,6 +325,9 @@ impl Shell {
                 if shell.settings.tab == Some(Tab::Agents) {
                     shell.sync_agents_pane(cx);
                 }
+                if shell.settings.tab == Some(Tab::DockedApps) {
+                    shell.docked_load(cx);
+                }
                 cx.notify();
             },
         );
@@ -347,7 +358,12 @@ impl Shell {
                             this.settings_search("", cx);
                         }
                         InputEvent::Cancelled => this.run(Act::Settings(SettingsAct::Close), window, cx),
-                        InputEvent::Submitted(_) => {}
+                        // Return goes to the first thing found.
+                        InputEvent::Submitted(text) => {
+                            if let Some((pane, _)) = catalog::search(text).first() {
+                                this.run(Act::Settings(SettingsAct::Show(pane.tab)), window, cx);
+                            }
+                        }
                     });
                     self.settings.subscriptions.push(subscription);
                     self.settings.search = Some(input);
@@ -380,6 +396,9 @@ impl Shell {
                 }
                 if tab == Tab::Agents {
                     self.sync_agents_pane(cx);
+                }
+                if tab == Tab::DockedApps {
+                    self.docked_load(cx);
                 }
             }
             // The menu bar's item comes and goes with its setting, at once.
@@ -483,57 +502,88 @@ impl Shell {
 
 // MARK: Drawing
 
-fn glyph(tab: Tab) -> &'static str {
+/// A pane's glyph and the colour of its tile. No two panes share a glyph, so a pane is
+/// found by its tile before its name is read.
+fn face(tab: Tab) -> (&'static str, u32) {
     match tab {
-        Tab::General => "gear",
-        Tab::Appearance => "circle",
-        Tab::Shortcuts => "code",
-        Tab::Notifications => "bubble",
-        Tab::Updates => "arrow-down",
-        Tab::Cursor => "grid",
-        Tab::Terminals => "terminal",
-        Tab::Commits => "check",
-        Tab::Reviews => "pull-request",
-        Tab::Headroom => "pulse",
-        Tab::Tickets => "pin",
-        Tab::GitHub => "branch",
-        Tab::Agents => "graph",
-        Tab::Grotto => "cave",
-        Tab::SiliconBurn => "flame",
-        Tab::PulseDeck => "pulse",
-        Tab::DockedApps => "dock",
-        Tab::KeepAwake => "clock",
-        Tab::Pets => "paw",
+        Tab::General => ("gear", 0x8E8E93),
+        Tab::Appearance => ("brush", 0xFF375F),
+        Tab::Shortcuts => ("keyboard", 0x5E5CE6),
+        Tab::Notifications => ("bell", 0xFF453A),
+        Tab::Updates => ("arrow-down", 0x0A84FF),
+        Tab::Cursor => ("window", 0x2FA8BF),
+        Tab::Terminals => ("terminal", 0x4D5261),
+        Tab::Commits => ("check-circle", 0x30B552),
+        Tab::Reviews => ("pull-request", 0xA550E0),
+        Tab::Headroom => ("gauge", 0xF08A00),
+        Tab::Tickets => ("ticket", 0xF08A00),
+        Tab::GitHub => ("code", 0x333845),
+        Tab::Agents => ("graph", 0x32A9D6),
+        Tab::Grotto => ("cave", 0x3DBDB5),
+        Tab::SiliconBurn => ("flame", 0xF0661E),
+        Tab::PulseDeck => ("pulse", 0xE0AC00),
+        Tab::DockedApps => ("dock", 0x0A84FF),
+        Tab::KeepAwake => ("cup", 0xA2845E),
+        Tab::Pets => ("paw", 0xFF375F),
     }
 }
 
+/// A pane's glyph in white on its tile, with a hairline so a dark tile keeps an edge.
+fn tile(tab: Tab, size: f32) -> Div {
+    let (glyph, colour) = face(tab);
+    let colour = crate::theme::hex(colour);
+    let lit = gpui::Hsla { l: (colour.l + 0.07).min(1.0), ..colour };
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(pt(size))
+        .rounded(pt(size * 0.24))
+        .bg(gpui::linear_gradient(180.0, gpui::linear_color_stop(lit, 0.0), gpui::linear_color_stop(colour, 1.0)))
+        .border(gpui::px(0.5))
+        .border_color(gpui::white().opacity(0.18))
+        .child(icon(glyph).size(pt(size * 0.6)).text_color(gpui::white()))
+}
+
+/// The panes by group, the search over them. The search stays while the panes scroll.
 fn sidebar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
     let view = &shell.settings;
     let found = catalog::search(&view.query);
+    let search = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(pt(6.0))
+        .h(pt(30.0))
+        .m(pt(10.0))
+        .px(pt(8.0))
+        .rounded(pt(7.0))
+        .bg(palette.primary(0.06))
+        .child(icon("search").size(pt(12.0)).text_color(palette.secondary()))
+        .children(view.search.clone().map(|input| div().flex_1().min_w_0().text_size(pt(12.5)).child(input)))
+        .when(!view.query.is_empty(), |this| {
+            this.child(crate::controls::icon_button(palette, "settings-search-clear", "x-circle", 12.0).size(pt(18.0)).on_click(
+                cx.listener(|this, _, _, cx| {
+                    if let Some(search) = this.settings.search.clone() {
+                        search.update(cx, |input, cx| input.set_text("", cx));
+                    }
+                    this.settings_search("", cx);
+                }),
+            ))
+        });
     let mut list = div()
+        .id("settings-panes")
         .flex()
         .flex_col()
-        .flex_none()
+        .flex_1()
+        .min_h_0()
         .gap(pt(2.0))
-        .w(pt(250.0))
-        .h_full()
-        .p(pt(10.0))
-        .border_r_1()
-        .border_color(palette.primary(0.08))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(pt(6.0))
-                .h(pt(30.0))
-                .px(pt(8.0))
-                .mb(pt(6.0))
-                .rounded(pt(7.0))
-                .bg(palette.primary(0.06))
-                .child(icon("search").size(pt(12.0)).text_color(palette.tertiary()))
-                .children(view.search.clone().map(|input| div().flex_1().min_w_0().text_size(pt(12.5)).child(input))),
-        );
+        .px(pt(8.0))
+        .pb(pt(10.0))
+        .overflow_y_scroll()
+        .track_scroll(&view.panes);
     if found.is_empty() {
         list = list.child(
             div()
@@ -551,41 +601,58 @@ fn sidebar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         }
         list = list.child(
             div()
+                .flex_none()
                 .px(pt(8.0))
                 .pt(pt(10.0))
-                .pb(pt(3.0))
-                .text_size(pt(10.5))
+                .pb(pt(2.0))
+                .text_size(pt(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(palette.tertiary())
-                .child(group.title().to_uppercase()),
+                .text_color(palette.secondary())
+                .child(group.title()),
         );
         for (pane, hit) in panes {
             let tab = pane.tab;
             let selected = view.tab == Some(tab);
-            list =
-                list.child(
-                    div()
-                        .id(SharedString::from(format!("settings-tab-{}", pane.title)))
-                        .flex()
-                        .items_center()
-                        .gap(pt(8.0))
-                        .w_full()
-                        .min_h(pt(30.0))
-                        .px(pt(8.0))
-                        .py(pt(3.0))
-                        .rounded(pt(7.0))
-                        .cursor_pointer()
-                        .when(selected, |this| this.bg(palette.accent.opacity(0.16)))
-                        .when(!selected, |this| this.hover(|style| style.bg(palette.primary(0.06))))
-                        .child(icon(glyph(tab)).size(pt(13.0)).text_color(if selected { palette.accent } else { palette.secondary() }))
-                        .child(div().flex().flex_col().min_w_0().child(div().truncate().child(pane.title)).children(
-                            hit.map(|setting| div().truncate().text_size(pt(10.5)).text_color(palette.tertiary()).child(setting)),
-                        ))
-                        .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Settings(SettingsAct::Show(tab)), window, cx))),
-                );
+            let quiet = if selected { palette.on_accent().opacity(0.8) } else { palette.secondary() };
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("settings-tab-{}", pane.title)))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(pt(9.0))
+                    .w_full()
+                    .min_h(pt(30.0))
+                    .px(pt(6.0))
+                    .py(pt(4.0))
+                    .rounded(pt(6.0))
+                    .cursor_pointer()
+                    .when(selected, |this| this.bg(palette.accent).text_color(palette.on_accent()))
+                    .when(!selected, |this| this.hover(|style| style.bg(palette.primary(0.07))))
+                    .child(tile(tab, 22.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .child(div().truncate().child(pane.title))
+                            .children(hit.map(|setting| div().truncate().text_size(pt(10.5)).text_color(quiet).child(setting))),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Settings(SettingsAct::Show(tab)), window, cx))),
+            );
         }
     }
-    list
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .w(pt(232.0))
+        .h_full()
+        .bg(palette.primary(0.025))
+        .border_r_1()
+        .border_color(palette.primary(0.1))
+        .child(search)
+        .child(list)
 }
 
 pub(crate) fn switch(palette: &Palette, on: bool) -> Div {
@@ -602,42 +669,139 @@ pub(crate) fn switch(palette: &Palette, on: bool) -> Div {
         .child(div().size(pt(16.0)).rounded_full().bg(gpui::white()))
 }
 
+/// How strongly a setting that has nothing to act on is drawn.
+const IDLE: f32 = 0.45;
+
+/// Whether what a setting belongs to is switched off, so changing it would show nothing.
+fn idle(values: &Value, path: &[&str]) -> bool {
+    let on = |path: &[&str], default: bool| at(values, path).and_then(Value::as_bool).unwrap_or(default);
+    match path {
+        ["agentAlertSoundName"] => !on(&["agentAlertSound"], true),
+        // The fans are looked after whether or not the deck has a tab.
+        ["pulseDeck", "enabled"] | ["pulseDeck", "cooling", ..] => false,
+        ["pulseDeck", "showSeconds" | "use24HourClock" | "showWeather"] => {
+            !on(&["pulseDeck", "enabled"], false) || !on(&["pulseDeck", "showClock"], true)
+        }
+        ["pulseDeck", ..] => !on(&["pulseDeck", "enabled"], false),
+        _ => false,
+    }
+}
+
+/// A pane's rows as its sections. A title begins one, and so does a row after a note: a note
+/// speaks of the rows above it and closes them.
+fn sections(shell: &Shell, rows: Vec<Row>, cx: &mut Context<Shell>) -> Vec<Div> {
+    let palette = &shell.palette;
+    struct Part {
+        title: Option<&'static str>,
+        rows: Vec<AnyElement>,
+        note: Option<String>,
+    }
+    let mut parts: Vec<Part> = Vec::new();
+    for (index, each) in rows.into_iter().enumerate() {
+        match each {
+            Row::Head(title) => parts.push(Part { title: Some(title), rows: Vec::new(), note: None }),
+            Row::Note(text) => match parts.last_mut() {
+                Some(part) if part.note.is_none() => part.note = Some(text),
+                _ => parts.push(Part { title: None, rows: Vec::new(), note: Some(text) }),
+            },
+            each => {
+                if parts.last().is_none_or(|part| part.note.is_some()) {
+                    parts.push(Part { title: None, rows: Vec::new(), note: None });
+                }
+                let drawn = row(shell, index, each, cx);
+                parts.last_mut().expect("just made").rows.push(drawn);
+            }
+        }
+    }
+    parts
+        .into_iter()
+        .map(|part| match (part.rows.is_empty(), part.note) {
+            (true, Some(note)) => forms::section(palette, part.title, vec![forms::note(palette, &note).into_any_element()]),
+            (_, note) => forms::section(palette, part.title, part.rows).children(note.map(|note| forms::footer(palette, &note))),
+        })
+        .collect()
+}
+
+/// What the app can say now about a pane's subject, over its settings.
+fn standing(shell: &Shell, tab: Tab, cx: &mut Context<Shell>) -> Option<Div> {
+    let palette = &shell.palette;
+    match tab {
+        Tab::KeepAwake => {
+            let awake = &shell.pulse.awake;
+            let (dot, text) = match (awake.is_active, awake.requested) {
+                (true, _) => (palette.green(), "This Mac is staying awake"),
+                (false, true) => (palette.orange(), "Waiting: a limit below holds it off"),
+                (false, false) => (palette.primary(0.3), "This Mac sleeps as usual"),
+            };
+            let row = status_line(dot, text).child(div().flex_1()).child(
+                div()
+                    .id("awake-now")
+                    .cursor_pointer()
+                    .child(switch(palette, awake.requested))
+                    .on_click(cx.listener(|this, _, window, cx| this.run(Act::Pulse(crate::pulse::PulseAct::ToggleAwake), window, cx))),
+            );
+            Some(forms::section(palette, Some("Right now"), vec![row.into_any_element()]))
+        }
+        Tab::Headroom => {
+            // Only what was measured: the Mac is not sampled for this pane.
+            let snapshot = &shell.pulse.state.snapshot;
+            let free = snapshot.value(baboon_core::pulse::Stat::Storage)?;
+            let rows = vec![forms::labelled("Free on disk").child(div().text_color(palette.secondary()).child(free)).into_any_element()];
+            Some(forms::section(palette, Some("Right now"), rows))
+        }
+        Tab::Cursor => Some(accessibility(shell, "Window sizes, minimize and restore need it", cx)),
+        _ => None,
+    }
+}
+
+fn status_line(dot: gpui::Hsla, text: impl Into<SharedString>) -> Div {
+    forms::line().child(div().flex_none().size(pt(8.0)).rounded_full().bg(dot)).child(div().min_w_0().truncate().child(text.into()))
+}
+
+/// Whether macOS lets the app see and move other apps' windows, and the way to allow it.
+fn accessibility(shell: &Shell, what_for: &str, cx: &mut Context<Shell>) -> Div {
+    let palette = &shell.palette;
+    let granted = shell.snapshot.windows_readable;
+    let row = status_line(
+        if granted { palette.green() } else { palette.orange() },
+        if granted { "Accessibility access is granted" } else { "Accessibility access is not granted" },
+    )
+    .child(div().flex_1())
+    .when(!granted, |this| {
+        this.child(
+            pill_button(palette, "settings-accessibility", None, "Request…", true)
+                .on_click(cx.listener(|this, _, window, cx| this.run(Act::RequestAccessibility, window, cx))),
+        )
+    });
+    forms::section(palette, Some("Permission"), vec![row.into_any_element()]).child(forms::footer(palette, &format!("{what_for}.")))
+}
+
 fn row(shell: &Shell, index: usize, row: Row, cx: &mut Context<Shell>) -> AnyElement {
     let palette = &shell.palette;
     let values = &shell.settings.values;
-    let base = div().flex().items_center().gap(pt(12.0)).w_full().min_h(pt(38.0)).px(pt(14.0)).text_size(pt(13.0));
+    let base = forms::line();
     match row {
-        Row::Head(title) => div()
-            .px(pt(14.0))
-            .pt(pt(14.0))
-            .pb(pt(4.0))
-            .text_size(pt(11.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(palette.tertiary())
-            .child(title.to_uppercase())
+        // These two are the section's, not a row of it (`sections`).
+        Row::Head(_) | Row::Note(_) => gpui::Empty.into_any_element(),
+        Row::Fact { title, text } => base
+            .child(div().flex_none().child(title))
+            .child(div().flex_1().min_w_0().truncate().text_right().text_color(palette.secondary()).child(text))
             .into_any_element(),
-        Row::Note(text) => {
-            div().px(pt(14.0)).py(pt(6.0)).text_size(pt(11.5)).text_color(palette.secondary()).child(text).into_any_element()
-        }
         Row::Toggle { title, path, default, note } => {
             let on = at(values, path).and_then(Value::as_bool).unwrap_or(default);
             let keys = owned(path);
+            let idle = idle(values, path);
             base.id(SharedString::from(format!("setting-{index}")))
-                .cursor_pointer()
-                .hover(|style| style.bg(palette.primary(0.04)))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .child(title)
-                        .children(note.map(|note| div().text_size(pt(11.0)).text_color(palette.secondary()).child(note))),
-                )
+                .child(forms::titled(palette, title, note))
                 .child(switch(palette, on))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.run(Act::Settings(SettingsAct::Set { path: keys.clone(), value: json!(!on) }), window, cx)
-                }))
+                .when(idle, |this| this.opacity(IDLE))
+                .when(!idle, |this| {
+                    this.cursor_pointer().hover(|style| style.bg(palette.primary(0.04))).on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            this.run(Act::Settings(SettingsAct::Set { path: keys.clone(), value: json!(!on) }), window, cx)
+                        },
+                    ))
+                })
                 .into_any_element()
         }
         Row::Member { title, path, member, order } => {
@@ -647,19 +811,23 @@ fn row(shell: &Shell, index: usize, row: Row, cx: &mut Context<Shell>) -> AnyEle
                 .unwrap_or_default();
             let on = chosen.iter().any(|each| each == member);
             let keys = owned(path);
+            let idle = idle(values, path);
             base.id(SharedString::from(format!("setting-{index}")))
-                .cursor_pointer()
-                .hover(|style| style.bg(palette.primary(0.04)))
                 .child(div().flex_1().min_w_0().child(title))
                 .child(switch(palette, on))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    let kept: Vec<&str> = order
-                        .iter()
-                        .copied()
-                        .filter(|each| if *each == member { !on } else { chosen.iter().any(|one| one == each) })
-                        .collect();
-                    this.run(Act::Settings(SettingsAct::Set { path: keys.clone(), value: json!(kept) }), window, cx)
-                }))
+                .when(idle, |this| this.opacity(IDLE))
+                .when(!idle, |this| {
+                    this.cursor_pointer().hover(|style| style.bg(palette.primary(0.04))).on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            let kept: Vec<&str> = order
+                                .iter()
+                                .copied()
+                                .filter(|each| if *each == member { !on } else { chosen.iter().any(|one| one == each) })
+                                .collect();
+                            this.run(Act::Settings(SettingsAct::Set { path: keys.clone(), value: json!(kept) }), window, cx)
+                        },
+                    ))
+                })
                 .into_any_element()
         }
         Row::Choice { title, path, options, default } => {
@@ -667,7 +835,9 @@ fn row(shell: &Shell, index: usize, row: Row, cx: &mut Context<Shell>) -> AnyEle
             let label =
                 options.iter().find(|(_, value)| *value == current).map(|(label, _)| label.clone()).unwrap_or_else(|| current.to_string());
             let keys = owned(path);
-            base.child(div().flex_1().min_w_0().child(title))
+            let idle = idle(values, path);
+            base.when(idle, |this| this.opacity(IDLE))
+                .child(div().flex_1().min_w_0().child(title))
                 .child(
                     div()
                         .id(SharedString::from(format!("setting-{index}")))
@@ -680,13 +850,13 @@ fn row(shell: &Shell, index: usize, row: Row, cx: &mut Context<Shell>) -> AnyEle
                         .border_1()
                         .border_color(palette.primary(0.14))
                         .bg(palette.primary(0.04))
-                        .cursor_pointer()
-                        .hover(|style| style.bg(palette.primary(0.08)))
                         .child(label)
-                        .child(icon("chevron-down").size(pt(10.0)).text_color(palette.tertiary()))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.run(Act::Settings(SettingsAct::Choose { path: keys.clone() }), window, cx)
-                        })),
+                        .child(icon("chevron-updown").size(pt(10.0)).text_color(palette.secondary()))
+                        .when(!idle, |this| {
+                            this.cursor_pointer().hover(|style| style.bg(palette.primary(0.08))).on_click(cx.listener(
+                                move |this, _, window, cx| this.run(Act::Settings(SettingsAct::Choose { path: keys.clone() }), window, cx),
+                            ))
+                        }),
                 )
                 .into_any_element()
         }
@@ -724,7 +894,7 @@ fn favourites(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         .flex()
         .items_center()
         .gap(pt(8.0))
-        .child(icon("star").size(pt(13.0)).text_color(palette.yellow()))
+        .child(icon("star-fill").size(pt(13.0)).text_color(palette.yellow()))
         .child(div().flex_1().text_size(pt(13.0)).font_weight(FontWeight::SEMIBOLD).child("Favourites"))
         .child(
             pill_button(palette, "next-favourite", None, "Next Favourite", false)
@@ -735,7 +905,7 @@ fn favourites(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let note = |text: &'static str| div().text_size(pt(11.0)).text_color(palette.secondary()).child(text);
     let mut section = div().flex().flex_col().gap(pt(8.0)).w_full().child(head);
     if list.is_empty() {
-        return section.child(note("None yet. Pin a theme below; the theme button in the toolbar cycles through the pinned ones."));
+        return section.child(note("None yet. Star a theme below; the theme button in the toolbar cycles through the starred ones."));
     }
     let mut chain = div().flex().flex_wrap().items_center().gap(pt(6.0));
     for (index, theme) in list.iter().enumerate() {
@@ -762,94 +932,101 @@ fn favourites(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         );
     }
     section = section.child(chain).child(note(
-        "The theme button in the toolbar cycles through these, in this order (⌥⌘T); right-click it to pick one. Pin and unpin themes below.",
+        "The theme button in the toolbar cycles through these, in this order (⌥⌘T); right-click it to pick one. Star and unstar themes below.",
     ));
     section
 }
 
+/// A theme as it looks: its ground and its art, with two of its cards and its accent on them.
+fn theme_swatch(theme: &baboon_core::themes::Theme, system_dark: bool) -> Div {
+    let colours = Palette::of(theme, system_dark);
+    let card = || {
+        div()
+            .flex()
+            .items_center()
+            .h(pt(20.0))
+            .w_full()
+            .px(pt(6.0))
+            .rounded(pt(5.0))
+            .bg(colours.surface)
+            .border_1()
+            .border_color(colours.border)
+    };
+    div().relative().h(pt(78.0)).w_full().rounded(pt(8.0)).overflow_hidden().child(crate::backdrop::backdrop_in(&colours, pt(8.0))).child(
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .gap(pt(5.0))
+            .p(pt(10.0))
+            .child(card().child(div().w(pt(28.0)).h(pt(5.0)).rounded_full().bg(colours.accent)))
+            .child(card()),
+    )
+}
+
+fn theme_card(shell: &Shell, theme: &'static baboon_core::themes::Theme, cx: &mut Context<Shell>) -> Stateful<Div> {
+    let palette = &shell.palette;
+    let selected = shell.snapshot.theme_id == theme.id;
+    let favorite = shell.snapshot.favorite_themes.iter().any(|id| id == theme.id);
+    let edge = if selected { 2.0 } else { 1.0 };
+    div()
+        .id(SharedString::from(format!("theme-{}", theme.id)))
+        .relative()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        // The thicker edge takes its room from the padding: a card chosen does not move.
+        .p(pt(9.0 - edge))
+        .rounded(pt(10.0))
+        .border(pt(edge))
+        .border_color(if selected { palette.accent } else { palette.primary(0.1) })
+        .when(selected, |this| this.bg(palette.accent.opacity(0.15)))
+        .cursor_pointer()
+        .hover(|style| if selected { style } else { style.bg(palette.primary(0.05)) })
+        .child(theme_swatch(theme, shell.system_dark))
+        .child(div().mt(pt(6.0)).truncate().text_size(pt(12.0)).font_weight(FontWeight::SEMIBOLD).child(theme.name))
+        .child(div().truncate().text_size(pt(11.0)).text_color(palette.secondary()).child(theme.tagline))
+        .child(
+            // On a ground of its own, so it is seen over a light swatch as over a dark one.
+            div().absolute().top(pt(13.0)).right(pt(13.0)).rounded_full().bg(gpui::black().opacity(0.35)).child(
+                icon_button_tinted(
+                    palette,
+                    SharedString::from(format!("theme-star-{}", theme.id)),
+                    if favorite { "star-fill" } else { "star" },
+                    11.0,
+                    Some(if favorite { crate::theme::hex(0xFFD60A) } else { gpui::white().opacity(0.85) }),
+                )
+                .size(pt(20.0))
+                .tip(palette, if favorite { "Take it out of the favourites" } else { "Add it to the favourites" })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.run(Act::Settings(SettingsAct::FavoriteTheme(theme.id.to_string())), window, cx)
+                })),
+            ),
+        )
+        .on_click(cx.listener(move |this, _, window, cx| this.run(Act::SetTheme(theme.id.to_string()), window, cx)))
+}
+
 fn appearance(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
-    let snapshot = &shell.snapshot;
-    let mut body = div().flex().flex_col().gap(pt(14.0)).w_full().child(favourites(shell, cx));
+    let mut body = forms::form().child(favourites(shell, cx));
     for group in baboon_core::themes::Group::ALL {
-        let mut grid = div().flex().flex_wrap().gap(pt(10.0));
+        let mut grid = div().grid().grid_cols(3).gap(pt(10.0)).w_full();
         for theme in baboon_core::themes::ALL.iter().filter(|theme| theme.group == group) {
-            let selected = snapshot.theme_id == theme.id;
-            let favorite = snapshot.favorite_themes.iter().any(|id| id == theme.id);
-            let (id, star) = (theme.id.to_string(), theme.id.to_string());
-            let swatch = crate::theme::Palette::of(theme, true);
-            grid = grid.child(
-                card(palette, 10.0)
-                    .id(SharedString::from(format!("theme-{}", theme.id)))
-                    .flex()
-                    .items_center()
-                    .gap(pt(9.0))
-                    .w(pt(232.0))
-                    .p(pt(9.0))
-                    .cursor_pointer()
-                    .when(selected, |this| this.border_color(palette.accent))
-                    .hover(|style| style.bg(palette.primary(0.05)))
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(pt(28.0))
-                            .rounded(pt(7.0))
-                            .bg(swatch.surface)
-                            .border_1()
-                            .border_color(palette.primary(0.14))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(div().size(pt(10.0)).rounded_full().bg(swatch.accent)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().truncate().text_size(pt(12.5)).font_weight(FontWeight::MEDIUM).child(theme.name))
-                            .child(div().truncate().text_size(pt(10.5)).text_color(palette.secondary()).child(theme.tagline)),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("theme-star-{}", theme.id)))
-                            .cursor_pointer()
-                            .child(icon("pin").size(pt(12.0)).text_color(if favorite { palette.orange() } else { palette.primary(0.25) }))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.run(Act::Settings(SettingsAct::FavoriteTheme(star.clone())), window, cx)
-                            })),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| this.run(Act::SetTheme(id.clone()), window, cx))),
-            );
+            grid = grid.child(theme_card(shell, theme, cx));
         }
-        body = body
-            .child(
-                div()
-                    .text_size(pt(11.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(palette.tertiary())
-                    .child(group.title().to_uppercase()),
-            )
-            .child(grid);
+        body = body.child(div().flex().flex_col().gap(pt(8.0)).w_full().child(forms::heading(palette, group.title())).child(grid));
     }
-    let mut zoom = div().flex().items_center().gap(pt(6.0)).child(div().mr(pt(8.0)).text_size(pt(13.0)).child("Zoom"));
+    let mut levels = div().flex().items_center().gap(pt(6.0));
     for level in [0.8, 0.9, 1.0, 1.1, 1.25, 1.5] {
-        let on = (snapshot.zoom - level).abs() < 0.005;
-        zoom = zoom.child(
+        let on = (shell.snapshot.zoom - level).abs() < 0.005;
+        levels = levels.child(
             pill_button(palette, format!("zoom-{level}"), None, format!("{:.0}%", level * 100.0), on)
                 .tabular()
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::SetZoom(level), window, cx))),
         );
     }
-    body.child(
-        div()
-            .text_size(pt(11.5))
-            .text_color(palette.secondary())
-            .child("The pin marks a favourite: the brush in the top bar, and ⌥⌘T, cycle through them."),
-    )
-    .child(zoom)
+    body.child(forms::section(palette, None, vec![forms::labelled("Zoom").child(levels).into_any_element()]))
 }
 
 /// Settings → Shortcuts: the catalog as a list, keys on the left.
@@ -903,19 +1080,26 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let view = &shell.settings;
     let tab = view.tab.unwrap_or(Tab::General);
     let pane = catalog::pane(tab);
-    let mut detail = div().flex().flex_col().gap(pt(14.0)).w_full().max_w(pt(820.0)).mx_auto().px(pt(28.0)).py(pt(22.0)).child(
+    // The head stays while the pane scrolls under it.
+    let head = div().flex_none().w_full().border_b_1().border_color(palette.primary(0.1)).child(
         div()
             .flex()
             .items_center()
             .gap(pt(12.0))
-            .child(icon(glyph(tab)).size(pt(22.0)).text_color(palette.accent))
+            .w_full()
+            .max_w(pt(WIDEST))
+            .mx_auto()
+            .px(pt(20.0))
+            .py(pt(13.0))
+            .child(tile(tab, 34.0))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .flex_1()
-                    .child(div().text_size(pt(19.0)).font_weight(FontWeight::SEMIBOLD).child(pane.title))
-                    .child(div().text_size(pt(12.5)).text_color(palette.secondary()).child(pane.summary)),
+                    .min_w_0()
+                    .child(div().text_size(pt(17.0)).font_weight(FontWeight::SEMIBOLD).child(pane.title))
+                    .child(div().truncate().text_size(pt(12.0)).text_color(palette.secondary()).child(pane.summary)),
             )
             // A window of their own is put away as any window is.
             .children((!shell.settings_windowed).then(|| {
@@ -923,34 +1107,72 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                     .on_click(cx.listener(|this, _, window, cx| this.run(Act::Settings(SettingsAct::Close), window, cx)))
             })),
     );
-    detail = match tab {
-        Tab::Appearance => detail.child(appearance(shell, cx)),
-        Tab::Shortcuts => detail.child(shortcuts(palette)),
-        Tab::Reviews => detail.child(crate::review_pane::view(shell, cx)),
-        Tab::SiliconBurn => detail.child(crate::burn::settings_pane(shell, cx)),
-        Tab::Tickets => detail.child(crate::tickets_pane::view(shell, cx)),
-        Tab::GitHub => detail.child(crate::github_pane::view(shell, cx)),
-        Tab::Commits => detail.child(crate::setup_panes::commits(shell, cx)),
-        Tab::Agents => detail.child(crate::setup_panes::agents(shell, cx)),
-        Tab::Pets => detail.child(crate::pets::settings_pane(shell, cx)),
-        Tab::Updates => {
-            let mut list = card(palette, 12.0).flex().flex_col().w_full().py(pt(4.0));
-            for (index, each) in rows(tab, view).into_iter().enumerate() {
-                list = list.child(row(shell, index, each, cx));
-            }
-            detail.child(crate::updates_pane::view(shell, cx)).child(list)
+    let detail = match tab {
+        Tab::Appearance => appearance(shell, cx).into_any_element(),
+        Tab::Shortcuts => shortcuts(palette).into_any_element(),
+        Tab::Reviews => crate::review_pane::view(shell, cx).into_any_element(),
+        Tab::SiliconBurn => crate::burn::settings_pane(shell, cx).into_any_element(),
+        Tab::Tickets => crate::tickets_pane::view(shell, cx).into_any_element(),
+        Tab::GitHub => crate::github_pane::view(shell, cx).into_any_element(),
+        Tab::Commits => crate::setup_panes::commits(shell, cx),
+        Tab::Agents => crate::setup_panes::agents(shell, cx),
+        Tab::Pets => crate::pets::settings_pane(shell, cx).into_any_element(),
+        Tab::Updates => crate::updates_pane::view(shell, cx).children(sections(shell, rows(tab, view), cx)).into_any_element(),
+        Tab::DockedApps => {
+            let mut parts = sections(shell, rows(tab, view), cx);
+            let rest = parts.split_off(1.min(parts.len()));
+            forms::form()
+                .children(parts)
+                .child(crate::docked::settings_apps(shell, cx))
+                .children(rest)
+                .child(accessibility(shell, "Docking moves another app’s window, which macOS allows only with Accessibility", cx))
+                .into_any_element()
         }
         _ => {
-            let mut list = card(palette, 12.0).flex().flex_col().w_full().py(pt(4.0));
-            for (index, each) in rows(tab, view).into_iter().enumerate() {
-                list = list.child(row(shell, index, each, cx));
-            }
-            detail.child(list)
+            let now = standing(shell, tab, cx);
+            forms::form().children(now).children(sections(shell, rows(tab, view), cx)).into_any_element()
         }
     };
-    div()
-        .flex()
-        .size_full()
-        .child(sidebar(shell, cx))
-        .child(div().flex_1().min_w_0().h_full().child(div().id("settings-scroll").size_full().overflow_y_scroll().child(detail)))
+    div().flex().size_full().child(sidebar(shell, cx)).child(
+        div().flex().flex_col().flex_1().min_w_0().h_full().child(head).child(
+            div()
+                .id(SharedString::from(format!("settings-scroll-{}", pane.title)))
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_y_scroll()
+                .child(div().w_full().max_w(pt(WIDEST)).mx_auto().p(pt(20.0)).child(detail)),
+        ),
+    )
+}
+
+/// How wide a pane is let grow in a wide window.
+const WIDEST: f32 = 820.0;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_setting_is_idle_while_what_it_belongs_to_is_off() {
+        let fresh = json!({});
+        assert!(!idle(&fresh, &["agentAlertSoundName"]) && !idle(&fresh, &["launchAtLogin"]));
+        assert!(idle(&json!({ "agentAlertSound": false }), &["agentAlertSoundName"]));
+        // The deck is off until it is asked for: its own switch and the fans still answer.
+        assert!(idle(&fresh, &["pulseDeck", "showClock"]) && idle(&fresh, &["pulseDeck", "toolbarStats"]));
+        assert!(!idle(&fresh, &["pulseDeck", "enabled"]) && !idle(&fresh, &["pulseDeck", "cooling", "enabled"]));
+        let clockless = json!({ "pulseDeck": { "enabled": true, "showClock": false } });
+        assert!(idle(&clockless, &["pulseDeck", "showSeconds"]) && !idle(&clockless, &["pulseDeck", "showClock"]));
+    }
+
+    #[test]
+    fn neighbouring_panes_never_share_a_tile() {
+        for pair in catalog::PANES.windows(2) {
+            assert_ne!(face(pair[0].tab), face(pair[1].tab), "{} and {}", pair[0].title, pair[1].title);
+        }
+        let mut glyphs: Vec<_> = catalog::PANES.iter().map(|pane| face(pane.tab).0).collect();
+        glyphs.sort_unstable();
+        glyphs.dedup();
+        assert_eq!(glyphs.len(), catalog::PANES.len(), "one glyph for each pane");
+    }
 }

@@ -2,11 +2,10 @@
 //! keychain, else whatever `gh auth login` signed in with), why there is none when there is
 //! none, and the field a token is pasted in.
 
-use crate::controls::{card, pill_button};
+use crate::controls::pill_button;
+use crate::forms::{field, footer, form, labelled, line, note, section};
 use crate::input::{InputEvent, TextInput};
-use crate::review_pane::{field_box, head, line, note};
 use crate::shell::{Act, Shell};
-use crate::theme::pt;
 use gpui::{div, prelude::*, Context, Div, Entity, Subscription};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -105,69 +104,57 @@ pub fn view(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         (false, true) => format!("{} · checking…", pane.source),
         (false, false) => pane.source.clone(),
     };
-    card(palette, 12.0)
-        .flex()
-        .flex_col()
-        .w_full()
-        .py(pt(4.0))
-        .child(head(palette, "Access"))
+    let access = labelled("Token in use")
+        .child(div().min_w_0().truncate().text_color(if none { palette.red() } else { palette.secondary() }).child(source))
+        .child(pill_button(palette, "github-check", None, "Check Again", false).when(checking, |this| this.opacity(0.45)).on_click(
+            cx.listener(move |this, _, window, cx| {
+                if !checking {
+                    this.run(Act::GitHubPane(GitHubPaneAct::Check { fresh: true }), window, cx)
+                }
+            }),
+        ));
+    let mut standing = vec![access.into_any_element()];
+    standing.extend(pane.problem.as_ref().map(|problem| {
+        note(palette, &format!("{problem} Run `gh auth login` in Terminal, then Check Again — or paste a token below."))
+            .text_color(palette.red())
+            .into_any_element()
+    }));
+    let pulls = if pane.pulls.is_empty() { "…".to_string() } else { pane.pulls.clone() };
+    let pulls = div()
+        .flex_1()
+        .min_w_0()
+        .line_clamp(3)
+        .text_right()
+        .text_color(if pane.pulls_failed { palette.red() } else { palette.secondary() })
+        .child(pulls);
+    standing.push(line().child(div().flex_none().child("Pull requests")).child(pulls).into_any_element());
+    // With nothing typed there is nothing to save.
+    let typed = pane.token.as_ref().is_some_and(|input| !input.read(cx).text().trim().is_empty());
+    let buttons = line()
         .child(
-            line()
-                .child(div().flex_none().w(pt(70.0)).text_color(palette.secondary()).child("Access"))
-                .child(div().flex_1().min_w_0().truncate().text_color(if none { palette.red() } else { palette.secondary() }).child(source))
-                .child(
-                    pill_button(palette, "github-check", None, "Check Again", false).when(checking, |this| this.opacity(0.45)).on_click(cx.listener(
-                        move |this, _, window, cx| {
-                            if !checking {
-                                this.run(Act::GitHubPane(GitHubPaneAct::Check { fresh: true }), window, cx)
-                            }
-                        },
-                    )),
-                ),
+            pill_button(palette, "github-save", None, "Save Token", typed)
+                .when(!typed, |this| this.opacity(0.45))
+                .on_click(cx.listener(|this, _, window, cx| this.run(Act::GitHubPane(GitHubPaneAct::SaveToken), window, cx))),
         )
-        .children(pane.problem.as_ref().map(|problem| {
-            div()
-                .px(pt(14.0))
-                .py(pt(6.0))
-                .text_size(pt(11.5))
+        .child(
+            pill_button(palette, "github-remove", None, "Remove Token", false)
                 .text_color(palette.red())
-                .child(format!("{problem} Run `gh auth login` in Terminal, then Check Again — or paste a token below."))
-        }))
-        .child(
-            line()
-                .child(div().flex_none().w(pt(70.0)).text_color(palette.secondary()).child("Pull requests"))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .line_clamp(3)
-                        .text_color(
-                            if pane.pulls_failed { palette.red() } else { palette.secondary() },
-                        )
-                        .child(if pane.pulls.is_empty() { "…".to_string() } else { pane.pulls.clone() }),
-                ),
+                .on_click(cx.listener(|this, _, window, cx| this.run(Act::GitHubPane(GitHubPaneAct::RemoveToken), window, cx))),
         )
-        .child(head(palette, "Token"))
+        .children(
+            pane.message.as_ref().map(|message| div().flex_1().min_w_0().truncate().text_color(palette.secondary()).child(message.clone())),
+        );
+    form()
+        .child(section(palette, Some("Access"), standing))
         .child(
-            line()
-                .child(div().flex_none().w(pt(70.0)).text_color(palette.secondary()).child("Token"))
-                .children(pane.token.as_ref().map(|input| field_box(palette, input))),
+            section(
+                palette,
+                Some("Your own token"),
+                vec![field(palette, "Token", &pane.token).into_any_element(), buttons.into_any_element()],
+            )
+            .child(footer(
+                palette,
+                "With no token stored, the app uses whatever `gh auth login` signed in with. Otherwise paste a fine-grained token with read access to the repositories' contents and pull requests (and write access to pull requests, to review from here). It is kept in your login keychain.",
+            )),
         )
-        .child(
-            line()
-                .child(
-                    pill_button(palette, "github-save", None, "Save Token", true)
-                        .on_click(cx.listener(|this, _, window, cx| this.run(Act::GitHubPane(GitHubPaneAct::SaveToken), window, cx))),
-                )
-                .child(
-                    pill_button(palette, "github-remove", None, "Remove Token", false)
-                        .text_color(palette.red())
-                        .on_click(cx.listener(|this, _, window, cx| this.run(Act::GitHubPane(GitHubPaneAct::RemoveToken), window, cx))),
-                )
-                .children(pane.message.as_ref().map(|message| div().flex_1().min_w_0().truncate().text_color(palette.secondary()).child(message.clone()))),
-        )
-        .child(note(
-            palette,
-            "With no token stored, the app uses whatever `gh auth login` signed in with. Otherwise paste a fine-grained token with read access to the repositories' contents and pull requests (and write access to pull requests, to review from here). It is kept in your login keychain.",
-        ))
 }

@@ -3,8 +3,8 @@
 //! login keychain) only once its service has said whose it is.
 
 use crate::controls::pill_button;
+use crate::forms::{field, footer, form, line, section};
 use crate::input::{InputEvent, TextInput};
-use crate::review_pane::{field_box, head, line, note};
 use crate::shell::{Act, Shell};
 use crate::theme::pt;
 use baboon_core::tickets::{JiraAuth, JiraConfig};
@@ -284,7 +284,6 @@ fn status_row(
     };
     let can = configured && *check != Check::Checking;
     line()
-        .child(div().flex_none().w(pt(70.0)).text_color(palette.secondary()).child("Status"))
         .child(div().flex_none().size(pt(8.0)).rounded_full().bg(dot))
         .child(div().min_w_0().truncate().when(good == Some(false), |this| this.text_color(palette.red())).child(text))
         .children(extra.map(|extra| div().flex_1().min_w_0().truncate().text_color(palette.secondary()).child(extra)))
@@ -305,6 +304,7 @@ fn buttons(
     shell: &Shell,
     tracker: Tracker,
     configured: bool,
+    typed: bool,
     said: &Option<(String, bool)>,
     link: (&'static str, String),
     cx: &mut Context<Shell>,
@@ -313,7 +313,8 @@ fn buttons(
     let (link_title, url) = link;
     line()
         .child(
-            pill_button(palette, SharedString::from(format!("tickets-save-{tracker:?}")), None, "Save & Test", true)
+            pill_button(palette, SharedString::from(format!("tickets-save-{tracker:?}")), None, "Save & Test", typed)
+                .when(!typed, |this| this.opacity(0.45))
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Tickets(TicketsAct::Save(tracker)), window, cx))),
         )
         .when(configured, |this| {
@@ -343,11 +344,12 @@ fn buttons(
 pub fn view(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
     let pane = &shell.settings.tickets;
-    let field = |input: &Option<Entity<TextInput>>, label: &'static str| {
-        line()
-            .child(div().flex_none().w(pt(70.0)).text_color(palette.secondary()).child(label))
-            .children(input.as_ref().map(|input| field_box(palette, input)))
-    };
+    let filled = |input: &Option<Entity<TextInput>>| input.as_ref().is_some_and(|input| !input.read(cx).text().trim().is_empty());
+    // What each Save needs: a key; or a site and a token, a new one or the one kept.
+    let linear_typed = filled(&pane.linear_key);
+    let jira_typed = filled(&pane.jira_site)
+        && (filled(&pane.jira_token) || pane.status.jira)
+        && (pane.mode == JiraAuth::Server || filled(&pane.jira_email));
     let host = pane.status.jira_config.host().filter(|_| matches!(pane.jira, Check::Connected(_)));
     let signed = if pane.status.jira_config.auth == JiraAuth::Server { "personal access token" } else { "email and API token" };
     let mut modes = crate::controls::segmented_well(palette);
@@ -374,44 +376,46 @@ pub fn view(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         "",
     )
     .token_page_url();
-    crate::controls::card(palette, 12.0)
-        .flex()
-        .flex_col()
-        .w_full()
-        .py(pt(4.0))
-        .child(head(palette, "Linear"))
-        .child(status_row(shell, Tracker::Linear, &pane.linear, pane.status.linear, None, cx))
-        .child(field(&pane.linear_key, if pane.status.linear { "New key" } else { "API key" }))
-        .child(buttons(
+    let linear = vec![
+        status_row(shell, Tracker::Linear, &pane.linear, pane.status.linear, None, cx),
+        field(palette, if pane.status.linear { "New key" } else { "API key" }, &pane.linear_key).into_any_element(),
+        buttons(
             shell,
             Tracker::Linear,
             pane.status.linear,
+            linear_typed,
             &pane.linear_note,
             ("Create a key", "https://linear.app/settings/account/security".into()),
             cx,
-        ))
-        .child(note(
+        ),
+    ];
+    let mut jira = vec![
+        status_row(shell, Tracker::Jira, &pane.jira, pane.status.jira, host.map(|host| format!("· {host} · {signed}")), cx),
+        field(palette, "Site", &pane.jira_site).into_any_element(),
+        line().child(div().flex_none().w(pt(96.0)).child("Sign in")).child(modes).into_any_element(),
+    ];
+    if pane.mode == JiraAuth::Cloud {
+        jira.push(field(palette, "Email", &pane.jira_email).into_any_element());
+    }
+    jira.push(field(palette, if pane.status.jira { "New token" } else { "Token" }, &pane.jira_token).into_any_element());
+    jira.push(buttons(
+        shell,
+        Tracker::Jira,
+        pane.status.jira,
+        jira_typed,
+        &pane.jira_note,
+        (if pane.mode == JiraAuth::Cloud { "Create an API token" } else { "Create a personal access token" }, token_page),
+        cx,
+    ));
+    form()
+        .child(section(palette, Some("Linear"), linear).child(footer(
             palette,
             "A personal API key from Linear → Settings → Security & access. It is verified against api.linear.app before it is saved, is stored in your login keychain, and never leaves this Mac except to Linear.",
-        ))
-        .child(head(palette, "Jira"))
-        .child(status_row(shell, Tracker::Jira, &pane.jira, pane.status.jira, host.map(|host| format!("· {host} · {signed}")), cx))
-        .child(field(&pane.jira_site, "Site"))
-        .child(line().child(div().flex_none().w(pt(70.0)).text_color(palette.secondary()).child("Sign in")).child(modes))
-        .when(pane.mode == JiraAuth::Cloud, |this| this.child(field(&pane.jira_email, "Email")))
-        .child(field(&pane.jira_token, if pane.status.jira { "New token" } else { "Token" }))
-        .child(buttons(
-            shell,
-            Tracker::Jira,
-            pane.status.jira,
-            &pane.jira_note,
-            (if pane.mode == JiraAuth::Cloud { "Create an API token" } else { "Create a personal access token" }, token_page),
-            cx,
-        ))
-        .child(note(
+        )))
+        .child(section(palette, Some("Jira"), jira).child(footer(
             palette,
             "Jira Cloud (a site under atlassian.net) signs in with your email and an API token from id.atlassian.com → Security → API tokens; Jira Server and Data Center sign in with a personal access token from your profile on the site. The token is checked against the site before anything is saved and is kept in your login keychain.",
-        ))
+        )))
 }
 
 #[cfg(test)]

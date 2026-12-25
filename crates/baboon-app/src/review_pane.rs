@@ -6,15 +6,16 @@
 //! The pane draws from the settings as last kept and changes them at once on screen; the
 //! engine's copy follows, and what it kept comes back.
 
-use crate::controls::{card, icon_button, pill_button};
+use crate::controls::{icon_button, pill_button};
+use crate::forms::{field_box, footer, form, line, note, section, titled};
 use crate::icons::icon;
 use crate::input::{InputEvent, TextInput};
 use crate::menu::MenuItem;
 use crate::shell::{Act, Shell};
-use crate::theme::{pt, Palette};
+use crate::theme::pt;
 use crate::tip::Tipped;
 use baboon_core::review_settings::{AddOn, Loop, LoopStatus, Settings};
-use gpui::{div, prelude::*, AnyElement, Context, Div, Entity, FontWeight, SharedString, Subscription, Window};
+use gpui::{div, prelude::*, AnyElement, Context, Div, Entity, SharedString, Subscription, Window};
 use serde_json::json;
 use std::collections::HashMap;
 
@@ -324,58 +325,16 @@ impl Shell {
     }
 }
 
-pub(crate) fn head(palette: &Palette, title: &str) -> Div {
-    div()
-        .px(pt(14.0))
-        .pt(pt(14.0))
-        .pb(pt(4.0))
-        .text_size(pt(11.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(palette.tertiary())
-        .child(title.to_uppercase())
-}
-
-pub(crate) fn note(palette: &Palette, text: &'static str) -> Div {
-    div().px(pt(14.0)).py(pt(6.0)).text_size(pt(11.5)).text_color(palette.secondary()).child(text)
-}
-
-pub(crate) fn line() -> Div {
-    div().flex().items_center().gap(pt(10.0)).w_full().min_h(pt(38.0)).px(pt(14.0)).text_size(pt(13.0))
-}
-
 fn toggle(shell: &Shell, flag: Flag, on: bool, title: String, detail: Option<&'static str>, cx: &mut Context<Shell>) -> AnyElement {
     let palette = &shell.palette;
     line()
         .id(SharedString::from(format!("review-flag-{flag:?}")))
         .cursor_pointer()
         .hover(|style| style.bg(palette.primary(0.04)))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .child(title)
-                .children(detail.map(|detail| div().text_size(pt(11.0)).text_color(palette.secondary()).child(detail))),
-        )
+        .child(titled(palette, title, detail))
         .child(crate::settings::switch(palette, on))
         .on_click(cx.listener(move |this, _, window, cx| this.run(Act::ReviewPane(ReviewPaneAct::Toggle(flag)), window, cx)))
         .into_any_element()
-}
-
-pub(crate) fn field_box(palette: &Palette, input: &Entity<TextInput>) -> Div {
-    div()
-        .flex()
-        .flex_1()
-        .min_w_0()
-        .items_center()
-        .h(pt(26.0))
-        .px(pt(8.0))
-        .rounded(pt(6.0))
-        .bg(palette.primary(0.05))
-        .border_1()
-        .border_color(palette.primary(0.12))
-        .child(input.clone())
 }
 
 /// The watched people or teams, then the field and the menu that add one.
@@ -392,7 +351,7 @@ fn watched(shell: &Shell, team: bool, names: &[String], cx: &mut Context<Shell>)
                 .child(icon("person").flex_none().size(pt(13.0)).text_color(palette.secondary()))
                 .child(div().flex_1().min_w_0().truncate().child(name.clone()))
                 .child(
-                    icon_button(palette, SharedString::from(format!("review-unwatch-{team}-{name}")), "minus", 12.0)
+                    icon_button(palette, SharedString::from(format!("review-unwatch-{team}-{name}")), "minus-circle", 12.0)
                         .tip(palette, "Stop watching")
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.run(Act::ReviewPane(ReviewPaneAct::Unwatch { team, name: gone.clone() }), window, cx)
@@ -537,17 +496,12 @@ pub fn view(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
     let review = shell.review_settings();
     let watch = &review.watch;
-    let mut list = card(palette, 12.0).flex().flex_col().w_full().py(pt(4.0));
-    list = list
-        .child(head(palette, "Tell me"))
-        .child(toggle(shell, Flag::Notify, review.notify, "Send a notification when a watched review request arrives".into(), None, cx))
-        .child(toggle(shell, Flag::Badge, review.badge, "Count them on the Git Ops tab".into(), None, cx))
-        .child(note(
-            palette,
-            "Neither is sticky: when a request is answered or taken back, its notification is withdrawn and it leaves the count. Opening Git Ops → Pull Requests clears the count.",
-        ))
-        .child(head(palette, "Watch review requests for"))
-        .child(toggle(
+    let tell = vec![
+        toggle(shell, Flag::Notify, review.notify, "Send a notification when a watched review request arrives".into(), None, cx),
+        toggle(shell, Flag::Badge, review.badge, "Count them on the Git Ops tab".into(), None, cx),
+    ];
+    let whose = vec![
+        toggle(
             shell,
             Flag::Me,
             watch.me,
@@ -555,75 +509,79 @@ pub fn view(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             if shell.pulls.board.viewer.is_empty() { "You".into() } else { format!("You ({})", shell.pulls.board.viewer) },
             Some("The GitHub account Baboon.sh signs in with, asked directly or through one of its teams"),
             cx,
-        ))
-        .child(toggle(
+        ),
+        toggle(
             shell,
             Flag::Unassigned,
             watch.unassigned,
             "Pull requests with no reviewer".into(),
             Some("Open, not drafts, on the tracked repositories, with nobody asked and nobody reviewing yet"),
             cx,
-        ))
-        .child(head(palette, "People"))
-        .children(watched(shell, false, &watch.people, cx))
-        .child(head(palette, "Teams"))
-        .children(watched(shell, true, &watch.teams, cx))
-        .child(note(
-            palette,
-            "A team is its organisation and its slug, as GitHub writes it after the @ (acme/platform). Its requests are found on any repository the signed-in account can see.",
-        ))
-        .child(head(palette, "Standing instructions"))
-        .child(note(
-            palette,
-            "Added after a review's first message. Each is a checkbox in the Review sheet, ticked there when “on by default” is; a review started from the Review menu takes the ones on by default.",
-        ))
-        .children(review.add_ons.iter().map(|one| instruction(shell, one, cx)));
+        ),
+    ];
     let has_verdict = review.add_ons.iter().any(|one| one.id == AddOn::verdict().id);
-    list = list
-        .child(
-            line()
-                .child(
-                    pill_button(palette, "review-add-instruction", Some("plus"), "Add an Instruction", false)
-                        .on_click(cx.listener(|this, _, window, cx| this.run(Act::ReviewPane(ReviewPaneAct::AddInstruction), window, cx))),
+    let mut standing: Vec<AnyElement> = review.add_ons.iter().map(|one| instruction(shell, one, cx)).collect();
+    standing.push(
+        line()
+            .child(
+                pill_button(palette, "review-add-instruction", Some("plus"), "Add an Instruction", false)
+                    .on_click(cx.listener(|this, _, window, cx| this.run(Act::ReviewPane(ReviewPaneAct::AddInstruction), window, cx))),
+            )
+            .when(!has_verdict, |this| {
+                this.child(
+                    pill_button(palette, "review-restore-verdict", None, "Add “Post the verdict” Back", false)
+                        .on_click(cx.listener(|this, _, window, cx| this.run(Act::ReviewPane(ReviewPaneAct::RestoreVerdict), window, cx))),
                 )
-                .when(!has_verdict, |this| {
-                    this.child(
-                        pill_button(palette, "review-restore-verdict", None, "Add “Post the verdict” Back", false).on_click(
-                            cx.listener(|this, _, window, cx| this.run(Act::ReviewPane(ReviewPaneAct::RestoreVerdict), window, cx)),
-                        ),
-                    )
-                }),
-        )
-        .child(head(palette, "Reviews kept going until approved"))
-        .child(toggle(
-            shell,
-            Flag::LoopByDefault,
-            review.loop_by_default,
-            "Start every review with “review again until I approve” ticked".into(),
-            None,
-            cx,
-        ));
+            })
+            .into_any_element(),
+    );
+    let mut loops = vec![toggle(
+        shell,
+        Flag::LoopByDefault,
+        review.loop_by_default,
+        "Start every review with “review again until I approve” ticked".into(),
+        None,
+        cx,
+    )];
     if review.loops.is_empty() {
-        list = list.child(note(palette, "None yet. Tick the box in the Review sheet, or right-click a pull request you have reviewed."));
+        loops.push(
+            note(palette, "None yet. Tick the box in the Review sheet, or right-click a pull request you have reviewed.")
+                .into_any_element(),
+        );
     }
     // The newest first.
-    list = list.children(review.loops.iter().rev().map(|one| loop_row(shell, one, cx)));
-    // The queue could not be read: said here, where what is watched is chosen.
-    if let Some(error) = &shell.pulls.board.queue_error {
-        list = list.child(
+    loops.extend(review.loops.iter().rev().map(|one| loop_row(shell, one, cx)));
+    form()
+        // The queue could not be read: said first, where what is watched is chosen.
+        .children(shell.pulls.board.queue_error.as_ref().map(|error| {
             div()
                 .flex()
                 .items_start()
                 .gap(pt(8.0))
-                .px(pt(14.0))
+                .px(pt(12.0))
                 .py(pt(8.0))
+                .rounded(pt(8.0))
+                .bg(palette.orange().opacity(0.1))
                 .text_size(pt(12.5))
                 .text_color(palette.orange())
                 .child(icon("warning").size(pt(12.0)).flex_none().mt(pt(2.0)).text_color(palette.orange()))
-                .child(div().min_w_0().child(error.clone())),
-        );
-    }
-    list
+                .child(div().min_w_0().child(error.clone()))
+        }))
+        .child(section(palette, Some("Tell me"), tell).child(footer(
+            palette,
+            "Neither is sticky: when a request is answered or taken back, its notification is withdrawn and it leaves the count. Opening Git Ops → Pull Requests clears the count.",
+        )))
+        .child(section(palette, Some("Watch review requests for"), whose))
+        .child(section(palette, Some("People"), watched(shell, false, &watch.people, cx)))
+        .child(section(palette, Some("Teams"), watched(shell, true, &watch.teams, cx)).child(footer(
+            palette,
+            "A team is its organisation and its slug, as GitHub writes it after the @ (acme/platform). Its requests are found on any repository the signed-in account can see.",
+        )))
+        .child(section(palette, Some("Standing instructions"), standing).child(footer(
+            palette,
+            "Added after a review's first message. Each is a checkbox in the Review sheet, ticked there when “on by default” is; a review started from the Review menu takes the ones on by default.",
+        )))
+        .child(section(palette, Some("Reviews kept going until approved"), loops))
 }
 
 #[cfg(test)]

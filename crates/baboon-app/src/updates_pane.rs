@@ -6,9 +6,9 @@
 //! known of it, copied off the engine whenever it may have changed. `auto` is true only in the
 //! app itself: a test never checks by the clock.
 
-use crate::controls::{card, icon_button, pill_button};
+use crate::controls::{icon_button, pill_button};
+use crate::forms::{footer, form, labelled, line, section};
 use crate::icons::icon;
-use crate::review_pane::{head, line};
 use crate::shell::{Act, Shell};
 use crate::theme::pt;
 use crate::tip::Tipped;
@@ -183,44 +183,35 @@ pub fn view(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let phase = known.phase();
     let checking = updates.checking || phase == Phase::Checking;
     let now = baboon_core::time::now_seconds();
-    let label = |text: &'static str| div().flex_none().w(pt(96.0)).text_color(palette.secondary()).child(text);
     let status = if checking { "Checking…".to_string() } else { known.status.clone().unwrap_or_else(|| "Not checked yet.".into()) };
     let busy = checking || phase.is_busy();
-    let mut pane = card(palette, 12.0)
-        .flex()
-        .flex_col()
-        .w_full()
-        .py(pt(4.0))
-        .child(head(palette, "Updates"))
-        .child(line().child(label("Installed")).child(format!("Baboon.sh {}", baboon_ipc::VERSION)))
-        .child(
-            line()
-                .child(label("Status"))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_color(if known.available.is_some() && !checking { palette.primary(1.0) } else { palette.secondary() })
-                        .child(status),
-                )
-                .child(pill_button(palette, "updates-check", None, "Check Now", false).when(busy, |this| this.opacity(0.45)).on_click(
-                    cx.listener(move |this, _, window, cx| {
-                        if !busy {
-                            this.run(Act::Update(UpdateAct::Check), window, cx)
-                        }
-                    }),
-                )),
-        );
+    let quiet = |text: String| div().min_w_0().truncate().text_color(palette.secondary()).child(text);
+    let mut rows = vec![
+        labelled("Installed").child(quiet(format!("Baboon.sh {}", baboon_ipc::VERSION))).into_any_element(),
+        labelled("Status")
+            .child(quiet(status).when(known.available.is_some() && !checking, |this| this.text_color(palette.text())))
+            .child(pill_button(palette, "updates-check", None, "Check Now", false).when(busy, |this| this.opacity(0.45)).on_click(
+                cx.listener(move |this, _, window, cx| {
+                    if !busy {
+                        this.run(Act::Update(UpdateAct::Check), window, cx)
+                    }
+                }),
+            ))
+            .into_any_element(),
+    ];
     if let Some(last) = known.last_check {
-        pane = pane.child(line().child(label("Last checked")).child(format!("{} ago", elapsed(now, last))));
+        rows.push(labelled("Last checked").child(quiet(format!("{} ago", elapsed(now, last)))).into_any_element());
     }
     let repo = shell.updates_repo.clone();
-    pane = pane.child(div().px(pt(14.0)).py(pt(6.0)).text_size(pt(11.5)).text_color(palette.secondary()).child(format!(
-        "Releases come from github.com/{repo} (read with the GitHub access set up under GitHub). Updating downloads the release, \
-         verifies its checksum, replaces the app in place and relaunches it. Permissions and keychain items carry over as long as \
-         the release is signed with the same certificate."
+    let pane = form().child(section(palette, Some("This copy"), rows).child(footer(
+        palette,
+        &format!(
+            "Releases come from github.com/{repo} (read with the GitHub access set up under GitHub). Updating downloads the release, \
+             verifies its checksum, replaces the app in place and relaunches it. Permissions and keychain items carry over as long as \
+             the release is signed with the same certificate."
+        ),
     )));
-    let Some(release) = &known.available else { return div().flex().flex_col().gap(pt(12.0)).w_full().child(pane) };
+    let Some(release) = &known.available else { return pane };
 
     // The release: its tag and age, its notes, and the button with an install's progress.
     let mut facts = div()
@@ -228,6 +219,7 @@ pub fn view(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         .items_center()
         .gap(pt(8.0))
         .px(pt(14.0))
+        .py(pt(9.0))
         .text_size(pt(11.5))
         .text_color(palette.secondary())
         .child(div().font_family(crate::terminal::FONT).child(release.tag.clone()));
@@ -284,38 +276,27 @@ pub fn view(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             .into_any_element(),
     };
     let installing = phase.is_busy();
-    let about = card(palette, 12.0)
+    let shown = div()
+        .id("updates-notes")
         .flex()
         .flex_col()
-        .w_full()
-        .py(pt(4.0))
-        .child(head(palette, &release.name))
-        .child(facts)
-        .child(
-            div()
-                .id("updates-notes")
-                .flex()
-                .flex_col()
-                .gap(pt(4.0))
-                .max_h(pt(180.0))
-                .overflow_y_scroll()
-                .px(pt(14.0))
-                .py(pt(8.0))
-                .text_size(pt(12.5))
-                .children(notes),
-        )
-        .child(
-            line().py(pt(6.0)).child(div().flex_1().min_w_0().child(progress)).child(
-                pill_button(palette, "updates-install", Some("arrow-down"), format!("Update to {}", release.version), true)
-                    .when(installing, |this| this.opacity(0.45))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if !installing {
-                            this.run(Act::Update(UpdateAct::Install), window, cx)
-                        }
-                    })),
-            ),
-        );
-    div().flex().flex_col().gap(pt(12.0)).w_full().child(pane).child(about)
+        .gap(pt(4.0))
+        .max_h(pt(180.0))
+        .overflow_y_scroll()
+        .px(pt(14.0))
+        .py(pt(8.0))
+        .text_size(pt(12.5))
+        .children(notes);
+    let install = line().py(pt(7.0)).child(div().flex_1().min_w_0().child(progress)).child(
+        pill_button(palette, "updates-install", Some("arrow-down"), format!("Update to {}", release.version), true)
+            .when(installing, |this| this.opacity(0.45))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if !installing {
+                    this.run(Act::Update(UpdateAct::Install), window, cx)
+                }
+            })),
+    );
+    pane.child(section(palette, Some(&release.name), vec![facts.into_any_element(), shown.into_any_element(), install.into_any_element()]))
 }
 
 /// Over the main pages while a release waits and the banner has not been closed.

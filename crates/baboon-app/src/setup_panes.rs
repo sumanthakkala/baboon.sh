@@ -5,10 +5,10 @@
 //! Nothing here looks at the disk while drawing: the command's path and whether the socket is
 //! there are read when the pane is shown.
 
-use crate::controls::{card, pill_button};
+use crate::controls::{pill_button, segment, segmented_well, Segment};
+use crate::forms::{footer, form, labelled, line, note, section};
 use crate::input::InputEvent;
-use crate::review_pane::{head, line, note};
-use crate::settings::SettingsAct;
+use crate::settings::{switch, SettingsAct};
 use crate::shell::{Act, Shell};
 use crate::textarea::{Inks, TextArea};
 use crate::theme::pt;
@@ -164,10 +164,10 @@ fn mono(shell: &Shell, text: String) -> Div {
         .w_full()
         .p(pt(8.0))
         .rounded(pt(6.0))
-        .bg(palette.primary(0.05))
+        .bg(palette.primary(0.06))
         .font_family(crate::terminal::FONT)
         .text_size(pt(11.0))
-        .text_color(palette.secondary())
+        .text_color(palette.text())
         .children(text.lines().map(|each| div().min_h(pt(15.0)).child(each.to_string())).collect::<Vec<_>>())
 }
 
@@ -177,96 +177,106 @@ pub fn commits(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
     let values = &shell.settings.values;
     let installed: Vec<Tool> = shell.commit_agents.as_ref().map(|agents| agents.installed()).unwrap_or_default();
     let offered = values.get("commitMessageAI").and_then(Value::as_bool).unwrap_or(true);
-    let mut who = card(palette, 12.0).flex().flex_col().w_full().py(pt(4.0)).child(head(palette, "Who writes it"));
     if installed.is_empty() {
-        who = who.child(note(
+        return section(
             palette,
-            "No coding agent was found on this Mac, so the ✦ button is not shown. Install Codex, Claude Code, Droid or Crush and it appears — there is no API key to enter.",
-        ));
-        return who.into_any_element();
+            Some("Who writes it"),
+            vec![note(
+                palette,
+                "No coding agent was found on this Mac, so the ✦ button is not shown. Install Codex, Claude Code, Droid or Crush and it appears — there is no API key to enter.",
+            )
+            .into_any_element()],
+        )
+        .into_any_element();
     }
     let chosen = values.get("commitMessageTool").and_then(Value::as_str).and_then(Tool::from_raw).filter(|tool| installed.contains(tool));
     let tool = chosen.unwrap_or(installed[0]);
-    who = who.child(
-        line()
-            .id("commit-offer")
-            .cursor_pointer()
-            .hover(|style| style.bg(palette.primary(0.04)))
-            .child(div().flex_1().child("Offer to write the message"))
-            .child(crate::sheets::tick(palette, offered))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.run(Act::Settings(SettingsAct::Set { path: vec!["commitMessageAI".into()], value: json!(!offered) }), window, cx)
-            })),
-    );
+    let mut who = vec![line()
+        .id("commit-offer")
+        .cursor_pointer()
+        .hover(|style| style.bg(palette.primary(0.04)))
+        .child(div().flex_1().child("Offer to write the message"))
+        .child(switch(palette, offered))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.run(Act::Settings(SettingsAct::Set { path: vec!["commitMessageAI".into()], value: json!(!offered) }), window, cx)
+        }))
+        .into_any_element()];
     if !offered {
-        return who.into_any_element();
+        return section(palette, Some("Who writes it"), who).into_any_element();
     }
-    let mut tools = div().flex().gap(pt(4.0));
+    let mut tools = segmented_well(palette);
     for each in &installed {
         let raw = each.raw();
-        tools = tools.child(
-            pill_button(palette, SharedString::from(format!("commit-tool-{raw}")), None, each.title(), *each == tool)
-                .h(pt(22.0))
-                .text_size(pt(11.5))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.run(Act::Settings(SettingsAct::Set { path: vec!["commitMessageTool".into()], value: json!(raw) }), window, cx)
-                })),
-        );
+        let one = Segment {
+            id: SharedString::from(format!("commit-tool-{raw}")),
+            title: each.title().into(),
+            icon: None,
+            selected: *each == tool,
+        };
+        tools = tools.child(segment(palette, &one, false, 22.0).on_click(cx.listener(move |this, _, window, cx| {
+            this.run(Act::Settings(SettingsAct::Set { path: vec!["commitMessageTool".into()], value: json!(raw) }), window, cx)
+        })));
     }
-    who = who.child(line().child(div().flex_1().child("Ask")).child(tools)).child(
-        div().px(pt(14.0)).py(pt(6.0)).text_size(pt(11.5)).text_color(palette.secondary()).child(format!(
+    who.push(labelled("Ask").child(tools).into_any_element());
+    let who = section(palette, Some("Who writes it"), who).child(footer(
+        palette,
+        &format!(
             "It runs {} once, outside every worktree — it {} — so no pod’s sessions, agents or Past Sessions ever show it. If it is signed out, the next one installed is asked instead. The tokens are counted in Silicon Burn, because they were spent.",
             tool.title(),
             tool.trace()
-        )),
-    );
+        ),
+    ));
 
     let kept = shell.commit_prompt();
     let empty = kept.is_empty();
-    let mut asked = card(palette, 12.0).flex().flex_col().w_full().py(pt(4.0)).child(head(palette, "What they are asked for"));
+    let mut asked: Vec<AnyElement> = Vec::new();
     if let Some(area) = &shell.settings.setup.prompt {
-        asked = asked.child(
-            div().px(pt(14.0)).py(pt(6.0)).child(
-                div()
-                    .w_full()
-                    .min_h(pt(150.0))
-                    .p(pt(8.0))
-                    .rounded(pt(6.0))
-                    .border_1()
-                    .border_color(palette.primary(0.15))
-                    .bg(palette.primary(0.03))
-                    .font_family(crate::terminal::FONT)
-                    .text_size(pt(12.0))
-                    .child(area.clone()),
-            ),
+        asked.push(
+            div()
+                .px(pt(14.0))
+                .py(pt(10.0))
+                .child(
+                    div()
+                        .w_full()
+                        .min_h(pt(150.0))
+                        .p(pt(8.0))
+                        .rounded(pt(6.0))
+                        .border_1()
+                        .border_color(palette.primary(0.15))
+                        .bg(palette.primary(0.03))
+                        .font_family(crate::terminal::FONT)
+                        .text_size(pt(12.0))
+                        .child(area.clone()),
+                )
+                .into_any_element(),
         );
     }
-    asked = asked
-        .child(
-            line()
-                .child(
-                    pill_button(palette, "commit-prompt-restore", None, "Restore the default", false)
-                        .when(empty, |this| this.opacity(0.45))
-                        .when(!empty, |this| this.on_click(press(cx, SetupAct::RestorePrompt))),
-                )
-                .child(
-                    pill_button(palette, "commit-prompt-start", None, "Start from the default", false)
-                        .on_click(press(cx, SetupAct::StartFromDefault)),
-                )
-                .child(div().flex_1())
-                .child(pill_button(palette, "commit-prompt-copy", None, "Copy", false).on_click(press(cx, SetupAct::CopyPrompt))),
-        )
-        .child(note(
-            palette,
-            if empty {
-                "Empty means the instruction the app ships, shown below. Whatever is here, the app appends the repository, the branch, the ticket, the files changed and the diff — the message is written about your change, not in the abstract."
-            } else {
-                "Your instruction is used instead of the app’s. The repository, branch, ticket, files changed and diff are still appended."
-            },
-        ));
+    asked.push(
+        line()
+            .child(
+                pill_button(palette, "commit-prompt-restore", None, "Restore the default", false)
+                    .when(empty, |this| this.opacity(0.45))
+                    .when(!empty, |this| this.on_click(press(cx, SetupAct::RestorePrompt))),
+            )
+            .child(
+                pill_button(palette, "commit-prompt-start", None, "Start from the default", false)
+                    .on_click(press(cx, SetupAct::StartFromDefault)),
+            )
+            .child(div().flex_1())
+            .child(pill_button(palette, "commit-prompt-copy", None, "Copy", false).on_click(press(cx, SetupAct::CopyPrompt)))
+            .into_any_element(),
+    );
+    let meaning = footer(
+        palette,
+        if empty {
+            "Empty means the instruction the app ships, shown below. Whatever is here, the app appends the repository, the branch, the ticket, the files changed and the diff — the message is written about your change, not in the abstract."
+        } else {
+            "Your instruction is used instead of the app’s. The repository, branch, ticket, files changed and diff are still appended."
+        },
+    );
     if empty {
         let open = shell.settings.setup.shipped_open;
-        asked = asked.child(
+        asked.push(
             line()
                 .id("commit-prompt-shipped")
                 .cursor_pointer()
@@ -275,13 +285,14 @@ pub fn commits(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
                     crate::icons::icon(if open { "chevron-down" } else { "chevron-right" }).size(pt(10.0)).text_color(palette.tertiary()),
                 )
                 .child(div().flex_1().child("The instruction the app ships"))
-                .on_click(press(cx, SetupAct::Shipped)),
+                .on_click(press(cx, SetupAct::Shipped))
+                .into_any_element(),
         );
         if open {
-            asked = asked.child(div().px(pt(14.0)).pb(pt(10.0)).child(mono(shell, standard_instruction(&[]))));
+            asked.push(div().px(pt(14.0)).py(pt(10.0)).child(mono(shell, standard_instruction(&[]))).into_any_element());
         }
     }
-    div().flex().flex_col().gap(pt(14.0)).w_full().child(who).child(asked).into_any_element()
+    form().child(who).child(section(palette, Some("What they are asked for"), asked).child(meaning)).into_any_element()
 }
 
 /// The Agents pane: the local API and the lines that hook each agent up to it.
@@ -290,77 +301,57 @@ pub fn agents(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
     let pane = &shell.settings.setup;
     let on = shell.settings.values.get("agentAPIEnabled").and_then(Value::as_bool).unwrap_or(true);
     let listening = on && pane.listening;
-    let api = card(palette, 12.0)
-        .flex()
-        .flex_col()
-        .w_full()
-        .py(pt(4.0))
-        .child(head(palette, "Agents"))
-        .child(
-            line()
-                .id("agents-expose")
-                .cursor_pointer()
-                .hover(|style| style.bg(palette.primary(0.04)))
-                .child(div().flex_1().child("Expose a local API for agents (Unix socket, this user only)"))
-                .child(crate::sheets::tick(palette, on))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.run(Act::Settings(SettingsAct::Set { path: vec!["agentAPIEnabled".into()], value: json!(!on) }), window, cx)
-                })),
-        )
-        .child(
-            line()
-                .child(div().flex_none().w(pt(70.0)).text_color(palette.secondary()).child("Status"))
-                .child(div().flex_none().size(pt(8.0)).rounded_full().bg(if listening { palette.green() } else { palette.orange() }))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(pt(11.5))
-                        .child(if listening { format!("Listening at {}", pane.socket) } else { "Stopped".to_string() }),
-                ),
-        )
-        .child(note(
-            palette,
-            "The `baboon` command inside the app talks to this socket. Agents can list projects and pods, create pods from Linear tickets, add repositories, open/minimize/close Cursor windows and delete pods — the same operations as the UI, so the window updates live.",
-        ));
-    let mut hook = card(palette, 12.0).flex().flex_col().w_full().py(pt(4.0)).child(head(palette, "Hook up"));
+    let expose = line()
+        .id("agents-expose")
+        .cursor_pointer()
+        .hover(|style| style.bg(palette.primary(0.04)))
+        .child(div().flex_1().child("Expose a local API for agents (Unix socket, this user only)"))
+        .child(switch(palette, on))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.run(Act::Settings(SettingsAct::Set { path: vec!["agentAPIEnabled".into()], value: json!(!on) }), window, cx)
+        }));
+    let status = labelled("Status")
+        .child(div().flex_none().size(pt(8.0)).rounded_full().bg(if listening { palette.green() } else { palette.orange() }))
+        .child(div().min_w_0().truncate().text_size(pt(12.0)).text_color(palette.secondary()).child(if listening {
+            format!("Listening at {}", pane.socket)
+        } else {
+            "Stopped".to_string()
+        }));
+    let api = section(palette, Some("Agents"), vec![expose.into_any_element(), status.into_any_element()]).child(footer(
+        palette,
+        "The `baboon` command inside the app talks to this socket. Agents can list projects and pods, create pods from Linear tickets, add repositories, open/minimize/close Cursor windows and delete pods — the same operations as the UI, so the window updates live.",
+    ));
+    let mut hook: Vec<AnyElement> = Vec::new();
     for (index, (title, text)) in snippets(&pane.command).into_iter().enumerate() {
         let copied = pane.copied.as_deref() == Some(title);
-        hook = hook.child(
+        hook.push(
             div()
                 .flex()
                 .flex_col()
-                .gap(pt(4.0))
+                .gap(pt(5.0))
                 .px(pt(14.0))
-                .py(pt(7.0))
+                .py(pt(9.0))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_size(pt(11.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(palette.secondary())
-                                .child(title),
-                        )
+                        .child(div().flex_1().text_size(pt(12.0)).font_weight(FontWeight::MEDIUM).child(title))
                         .child(
                             pill_button(
                                 palette,
                                 SharedString::from(format!("agents-copy-{index}")),
-                                None,
+                                Some(if copied { "check" } else { "copy" }),
                                 if copied { "Copied" } else { "Copy" },
                                 false,
                             )
-                            .h(pt(20.0))
+                            .h(pt(22.0))
                             .text_size(pt(11.0))
                             .on_click(press(cx, SetupAct::Copy(title.to_string()))),
                         ),
                 )
-                .child(mono(shell, text)),
+                .child(mono(shell, text))
+                .into_any_element(),
         );
     }
-    div().flex().flex_col().gap(pt(14.0)).w_full().child(api).child(hook).into_any_element()
+    form().child(api).child(section(palette, Some("Hook up"), hook)).into_any_element()
 }
