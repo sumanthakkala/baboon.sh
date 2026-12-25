@@ -6,6 +6,7 @@
 //! Return runs the selected command, or steps into it when it lists choices of its own; Esc
 //! steps back out, then closes. Running a command is an `Act`, the same one a click would be.
 
+use crate::controls::{selection, selection_edge};
 use crate::icons::icon;
 use crate::input::{InputEvent, TextInput};
 use crate::shell::{Act, Shell};
@@ -541,7 +542,7 @@ fn mark(shell: &Shell, shown: &Icon) -> Div {
     let palette = &shell.palette;
     let slot = div().flex().flex_none().items_center().justify_center().size(pt(22.0));
     match shown {
-        Icon::Symbol(name) => slot.child(icon(glyph(name)).size(pt(14.0)).text_color(palette.secondary())),
+        Icon::Symbol(name) => slot.child(icon(glyph(name)).size(pt(14.0)).text_color(palette.accent)),
         Icon::Provider(raw) => match Provider::from_raw(raw) {
             Some(provider) => slot.child(provider_mark(provider, 16.0)),
             None => slot.child(icon("bubble").size(pt(14.0)).text_color(palette.secondary())),
@@ -557,9 +558,22 @@ fn keycap(palette: &Palette, text: &str) -> Div {
         .py(pt(1.0))
         .rounded(pt(4.0))
         .bg(palette.primary(0.07))
+        .border_1()
+        .border_color(palette.primary(0.12))
         .text_size(pt(10.5))
         .text_color(palette.secondary())
         .child(text.to_string())
+}
+
+/// What a key does here, for the line at the foot.
+fn hint(palette: &Palette, keys: &str, what: &'static str) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(pt(5.0))
+        .child(keycap(palette, keys))
+        .child(div().text_size(pt(11.0)).text_color(palette.secondary()).child(what))
 }
 
 pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
@@ -572,6 +586,7 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
     let mut index = 0;
     // Where the selected row is among the list's children, the section heads counted.
     let (mut child, mut selected_child) = (0usize, None);
+    let mut steps_in = false;
     for (section, commands) in &sections {
         child += 1;
         list = list.child(
@@ -589,6 +604,7 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
             let selected = at == jump.selected;
             if selected {
                 selected_child = Some(child);
+                steps_in = command.is_step_in();
             }
             child += 1;
             index += 1;
@@ -599,9 +615,13 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
                     .items_center()
                     .gap(pt(10.0))
                     .px(pt(10.0))
-                    .py(pt(6.0))
-                    .rounded(pt(7.0))
-                    .when(selected, |this| this.bg(palette.accent.opacity(0.18)))
+                    .flex_none()
+                    .h(pt(42.0))
+                    .rounded(pt(8.0))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .cursor_pointer()
+                    .when(selected, |this| this.bg(selection(palette)).border_color(selection_edge(palette)))
                     .on_mouse_move(cx.listener(move |this, _, window, cx| {
                         if this.jump.as_ref().is_some_and(|jump| jump.selected != at) {
                             this.run(Act::Jump(JumpAct::Hover(at)), window, cx);
@@ -615,9 +635,15 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
                             .flex_col()
                             .flex_1()
                             .min_w_0()
-                            .child(div().truncate().text_size(pt(13.0)).child(command.title.clone()))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(pt(12.0))
+                                    .when(selected, |this| this.font_weight(FontWeight::SEMIBOLD))
+                                    .child(command.title.clone()),
+                            )
                             .children(command.subtitle.as_ref().map(|subtitle| {
-                                div().truncate().text_size(pt(11.0)).text_color(palette.secondary()).child(subtitle.clone())
+                                div().truncate().text_size(pt(10.0)).text_color(palette.secondary()).child(subtitle.clone())
                             })),
                     )
                     .children(command.shortcut.as_ref().map(|shortcut| keycap(palette, shortcut)))
@@ -636,8 +662,8 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
         .flex_col()
         .w(pt(640.0))
         .max_h(pt(520.0))
-        .rounded(pt(12.0))
-        .bg(if palette.dark { crate::theme::hex(0x232326) } else { crate::theme::hex(0xFBFBFB) })
+        .rounded(pt(14.0))
+        .bg(crate::sheets::ground(palette))
         .border_1()
         .border_color(palette.primary(0.14))
         .shadow_lg()
@@ -664,7 +690,7 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(parent.title.clone())
                 }))
-                .child(div().flex().flex_1().min_w_0().text_size(pt(16.0)).line_height(pt(22.0)).child(jump.input.clone()))
+                .child(div().flex().flex_1().min_w_0().text_size(pt(15.0)).line_height(pt(22.0)).child(jump.input.clone()))
                 .child(keycap(palette, if jump.path.is_empty() { "esc" } else { "esc ‹" })),
         )
         .child(if empty {
@@ -684,7 +710,23 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
                 .into_any_element()
         } else {
             list.into_any_element()
-        });
+        })
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(pt(14.0))
+                .h(pt(34.0))
+                .px(pt(16.0))
+                .border_t_1()
+                .border_color(palette.primary(0.1))
+                .child(hint(palette, "↑↓", "move"))
+                .child(hint(palette, "↩", if steps_in { "open" } else { "run" }))
+                .child(hint(palette, "esc", if jump.path.is_empty() { "close" } else { "back" }))
+                .child(div().flex_1())
+                .child(hint(palette, "⌘P", "this")),
+        );
     if jump.reveal.take() {
         if let Some(child) = selected_child {
             jump.scroll.scroll_to_item(child);
