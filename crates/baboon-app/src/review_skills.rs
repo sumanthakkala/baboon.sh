@@ -5,7 +5,7 @@
 //! the sheet opens and again on Rescan, never while drawing. Everything typed is written to the
 //! settings as it is typed: there is no Save.
 
-use crate::controls::{icon_button, pill_button};
+use crate::controls::{icon_button, pill_button, segment_led, segmented_well, Segment};
 use crate::icons::icon;
 use crate::input::{InputEvent, TextInput};
 use crate::menu::MenuItem;
@@ -338,20 +338,16 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
     }
 
     // Found on this Mac.
-    let mut providers = div().flex().gap(pt(4.0));
+    let mut providers = segmented_well(palette);
     for provider in PROVIDERS {
-        providers = providers.child(
-            pill_button(
-                palette,
-                SharedString::from(format!("skills-for-{}", provider.raw())),
-                None,
-                provider.title(),
-                sheet.provider == provider,
-            )
-            .h(pt(22.0))
-            .text_size(pt(11.5))
-            .on_click(act(cx, SkillsAct::Provider(provider))),
-        );
+        let one = Segment {
+            id: format!("skills-for-{}", provider.raw()).into(),
+            title: provider.title().into(),
+            icon: None,
+            selected: sheet.provider == provider,
+        };
+        let mark = crate::workbench::sidebar::provider_mark(provider, 12.0).into_any_element();
+        providers = providers.child(segment_led(palette, &one, false, 22.0, Some(mark)).on_click(act(cx, SkillsAct::Provider(provider))));
     }
     let mut found = div().flex().flex_col().gap(pt(8.0)).child(
         div()

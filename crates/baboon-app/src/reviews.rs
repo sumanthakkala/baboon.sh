@@ -535,15 +535,19 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
         body = body.child(div().flex().child(boxed(palette, name)));
     }
     // Who reviews.
-    let mut agents = div().flex().flex_wrap().gap(pt(6.0));
+    let mut agents = crate::controls::segmented_well(palette);
     for agent in [Provider::ClaudeCode, Provider::Codex, Provider::Droid, Provider::Crush].map(Some).into_iter().chain([None]) {
         let title = agent.map_or("Pod only", |agent| agent.title());
-        agents = agents.child(
-            pill_button(palette, format!("review-agent-{title}"), None, title, sheet.agent == agent)
-                .on_click(act(cx, ReviewAct::Agent(agent))),
-        );
+        let one = crate::controls::Segment {
+            id: format!("review-agent-{title}").into(),
+            title: title.into(),
+            icon: None,
+            selected: sheet.agent == agent,
+        };
+        let mark = agent.map(|agent| crate::workbench::sidebar::provider_mark(agent, 12.0).into_any_element());
+        agents = agents.child(crate::controls::segment_led(palette, &one, false, 24.0, mark).on_click(act(cx, ReviewAct::Agent(agent))));
     }
-    body = body.child(div().flex().flex_col().gap(pt(6.0)).child(label(palette, "Reviewed by")).child(agents));
+    body = body.child(div().flex().flex_col().gap(pt(6.0)).child(label(palette, "Reviewed by")).child(div().flex().child(agents)));
     let picker = |id: &'static str, text: String| {
         div()
             .id(id)
