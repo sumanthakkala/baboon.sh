@@ -114,7 +114,7 @@ fn running_row(shell: &Shell, id: String, item: &LiveItem, now: f64, cx: &mut Co
                 .child(div().truncate().text_size(pt(11.5)).text_color(palette.secondary()).child(item.subtitle(now))),
         )
         .children(item.session.as_ref().and_then(|session| crate::indicators::context_glance(palette, session, 13.0)))
-        .children(item.servers.iter().take(3).map(|server| server_chip(palette, server.port)));
+        .children(item.servers.iter().take(3).map(|server| server_chip(palette, "overview", server.port, cx)));
     if let Some(page) = item.primary_page_preferring(shell.snapshot.prefs.terminal_first) {
         line = line
             .cursor_pointer()

@@ -5,6 +5,7 @@
 //! draws from the last scan, kept on disk beside the state, and says how old it is.
 
 use crate::controls::{card, empty_state, icon_button, pill_button, segment, segmented_well, Segment};
+use crate::forms;
 use crate::icons::icon;
 use crate::page_type::{self, label, PageType};
 use crate::shell::{Act, Shell};
@@ -257,59 +258,59 @@ pub fn provider_detail(usage: &ProviderUsage) -> String {
 pub fn settings_pane(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
     let view = &shell.burn;
-    let caption = |text: &'static str| div().text_size(pt(11.5)).text_color(palette.secondary()).child(text);
-    let rule = || div().h(gpui::px(1.0)).w_full().bg(palette.primary(0.1));
-    let mut providers = div().flex().flex_col().gap(pt(10.0));
+    let mut providers = Vec::new();
     for provider in Provider::ALL {
         let usage = view.provider(provider);
         let enabled = view.settings.is_enabled(provider);
-        providers =
-            providers.child(
-                div()
-                    .id(SharedString::from(format!("burn-setting-{}", provider.raw())))
-                    .flex()
-                    .items_start()
-                    .gap(pt(10.0))
-                    .p(pt(10.0))
-                    .rounded(pt(10.0))
-                    .bg(palette.primary(0.04))
-                    .cursor_pointer()
-                    .when(!enabled, |this| this.opacity(0.55))
-                    .child(div().flex().flex_none().justify_center().w(pt(22.0)).pt(pt(4.0)).child(provider_mark(provider, 15.0)))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(pt(2.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(pt(6.0))
-                                    .child(div().text_size(pt(13.0)).font_weight(FontWeight::MEDIUM).child(provider.title()))
-                                    .child(div().text_size(pt(10.5)).text_color(palette.tertiary()).child(provider.vendor()))
-                                    .child(if usage.detected {
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(pt(3.0))
-                                            .text_size(pt(10.5))
-                                            .text_color(palette.green())
-                                            .child(icon("check").size(pt(9.0)).text_color(palette.green()))
-                                            .child("detected")
-                                    } else {
-                                        div().text_size(pt(10.5)).text_color(palette.tertiary()).child("not installed")
-                                    }),
-                            )
-                            .child(div().text_size(pt(11.5)).text_color(palette.secondary()).child(provider_detail(&usage))),
-                    )
-                    .child(crate::settings::switch(palette, enabled))
-                    .on_click(cx.listener(move |this, _, window, cx| {
+        providers.push(
+            div()
+                .id(SharedString::from(format!("burn-setting-{}", provider.raw())))
+                .flex()
+                .items_center()
+                .gap(pt(10.0))
+                .w_full()
+                .px(pt(14.0))
+                .py(pt(9.0))
+                .cursor_pointer()
+                .when(!enabled, |this| this.opacity(0.55))
+                .child(div().flex().flex_none().justify_center().w(pt(22.0)).child(provider_mark(provider, 15.0)))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(pt(2.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(pt(6.0))
+                                .child(div().text_size(pt(13.0)).font_weight(FontWeight::MEDIUM).child(provider.title()))
+                                .child(div().text_size(pt(10.5)).text_color(palette.tertiary()).child(provider.vendor()))
+                                .child(if usage.detected {
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(pt(3.0))
+                                        .text_size(pt(10.5))
+                                        .text_color(palette.green())
+                                        .child(icon("check").size(pt(9.0)).text_color(palette.green()))
+                                        .child("detected")
+                                } else {
+                                    div().text_size(pt(10.5)).text_color(palette.tertiary()).child("not installed")
+                                }),
+                        )
+                        .child(div().text_size(pt(11.5)).text_color(palette.secondary()).child(provider_detail(&usage))),
+                )
+                .child(crate::settings::switch(palette, enabled))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| {
                         this.run(Act::Burn(BurnAct::Enable { provider, enabled: !enabled }), window, cx)
-                    })),
-            );
+                    }),
+                )
+                .into_any_element(),
+        );
     }
     let mut history = segmented_well(palette);
     for choice in HistoryWindow::ALL {
@@ -332,78 +333,43 @@ pub fn settings_pane(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         crate::graph::ago(view.now() as i64, view.generated_at as i64)
     };
     let scanning = view.scanning;
-    card(palette, 12.0)
-        .flex()
-        .flex_col()
-        .gap(pt(18.0))
-        .w_full()
-        .p(pt(20.0))
-        .text_size(pt(13.0))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(pt(6.0))
-                .child(div().text_size(pt(14.0)).font_weight(FontWeight::SEMIBOLD).child("Providers"))
-                .child(caption("Silicon Burn reads the logs each CLI already writes under your home folder. A provider switched off is neither scanned nor counted anywhere in the tab.")),
-        )
-        .child(providers)
-        .child(rule())
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(pt(8.0))
-                .child(div().flex().items_center().gap(pt(12.0)).child(div().flex_1().child("History")).child(history))
-                .child(caption("How far back the charts and totals reach. It also bounds the scan: log files last written before the window are never opened, which is what keeps a rescan quick.")),
-        )
-        .child(rule())
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(pt(8.0))
-                .child(
-                    div()
-                        .id("burn-setting-limits")
-                        .flex()
-                        .items_center()
-                        .gap(pt(12.0))
-                        .cursor_pointer()
-                        .child(div().flex_1().child("Read the Claude plan's limits from Anthropic"))
-                        .child(crate::settings::switch(palette, limits))
-                        .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Burn(BurnAct::Limits(!limits)), window, cx))),
-                )
-                .child(caption("Claude Code's logs record tokens but never quota, so the session, weekly and Extra usage gauges come from one read-only request to api.anthropic.com — the same one Claude Code's own /usage makes, with the sign-in it already keeps. Off, nothing on this page leaves the Mac."))
-                .children(limits_error.map(|error| {
-                    div().flex().items_center().gap(pt(6.0)).text_size(pt(11.5)).text_color(palette.orange()).child(icon("warning").size(pt(11.0)).text_color(palette.orange())).child(error)
-                })),
-        )
-        .child(rule())
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(pt(8.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(pt(12.0))
-                        .child(div().flex_1().font_weight(FontWeight::MEDIUM).child("Last scan"))
-                        .child(div().text_color(palette.secondary()).child(scanned))
-                        .child(
-                            pill_button(palette, "burn-setting-rescan", None, if scanning { "Scanning…" } else { "Rescan Now" }, false)
-                                .when(scanning, |this| this.opacity(0.5))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    if !scanning {
-                                        this.run(Act::Burn(BurnAct::Rescan), window, cx)
-                                    }
-                                })),
-                        ),
-                )
-                .child(caption("Costs are estimated from tokens at published API list rates. A model with no published price still has its tokens counted, and its cost is left out and marked.")),
-        )
+    let read_limits = forms::labelled("Read the Claude plan's limits from Anthropic")
+        .id("burn-setting-limits")
+        .cursor_pointer()
+        .child(crate::settings::switch(palette, limits))
+        .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Burn(BurnAct::Limits(!limits)), window, cx)));
+    let refused = limits_error.map(|error| {
+        forms::line()
+            .text_color(palette.orange())
+            .child(icon("warning").size(pt(11.0)).text_color(palette.orange()))
+            .child(div().flex_1().min_w_0().child(error))
+    });
+    let rescan = pill_button(palette, "burn-setting-rescan", None, if scanning { "Scanning…" } else { "Rescan Now" }, false)
+        .when(scanning, |this| this.opacity(0.5))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            if !scanning {
+                this.run(Act::Burn(BurnAct::Rescan), window, cx)
+            }
+        }));
+    let last = forms::labelled("Last scan").child(div().text_color(palette.secondary()).child(scanned)).child(rescan);
+    let limit_rows = std::iter::once(read_limits.into_any_element()).chain(refused.map(|row| row.into_any_element())).collect();
+    forms::form()
+        .child(forms::section(palette, Some("Providers"), providers).child(forms::footer(
+            palette,
+            "Silicon Burn reads the logs each CLI already writes under your home folder. A provider switched off is neither scanned nor counted anywhere in the tab.",
+        )))
+        .child(forms::section(palette, Some("History"), vec![forms::labelled("How far back").child(history).into_any_element()]).child(forms::footer(
+            palette,
+            "How far back the charts and totals reach. It also bounds the scan: log files last written before the window are never opened, which is what keeps a rescan quick.",
+        )))
+        .child(forms::section(palette, Some("Plan limits"), limit_rows).child(forms::footer(
+            palette,
+            "Claude Code's logs record tokens but never quota, so the session, weekly and Extra usage gauges come from one read-only request to api.anthropic.com — the same one Claude Code's own `/usage` makes, with the sign-in it already keeps. Off, nothing on this page leaves the Mac.",
+        )))
+        .child(forms::section(palette, Some("Scan"), vec![last.into_any_element()]).child(forms::footer(
+            palette,
+            "Costs are estimated from tokens at published API list rates. A model with no published price still has its tokens counted, and its cost is left out and marked.",
+        )))
 }
 
 fn tint_of(provider: Provider) -> Hsla {

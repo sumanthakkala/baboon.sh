@@ -226,12 +226,14 @@ fn drawing(name: &str) -> Option<&'static str> {
         "bolt" => r#"<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>"#,
         "bookmark" => r#"<path d="M19 21l-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>"#,
         "swap" => r#"<path d="M8 3L4 7l4 4M4 7h16M16 21l4-4-4-4M20 17H4"/>"#,
+        "open-out" => r#"<path d="M7 17L17 7M8 7h9v9"/>"#,
         _ => return None,
     })
 }
 
 /// The glyphs there are, for a test and a render of all of them.
-pub const NAMES: [&str; 133] = [
+pub const NAMES: [&str; 134] = [
+    "open-out",
     "pencil",
     "check-circle",
     "x-circle",

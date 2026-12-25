@@ -595,6 +595,21 @@ fn the_workbench_overview_with_things_running() {
     assert_eq!(window.read(|shell| shell.folds.len()), folds);
 }
 
+/// A server's port is a way out to it: a click there leaves the page alone, where one on the
+/// rest of the row opens the session.
+#[test]
+fn a_click_on_a_port_is_not_a_click_on_its_session() {
+    let snapshot = busy("cursor-dark");
+    let target = pod_target(&snapshot);
+    let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+    let showing = |shell: &Shell| shell.selection.layout_for(None).focused_page();
+    window.click(790.0, 446.0);
+    assert_eq!(window.read(showing), Page::Overview);
+    window.picture("port-chip");
+    window.click(600.0, 446.0);
+    assert!(matches!(window.read(showing), Page::Agent { .. } | Page::Terminal { .. }));
+}
+
 #[test]
 fn the_workbench_in_a_light_theme_with_history_open_and_panes_split() {
     let snapshot = busy("baboon-classic");

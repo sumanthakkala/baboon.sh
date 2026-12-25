@@ -2019,7 +2019,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, repository:
                 .flex()
                 .items_center()
                 .gap(pt(4.0))
-                .children(item.servers.iter().take(2).map(|server| server_chip(palette, server.port)))
+                .children(item.servers.iter().take(2).map(|server| server_chip(palette, &format!("row-{id}"), server.port, cx)))
                 .children(ring.map(slot))
                 .into_any_element();
             let title = match item.title() {
@@ -2113,15 +2113,32 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, repository:
     }
 }
 
-/// The tab strip's and the cards' word for one running thing's ports.
-pub fn server_chip(palette: &Palette, port: u16) -> Div {
+/// The port a running thing serves on, which a click opens. `place` tells apart the chips of
+/// one port shown in several places at once.
+pub fn server_chip(palette: &Palette, place: &str, port: u16, cx: &mut Context<Shell>) -> gpui::Stateful<Div> {
+    let tint = palette.green();
     div()
+        .id(SharedString::from(format!("server-{place}-{port}")))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(pt(3.0))
         .px(pt(6.0))
         .py(px(1.0))
         .rounded_full()
-        .bg(palette.green().opacity(0.16))
+        .bg(tint.opacity(0.16))
+        .font_family(crate::terminal::FONT)
         .text_size(pt(11.0))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(palette.green())
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(tint)
         .child(format!(":{port}"))
+        .child(icon("open-out").size(pt(8.0)).text_color(tint))
+        .cursor_pointer()
+        .hover(move |style| style.bg(tint.opacity(0.28)))
+        .tip(palette, format!("Open http://localhost:{port}"))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            // The row under it opens its session; the chip is a way out of the app instead.
+            cx.stop_propagation();
+            this.run(Act::OpenUrl(format!("http://localhost:{port}")), window, cx)
+        }))
 }
