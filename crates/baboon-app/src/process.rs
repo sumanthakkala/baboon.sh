@@ -11,6 +11,7 @@ use crate::menu::MenuItem;
 use crate::shell::{Act, Shell};
 use crate::terminal::{Look, TerminalView};
 use crate::theme::{pt, Palette};
+use crate::tip::Tipped;
 use baboon_core::live::LiveItem;
 use baboon_core::models::Worktree;
 use baboon_core::panes::Page;
@@ -138,6 +139,55 @@ fn fact(palette: &Palette, name: &str, value: String, mono: bool) -> Div {
         .child(div().flex_1().min_w_0().when(mono, |this| this.font_family(crate::terminal::FONT).text_size(pt(12.0))).child(value))
 }
 
+/// The glyph a process goes by: a shell, something that serves, or a program.
+fn process_glyph(is_shell: bool, serves: bool) -> &'static str {
+    match (is_shell, serves) {
+        (true, _) => "terminal",
+        (_, true) => "globe",
+        _ => "gear",
+    }
+}
+
+/// What a process is called: a shell by its name, anything else by the command it was given.
+fn process_title(process: &WorktreeProcess) -> String {
+    if process.is_shell() {
+        format!("{} shell", process.name)
+    } else {
+        process.short_command()
+    }
+}
+
+/// What a process started, each under the one that started it and how far in. One whose parent
+/// is not among them stands at the edge.
+fn descent(own: i32, children: &[WorktreeProcess]) -> Vec<(usize, &WorktreeProcess)> {
+    fn under<'a>(
+        parent: i32,
+        depth: usize,
+        children: &'a [WorktreeProcess],
+        taken: &mut Vec<i32>,
+        out: &mut Vec<(usize, &'a WorktreeProcess)>,
+    ) {
+        for child in children.iter().filter(|child| child.parent_pid == parent) {
+            if !taken.contains(&child.pid) {
+                taken.push(child.pid);
+                out.push((depth, child));
+                under(child.pid, depth + 1, children, taken, out);
+            }
+        }
+    }
+    let (mut taken, mut out) = (Vec::new(), Vec::new());
+    under(own, 0, children, &mut taken, &mut out);
+    let known: Vec<i32> = children.iter().map(|child| child.pid).collect();
+    for child in children.iter().filter(|child| !known.contains(&child.parent_pid)) {
+        if !taken.contains(&child.pid) {
+            taken.push(child.pid);
+            out.push((0, child));
+            under(child.pid, 1, children, &mut taken, &mut out);
+        }
+    }
+    out
+}
+
 /// The page that says what a process is.
 pub fn page(shell: &Shell, pid: i32, worktrees: &[Worktree], cx: &mut Context<Shell>) -> AnyElement {
     let palette = &shell.palette;
@@ -177,51 +227,36 @@ pub fn page(shell: &Shell, pid: i32, worktrees: &[Worktree], cx: &mut Context<Sh
                 this.open_menu(window.mouse_position(), items, cx);
             },
         )));
-    let head = div()
-        .flex()
-        .items_center()
-        .gap(pt(12.0))
-        .w_full()
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .size(pt(38.0))
-                .rounded(pt(9.0))
-                .bg(palette.primary(0.07))
-                .child(icon("gear").size(pt(18.0)).text_color(palette.secondary())),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .gap(pt(2.0))
-                .child(div().truncate().text_size(pt(17.0)).font_weight(FontWeight::SEMIBOLD).child(process.name.clone()))
-                .child(div().text_size(pt(12.0)).text_color(palette.secondary()).child(format!(
-                    "pid {} · since {}",
-                    process.pid,
-                    crate::graph::ago(now, process.started_at as i64)
-                ))),
-        )
-        .child(buttons);
-    let mut body = div()
-        .id(SharedString::from(format!("process-{pid}")))
-        .flex()
-        .flex_col()
-        .gap(pt(12.0))
-        .size_full()
-        .overflow_y_scroll()
-        .p(pt(20.0))
-        .child(head);
     // What it listens on, each a link to the page it serves.
     let mut ports: Vec<u16> = process.listening_ports.clone();
     ports.extend(item.servers.iter().filter(|server| server.pid == pid).map(|server| server.port));
     ports.sort_unstable();
     ports.dedup();
+    let place = if item.terminal.is_some() { "in a terminal inside Baboon.sh" } else { "started from another window" };
+    let head = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(pt(12.0))
+        .w_full()
+        .children(crate::workbench::whose(shell, worktrees, &process.cwd, cx))
+        .child(icon(process_glyph(process.is_shell(), !ports.is_empty())).flex_none().size(pt(20.0)).text_color(palette.accent))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(pt(180.0))
+                .gap(pt(2.0))
+                .child(div().truncate().text_size(pt(17.0)).font_weight(FontWeight::SEMIBOLD).child(process_title(process)))
+                .child(div().text_size(pt(12.0)).text_color(palette.secondary()).child(format!(
+                    "pid {} · since {} · {place}",
+                    process.pid,
+                    crate::graph::since(now, process.started_at as i64)
+                ))),
+        )
+        .child(buttons);
+    let mut body = div().flex().flex_col().gap(pt(14.0)).w_full().max_w(pt(820.0)).p(pt(20.0)).child(head);
     if !ports.is_empty() {
         let mut links = div().flex().flex_wrap().gap(pt(8.0));
         for port in ports {
@@ -238,16 +273,24 @@ pub fn page(shell: &Shell, pid: i32, worktrees: &[Worktree], cx: &mut Context<Sh
     }
     body = body.child(
         section(palette, "Details")
-            .child(fact(palette, "Command", command, true))
+            .child(
+                div()
+                    .w_full()
+                    .p(pt(9.0))
+                    .rounded(pt(7.0))
+                    .bg(palette.primary(0.06))
+                    .font_family(crate::terminal::FONT)
+                    .text_size(pt(12.0))
+                    .child(command),
+            )
             .child(fact(palette, "Folder", process.cwd.clone(), true))
             .child(fact(palette, "Parent", format!("pid {}", process.parent_pid), true)),
     );
     // What it started, when the page is about the item's own process.
-    let children: Vec<&WorktreeProcess> =
-        if item.process.as_ref().is_some_and(|own| own.pid == pid) { item.children.iter().collect() } else { Vec::new() };
+    let children = if item.process.as_ref().is_some_and(|own| own.pid == pid) { descent(pid, &item.children) } else { Vec::new() };
     if !children.is_empty() {
         let mut list = section(palette, "Started by it");
-        for child in children {
+        for (depth, child) in children {
             let to = child.pid;
             list = list.child(
                 div()
@@ -256,12 +299,18 @@ pub fn page(shell: &Shell, pid: i32, worktrees: &[Worktree], cx: &mut Context<Sh
                     .items_center()
                     .gap(pt(8.0))
                     .w_full()
-                    .h(pt(24.0))
-                    .px(pt(6.0))
+                    .h(pt(26.0))
+                    .pl(pt(6.0 + depth.min(8) as f32 * 16.0))
+                    .pr(pt(6.0))
                     .rounded(pt(6.0))
                     .cursor_pointer()
                     .hover(|style| style.bg(palette.primary(0.07)))
-                    .child(icon("gear").size(pt(11.0)).text_color(palette.secondary()))
+                    .child(
+                        icon(process_glyph(child.is_shell(), !child.listening_ports.is_empty()))
+                            .flex_none()
+                            .size(pt(12.0))
+                            .text_color(palette.secondary()),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -271,6 +320,15 @@ pub fn page(shell: &Shell, pid: i32, worktrees: &[Worktree], cx: &mut Context<Sh
                             .text_size(pt(12.0))
                             .child(if child.arguments.is_empty() { child.name.clone() } else { child.arguments.join(" ") }),
                     )
+                    .children(child.listening_ports.iter().take(3).map(|port| {
+                        div()
+                            .flex_none()
+                            .font_family(crate::terminal::FONT)
+                            .text_size(pt(11.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(palette.green())
+                            .child(format!(":{port}"))
+                    }))
                     .child(div().flex_none().text_size(pt(11.0)).text_color(palette.tertiary()).child(format!("pid {to}")))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.run(Act::Open { page: Page::Process { pid: to }, beside: false }, window, cx)
@@ -279,7 +337,13 @@ pub fn page(shell: &Shell, pid: i32, worktrees: &[Worktree], cx: &mut Context<Sh
         }
         body = body.child(list);
     }
-    body.into_any_element()
+    let last = if item.terminal.is_some() {
+        "It runs in a terminal hosted here: closing that terminal ends it."
+    } else {
+        "It was started in another window. It can be watched and stopped from here, not typed to."
+    };
+    body = body.child(div().text_size(pt(12.0)).text_color(palette.tertiary()).child(last));
+    div().id(SharedString::from(format!("process-{pid}"))).size_full().overflow_y_scroll().child(body).into_any_element()
 }
 
 /// Why there is nothing to stream, in a title and a few sentences.
@@ -344,7 +408,7 @@ pub fn output_page(
         Some(rest) if !home.is_empty() => format!("~{rest}"),
         _ => file.clone(),
     };
-    const HEAD: f32 = 30.0;
+    const HEAD: f32 = crate::controls::HEAD;
     let zoom = shell.snapshot.zoom as f32;
     let look = Look::of(palette, zoom, window);
     let (columns, rows) = look.fit(width * zoom, (height - HEAD) * zoom);
@@ -354,18 +418,29 @@ pub fn output_page(
         .flex_col()
         .size_full()
         .child(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .w_full()
-                .h(pt(HEAD))
-                .px(pt(12.0))
-                .border_b_1()
-                .border_color(palette.primary(0.09))
-                .text_size(pt(11.5))
-                .text_color(palette.secondary())
-                .child(div().truncate().child(format!("Live from {shown} · read-only"))),
+            crate::controls::page_head(palette)
+                .overflow_hidden()
+                .child(icon("terminal").flex_none().size(pt(16.0)).text_color(palette.accent))
+                .child(
+                    crate::controls::head_titles(
+                        palette,
+                        found.map_or_else(|| "Output".to_string(), |(_, process)| process_title(process)),
+                        Some(format!("Live from {shown} · read-only").into()),
+                    )
+                    .flex_1(),
+                )
+                .child({
+                    let file = file.clone();
+                    crate::controls::icon_button(palette, "output-reveal", "folder", 13.0)
+                        .tip(palette, "Reveal this file in Finder")
+                        .on_click(cx.listener(move |this, _, window, cx| this.run(Act::RevealInFinder(file.clone()), window, cx)))
+                })
+                .child({
+                    let file = file.clone();
+                    crate::controls::icon_button(palette, "output-copy-path", "copy", 13.0)
+                        .tip(palette, "Copy this file's path")
+                        .on_click(cx.listener(move |this, _, window, cx| this.run(Act::CopyText(file.clone()), window, cx)))
+                }),
         )
         .child(div().flex_1().min_h_0().w_full().child(view.clone()))
         .into_any_element()
@@ -379,6 +454,35 @@ mod tests {
     fn a_files_line_feeds_return_the_carriage_once() {
         assert_eq!(for_terminal(b"one\ntwo\r\nthree\n\n"), b"one\r\ntwo\r\nthree\r\n\r\n");
         assert_eq!(for_terminal(b""), b"");
+    }
+
+    fn started(pid: i32, parent_pid: i32, name: &str, arguments: &[&str]) -> WorktreeProcess {
+        WorktreeProcess {
+            pid,
+            parent_pid,
+            name: name.into(),
+            executable: String::new(),
+            arguments: arguments.iter().map(|one| one.to_string()).collect(),
+            cwd: "/w/api".into(),
+            started_at: 0.0,
+            listening_ports: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn what_a_process_started_stands_under_what_started_it() {
+        let children = [started(4, 3, "esbuild", &[]), started(2, 1, "npm", &[]), started(3, 2, "node", &[]), started(9, 77, "stray", &[])];
+        let shape: Vec<(usize, i32)> = descent(1, &children).into_iter().map(|(depth, child)| (depth, child.pid)).collect();
+        assert_eq!(shape, [(0, 2), (1, 3), (2, 4), (0, 9)]);
+        // Two that name each other are left out of no loop: each is read once at most.
+        assert!(descent(1, &[started(5, 6, "a", &[]), started(6, 5, "b", &[])]).len() <= 2);
+    }
+
+    #[test]
+    fn a_process_is_named_and_marked_by_what_it_is() {
+        assert_eq!(process_title(&started(1, 0, "zsh", &["-zsh"])), "zsh shell");
+        assert_eq!(process_title(&started(1, 0, "node", &["node", "/w/api/bin/next", "dev"])), "next dev");
+        assert_eq!([process_glyph(true, true), process_glyph(false, true), process_glyph(false, false)], ["terminal", "globe", "gear"]);
     }
 
     #[test]

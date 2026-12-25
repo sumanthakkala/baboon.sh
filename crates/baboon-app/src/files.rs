@@ -6,14 +6,15 @@
 //! listed: a folder remembered open beneath a folded one is not read. A file is read under a
 //! generation, and what was read is published only when it differs from what is shown.
 
-use crate::changes::head_button;
-use crate::controls::empty_state;
+use crate::changes::choice;
+use crate::controls::{empty_state, pill_button};
 use crate::editor::{Colors, Editor, EditorEvent};
 use crate::icons::icon;
 use crate::input::{InputEvent, TextInput};
 use crate::markdown::{self, Block};
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
+use crate::tip::Tipped;
 use baboon_core::documents::{DocumentEdits, FilePreview, FilePreviewStore, PreviewKind};
 use baboon_core::files::{self, FileEntry};
 use baboon_core::panes::Page;
@@ -703,7 +704,10 @@ fn size_text(bytes: u64) -> String {
 }
 
 /// The file's page: a head that names it, then what it holds.
-pub fn page(shell: &Shell, path: &str, worktrees: &[baboon_core::models::Worktree], cx: &mut Context<Shell>) -> AnyElement {
+/// Under this the head keeps to glyphs, and leaves the count of lines out.
+const TIGHT: f32 = 620.0;
+
+pub fn page(shell: &Shell, path: &str, worktrees: &[baboon_core::models::Worktree], width: f32, cx: &mut Context<Shell>) -> AnyElement {
     let palette = &shell.palette;
     let name = path.rsplit('/').next().unwrap_or(path).to_string();
     let root = worktrees
@@ -711,28 +715,25 @@ pub fn page(shell: &Shell, path: &str, worktrees: &[baboon_core::models::Worktre
         .map(|worktree| worktree.path.as_str())
         .filter(|root| path.starts_with(&format!("{root}/")))
         .max_by_key(|root| root.len());
-    let folder = {
-        let within = root.map_or(path, |root| &path[root.len() + 1..]);
-        within.rsplit_once('/').map_or(String::new(), |(folder, _)| folder.to_string())
-    };
+    let within = root.map_or(path, |root| &path[root.len() + 1..]).to_string();
+    // What git says of the file, once its worktree's changes have been read.
+    let status = root
+        .and_then(|root| shell.changes.get(root))
+        .and_then(|state| state.list.as_ref())
+        .and_then(|list| list.files.iter().find(|file| file.path == within).map(|file| file.status));
+    let tight = width < TIGHT;
     let dirty = shell.files.edits.is_dirty(path);
-    let mut head = div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(pt(8.0))
-        .w_full()
-        .h(pt(38.0))
-        .px(pt(12.0))
-        .border_b_1()
-        .border_color(palette.primary(0.09))
-        .child(entry_icon(shell, &name, false, false, 13.0, false))
-        .child(div().flex_none().text_size(pt(13.0)).font_weight(FontWeight::SEMIBOLD).child(name.clone()))
+    let mut head = crate::controls::page_head(palette)
+        .overflow_hidden()
+        .children(crate::workbench::whose(shell, worktrees, path, cx))
+        .child(entry_icon(shell, &name, false, false, 18.0, false))
+        .child(crate::controls::head_titles(palette, name.clone(), Some(within).filter(|within| *within != name).map(SharedString::from)))
+        .children(status.map(|status| crate::changes::status_tag(palette, status)))
         // The editor's dot: this file has been typed into and not saved.
-        .children(dirty.then(|| div().flex_none().size(pt(8.0)).rounded_full().bg(palette.text())))
+        .children(dirty.then(|| div().flex_none().size(pt(8.0)).rounded_full().bg(palette.accent)))
         // Something has written the file since: saving will ask before it goes over that.
         .children(shell.changed_on_disk(path).then(|| icon("warning").flex_none().size(pt(12.0)).text_color(palette.orange())))
-        .child(div().flex_1().min_w_0().truncate().text_size(pt(12.0)).text_color(palette.secondary()).child(folder));
+        .child(div().flex_1());
 
     let Some(doc) = shell.files.docs.get(path) else {
         // A page restored with the window has nothing read yet: ask once, after this frame.
@@ -753,7 +754,7 @@ pub fn page(shell: &Shell, path: &str, worktrees: &[baboon_core::models::Worktre
     // A page is laid out from what was read; with unsaved source behind it, the source shows.
     let previewing = is_markdown && preview.allows_markdown_preview && !shell.files.as_source.contains(path) && !dirty;
     let editor = shell.files.editors.get(path).cloned();
-    if matches!(preview.kind, PreviewKind::Text { .. } | PreviewKind::Markdown) {
+    if !tight && matches!(preview.kind, PreviewKind::Text { .. } | PreviewKind::Markdown) {
         // What is on screen is counted: the editor's text when there is one.
         let (count, too_wide) = match &editor {
             Some(editor) => {
@@ -781,13 +782,16 @@ pub fn page(shell: &Shell, path: &str, worktrees: &[baboon_core::models::Worktre
     }
     if is_markdown {
         if preview.allows_markdown_preview {
-            for (wanted, id, title) in [(true, "file-mode-preview", "Preview"), (false, "file-mode-source", "Source")] {
+            let mut modes = crate::controls::segmented_well(palette);
+            for (wanted, id, title, glyph) in
+                [(true, "file-mode-preview", "Preview", "file-text"), (false, "file-mode-source", "Source", "code")]
+            {
                 let at = path.to_string();
-                head =
-                    head.child(head_button(palette, id, title, previewing == wanted).on_click(cx.listener(move |this, _, window, cx| {
-                        this.run(Act::ShowMarkdownSource { path: at.clone(), source: !wanted }, window, cx)
-                    })));
+                modes = modes.child(choice(palette, id, title, glyph, previewing == wanted, tight).on_click(cx.listener(
+                    move |this, _, window, cx| this.run(Act::ShowMarkdownSource { path: at.clone(), source: !wanted }, window, cx),
+                )));
             }
+            head = head.child(modes);
         } else {
             // Over the budget of what is laid out natively: say so rather than quietly differ.
             head = head
@@ -805,14 +809,31 @@ pub fn page(shell: &Shell, path: &str, worktrees: &[baboon_core::models::Worktre
         let (save, revert) = (path.to_string(), path.to_string());
         head = head
             .child(
-                head_button(palette, "file-save", "Save", true)
+                pill_button(palette, "file-save", None, "Save", true)
                     .on_click(cx.listener(move |this, _, window, cx| this.run(Act::SaveFile(Some(save.clone())), window, cx))),
             )
             .child(
-                head_button(palette, "file-revert", "Revert", false)
+                pill_button(palette, "file-revert", None, "Revert", false)
                     .on_click(cx.listener(move |this, _, window, cx| this.run(Act::RevertFile(revert.clone()), window, cx))),
             );
     }
+    if !matches!(preview.kind, PreviewKind::Missing(_)) {
+        let at = path.to_string();
+        head = head.child(
+            pill_button(palette, "file-open-cursor", Some("window"), if tight { "" } else { "Open in Cursor" }, false)
+                .tip(palette, "Open this file in Cursor")
+                .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenFileInCursor(at.clone()), window, cx))),
+        );
+    }
+    let (at, base) = (path.to_string(), root.map(str::to_string));
+    head = head.child(
+        crate::controls::icon_button(palette, "file-more", "more", 14.0)
+            .tip(palette, "More: reveal this file in Finder, copy its path")
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let items = crate::pod_menu::finder(&at, base.as_deref());
+                this.open_menu(window.mouse_position(), items, cx);
+            })),
+    );
     // A save that found the file written since it was opened asks here, on its page.
     let conflict = shell.files.conflict.as_ref().filter(|conflict| conflict.path == path).map(|_| {
         let over = path.to_string();
@@ -841,11 +862,11 @@ pub fn page(shell: &Shell, path: &str, worktrees: &[baboon_core::models::Worktre
                     )),
             )
             .child(
-                head_button(palette, "file-save-anyway", "Save Anyway", true)
+                pill_button(palette, "file-save-anyway", None, "Save Anyway", true)
                     .on_click(cx.listener(move |this, _, window, cx| this.run(Act::SaveAnyway(over.clone()), window, cx))),
             )
             .child(
-                head_button(palette, "file-conflict-cancel", "Cancel", false)
+                pill_button(palette, "file-conflict-cancel", None, "Cancel", false)
                     .on_click(cx.listener(|this, _, window, cx| this.run(Act::DismissConflict, window, cx))),
             )
     });
@@ -890,16 +911,20 @@ pub fn page(shell: &Shell, path: &str, worktrees: &[baboon_core::models::Worktre
                 .flex()
                 .size_full()
                 .justify_center()
-                .text_size(pt(13.5))
-                .line_height(pt(21.0))
+                .text_size(pt(markdown::DOCUMENT))
+                .line_height(pt(23.0))
                 .child(
                     list(doc.list.clone(), move |index, _, _| {
-                        div().w_full().px(pt(28.0)).child(markdown::block_in(&palette, &blocks[index], &within, index)).into_any_element()
+                        div()
+                            .w_full()
+                            .px(pt(32.0))
+                            .child(markdown::document_block_in(&palette, &blocks[index], &within, index))
+                            .into_any_element()
                     })
                     // A centred reading column, as wide as a page reads well.
-                    .max_w(pt(860.0))
+                    .max_w(pt(880.0))
                     .size_full()
-                    .py(pt(14.0)),
+                    .py(pt(24.0)),
                 )
                 .into_any_element()
         }

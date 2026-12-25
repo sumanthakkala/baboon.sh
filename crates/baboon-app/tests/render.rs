@@ -1175,8 +1175,8 @@ fn a_terminal_draws_what_the_program_printed_in_both_grounds() {
         });
         assert_eq!(frame.row_text(4), "\u{23fa} I'll look at how the session is refreshed.");
         assert_eq!(frame.cursor.map(|cursor| (cursor.0, cursor.1)), Some((3, 14)), "the cursor sits in the prompt box");
-        // 1109 by 610 points of pane under the heads, the strip and the face bar, in 12.5-point Menlo, the padding off.
-        assert_eq!(size, (145, 36), "the screen is fitted to its pane");
+        // 1109 by 567 points of pane under the heads, the strip and the face bar, in 12.5-point Menlo, the padding off.
+        assert_eq!(size, (145, 33), "the screen is fitted to its pane");
         window.picture(name);
     }
 }

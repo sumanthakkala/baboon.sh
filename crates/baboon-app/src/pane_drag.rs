@@ -220,16 +220,16 @@ pub fn highlight(palette: &Palette, zone: DropZone, width: f32, height: f32) -> 
             .top(pt(rect.y as f32))
             .w(pt(rect.width as f32))
             .h(pt(rect.height as f32))
-            .rounded(pt(if zone == DropZone::Center { 8.0 } else { 0.0 }))
+            .rounded(pt(6.0))
             .bg(palette.accent.opacity(0.16))
-            .border_1()
-            .border_color(palette.accent.opacity(0.6)),
+            .border(px(1.5))
+            .border_color(palette.accent.opacity(0.75)),
     )
 }
 
 /// The mark in a strip where a dropped tab would go: a bar on a tab's leading edge.
 pub fn insertion_bar(palette: &Palette) -> gpui::Div {
-    div().absolute().top_0().bottom_0().left_0().w(px(2.0)).bg(palette.accent)
+    div().absolute().top(pt(4.0)).bottom(pt(4.0)).left_0().w(px(2.0)).rounded_full().bg(palette.accent)
 }
 
 #[cfg(test)]

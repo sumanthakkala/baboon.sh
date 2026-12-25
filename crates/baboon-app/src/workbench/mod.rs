@@ -9,10 +9,11 @@ pub mod sidebar;
 use crate::shell::Shell;
 use crate::store::Snapshot;
 use crate::theme::pt;
+use crate::tip::Tipped;
 use baboon_core::live::LiveItem;
 use baboon_core::models::Worktree;
 use baboon_core::panes::{Page, Target};
-use gpui::{div, prelude::*, Context, Div, Window};
+use gpui::{div, prelude::*, Context, Div, MouseButton, SharedString, Stateful, Window};
 
 /// The worktrees a tab is about: a pod's members, or the one folder.
 pub fn worktrees(snapshot: &Snapshot, target: &Target) -> Vec<Worktree> {
@@ -105,6 +106,39 @@ pub fn tab_detail(snapshot: &Snapshot, worktrees: &[Worktree], page: &Page, stri
     tab_worktree(snapshot, worktrees, page).map(|worktree| worktree.repo_name.clone())
 }
 
+/// Which of a tab's repositories holds a path, by its place among them: the place is what gives
+/// a repository its colour, so it is read from the page's own tab and not from the one in front.
+pub fn holder(worktrees: &[Worktree], path: &str) -> Option<usize> {
+    worktrees
+        .iter()
+        .enumerate()
+        .filter(|(_, worktree)| path == worktree.path || path.starts_with(&format!("{}/", worktree.path)))
+        .max_by_key(|(_, worktree)| worktree.path.len())
+        .map(|(index, _)| index)
+}
+
+/// Whose page this is, at the start of its head: the repository's bar and name in its colour.
+/// A right-click opens the repository's own menu, from whatever page is up. Nothing for a path
+/// outside the tab.
+pub fn whose(shell: &Shell, worktrees: &[Worktree], path: &str, cx: &mut Context<Shell>) -> Option<Stateful<Div>> {
+    let index = holder(worktrees, path)?;
+    let worktree = worktrees[index].clone();
+    let tint = crate::theme::hex(baboon_core::overview::tint(index));
+    Some(
+        crate::controls::swatch(worktree.repo_name.clone(), tint)
+            .id(SharedString::from(format!("whose-{path}")))
+            .tip(&shell.palette, format!("{}\nRight-click for this repository's menu", worktree.path))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| {
+                    let items = crate::pod_menu::worktree(this, &worktree);
+                    this.open_menu(window.mouse_position(), items, cx);
+                    cx.stop_propagation();
+                }),
+            ),
+    )
+}
+
 /// What a page is called on its tab.
 pub fn page_title(snapshot: &Snapshot, worktrees: &[Worktree], page: &Page) -> String {
     page.title(|page| match page {
@@ -171,6 +205,16 @@ mod tab_tests {
             is_prunable: false,
             is_repository: true,
         }
+    }
+
+    #[test]
+    fn a_page_belongs_to_the_innermost_repository_that_holds_its_path() {
+        let nested = [worktree("api", "/w/api"), worktree("web", "/w/api/web"), worktree("docs", "/w/docs")];
+        assert_eq!(holder(&nested, "/w/api"), Some(0));
+        assert_eq!(holder(&nested, "/w/api/web/src/index.ts"), Some(1));
+        assert_eq!(holder(&nested, "/w/docs/README.md"), Some(2));
+        // A folder that only starts with the same letters is another folder.
+        assert_eq!(holder(&nested, "/w/docs-old/README.md"), None);
     }
 
     #[test]

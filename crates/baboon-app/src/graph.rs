@@ -4,7 +4,7 @@
 //! The history is read off the interface's thread under a generation, a page of commits at a
 //! time; rows are drawn only where they are on screen.
 
-use crate::changes::{diff_rows, head_button, status_tint, OpenGap, Shown};
+use crate::changes::{choice, diff_rows, line_counts, path_line, status_tag, OpenGap, Shown};
 use crate::controls::empty_state;
 use crate::icons::icon;
 use crate::shell::{Act, Shell};
@@ -206,13 +206,30 @@ pub fn ago(now: i64, then: i64) -> String {
     }
 }
 
+/// The same as it is read in a sentence of its own: "7h ago", and "now" for the last minute.
+pub fn since(now: i64, then: i64) -> String {
+    match ago(now, then) {
+        said if said == "now" => said,
+        said => format!("{said} ago"),
+    }
+}
+
+/// A commit's date in full, for the head over its files.
+fn full_date(seconds: i64) -> String {
+    let iso = baboon_core::time::from_unix(seconds);
+    format!("{} {} UTC", &iso[..10], &iso[11..16])
+}
+
 fn lane_tint(lane: usize) -> Hsla {
     let hex = u32::from_str_radix(history::lane_color(lane as i64), 16).unwrap_or(0x4C8DFF);
     gpui::rgb(hex).into()
 }
 
 /// The lanes of one row: lines through it, into its commit and out of it, and the commit's dot.
-fn lanes(row: &GraphRow, widest: usize, is_head: bool, ground: Hsla) -> impl IntoElement {
+/// The lines of one row and its commit's dot: filled for a commit, open for a merge, with a ring
+/// round the one checked out.
+fn lanes(row: &GraphRow, widest: usize, is_head: bool) -> impl IntoElement {
+    let is_merge = row.commit.is_merge();
     let (column, through, into, out, count) =
         (row.column, row.pass_through.clone(), row.into_node.clone(), row.out_of_node.clone(), widest);
     canvas(
@@ -222,7 +239,7 @@ fn lanes(row: &GraphRow, widest: usize, is_head: bool, ground: Hsla) -> impl Int
             let x = |lane: usize| bounds.origin.x + px((lane as f32 + 0.5) * LANE * scale + 4.0 * scale);
             let (top, middle, bottom) = (bounds.origin.y, bounds.origin.y + bounds.size.height / 2.0, bounds.origin.y + bounds.size.height);
             let mut line = |from: (gpui::Pixels, gpui::Pixels), to: (gpui::Pixels, gpui::Pixels), lane: usize| {
-                let mut path = PathBuilder::stroke(px(1.6 * scale));
+                let mut path = PathBuilder::stroke(px(2.0 * scale));
                 path.move_to(point(from.0, from.1));
                 if from.0 == to.0 {
                     path.line_to(point(to.0, to.1));
@@ -244,14 +261,19 @@ fn lanes(row: &GraphRow, widest: usize, is_head: bool, ground: Hsla) -> impl Int
             for lane in &out {
                 line((x(column), middle), (x(*lane), bottom), *lane);
             }
-            let radius = px(if is_head { 5.0 } else { 4.0 } * scale);
-            let dot = gpui::Bounds::new(point(x(column) - radius, middle - radius), gpui::size(radius * 2.0, radius * 2.0));
-            window.paint_quad(gpui::fill(dot, lane_tint(column)).corner_radii(radius));
+            let tint = lane_tint(column);
+            let mut round = |radius: f32, fill: Hsla, edge: f32| {
+                let radius = px(radius * scale);
+                let bounds = gpui::Bounds::new(point(x(column) - radius, middle - radius), gpui::size(radius * 2.0, radius * 2.0));
+                window.paint_quad(gpui::quad(bounds, radius, fill, px(edge * scale), tint, gpui::BorderStyle::Solid));
+            };
+            if is_merge {
+                round(5.0, gpui::white().opacity(0.9), 2.0);
+            } else {
+                round(4.5, tint, 0.0);
+            }
             if is_head {
-                // The checked-out commit is a ring.
-                let inner = radius - px(2.0 * scale);
-                let hole = gpui::Bounds::new(point(x(column) - inner, middle - inner), gpui::size(inner * 2.0, inner * 2.0));
-                window.paint_quad(gpui::fill(hole, ground).corner_radii(inner));
+                round(7.5, gpui::transparent_black(), 1.5);
             }
         },
     )
@@ -260,38 +282,76 @@ fn lanes(row: &GraphRow, widest: usize, is_head: bool, ground: Hsla) -> impl Int
     .flex_none()
 }
 
-fn ref_chip(palette: &Palette, one: &Ref) -> Div {
-    let tint = match one.kind {
-        RefKind::Head => palette.accent,
-        RefKind::Local => palette.green(),
-        RefKind::Remote => palette.blue(),
-        RefKind::Tag => palette.yellow(),
-    };
+/// A ref's glyph, its colour, and what it is in words.
+fn ref_kind(palette: &Palette, kind: RefKind) -> (&'static str, Hsla, &'static str) {
+    match kind {
+        RefKind::Local => ("branch", palette.blue(), "Branch"),
+        RefKind::Remote => ("cloud", palette.teal(), "Remote branch"),
+        RefKind::Tag => ("bookmark", palette.orange(), "Tag"),
+        RefKind::Head => ("location", palette.green(), "Checked out, on no branch"),
+    }
+}
+
+fn ref_chip(palette: &Palette, one: &Ref) -> gpui::Stateful<Div> {
+    let (glyph, tint, kind) = ref_kind(palette, one.kind);
+    let help = format!("{kind}: {}{}", one.name, if one.is_head { " (checked out)" } else { "" });
     div()
+        .id(SharedString::from(format!("ref-{kind}-{}", one.name)))
+        .flex()
         .flex_none()
+        .items_center()
+        .gap(pt(4.0))
         .max_w(pt(170.0))
-        .truncate()
         .px(pt(6.0))
-        .rounded(pt(4.0))
-        .bg(tint.opacity(0.16))
+        .py(pt(1.0))
+        .rounded_full()
+        .bg(tint.opacity(if one.is_head { 0.28 } else { 0.16 }))
         .border_1()
-        .border_color(tint.opacity(if one.is_head { 0.7 } else { 0.3 }))
+        .border_color(if one.is_head { tint.opacity(0.8) } else { gpui::transparent_black() })
         .text_size(pt(10.5))
         .font_weight(if one.is_head { FontWeight::BOLD } else { FontWeight::SEMIBOLD })
         .text_color(tint)
-        .child(one.name.clone())
+        .child(icon(glyph).flex_none().size(pt(9.0)).text_color(tint))
+        .child(div().min_w_0().truncate().child(one.name.clone()))
+        .tip(palette, help)
 }
 
 fn file_name(path: &str) -> (&str, &str) {
     path.rsplit_once('/').map_or((path, ""), |(folder, name)| (name, folder))
 }
 
-/// The graph's page for one worktree.
+/// The line under the page's name: how much was read, and of what.
+pub fn graph_line(history: &CommitHistory) -> String {
+    let count = history.commits.len();
+    let count = format!(
+        "{count}{} commit{}",
+        if history.may_have_more { "+" } else { "" },
+        if count == 1 && !history.may_have_more { "" } else { "s" }
+    );
+    let branch = history.commits.iter().flat_map(|commit| &commit.refs).find(|one| one.is_head).map(|one| one.name.as_str());
+    match (history.scope, branch, &history.base) {
+        (Scope::All, ..) => format!("{count} · every branch"),
+        (Scope::Branch, Some(branch), Some(base)) => format!("{count} · {branch} against {base}"),
+        (Scope::Branch, Some(branch), None) => format!("{count} · {branch}"),
+        (Scope::Branch, None, _) => count,
+    }
+}
+
 /// Under this the page is too narrow for the commits and a commit side by side: the commit
 /// goes under the list instead.
 pub const WIDE: f32 = 720.0;
+/// Under this the head's switch keeps to glyphs.
+const TIGHT: f32 = 520.0;
 
-pub fn page(shell: &Shell, path: &str, width: f32, height: f32, cx: &mut Context<Shell>) -> AnyElement {
+/// The graph's page for one worktree.
+pub fn page(
+    shell: &Shell,
+    path: &str,
+    worktrees: &[baboon_core::models::Worktree],
+    width: f32,
+    height: f32,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
     let palette = &shell.palette;
     let weak: WeakEntity<Shell> = cx.entity().downgrade();
     let Some(graph) = shell.graphs.get(path) else {
@@ -302,29 +362,22 @@ pub fn page(shell: &Shell, path: &str, width: f32, height: f32, cx: &mut Context
         });
         return empty_state(palette, "graph", "Commit Graph", "Reading the history…", None).size_full().into_any_element();
     };
-    let mut head = div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(pt(8.0))
-        .w_full()
-        .h(pt(38.0))
-        .px(pt(12.0))
-        .border_b_1()
-        .border_color(palette.primary(0.09))
-        .child(icon("graph").size(pt(13.0)).text_color(palette.purple()))
-        .child(div().flex_none().text_size(pt(13.0)).font_weight(FontWeight::SEMIBOLD).child("Commit Graph"))
-        .child(div().flex_1().min_w_0().truncate().text_size(pt(12.0)).text_color(palette.secondary()).child(match &graph.history {
-            Some(history) => format!("{} commits{}", history.commits.len(), if history.may_have_more { ", more below" } else { "" }),
-            None => String::new(),
-        }));
-    for (scope, id) in [(Scope::Branch, "graph-scope-branch"), (Scope::All, "graph-scope-all")] {
+    let said = graph.history.as_ref().filter(|history| history.error.is_none()).map(|history| SharedString::from(graph_line(history)));
+    let head = crate::controls::page_head(palette)
+        .overflow_hidden()
+        .children(crate::workbench::whose(shell, worktrees, path, cx))
+        .child(icon("graph").flex_none().size(pt(16.0)).text_color(palette.purple()))
+        .child(crate::controls::head_titles(palette, "Commit Graph", said).flex_1());
+    let mut scopes = crate::controls::segmented_well(palette);
+    for (scope, id, glyph) in [(Scope::Branch, "graph-scope-branch", "branch"), (Scope::All, "graph-scope-all", "graph")] {
         let at = path.to_string();
-        head = head.child(
-            head_button(palette, id, scope.title(), graph.scope == scope)
-                .on_click(cx.listener(move |this, _, window, cx| this.run(Act::SetGraphScope { path: at.clone(), scope }, window, cx))),
-        );
+        scopes =
+            scopes
+                .child(choice(palette, id, scope.title(), glyph, graph.scope == scope, width < TIGHT).on_click(
+                    cx.listener(move |this, _, window, cx| this.run(Act::SetGraphScope { path: at.clone(), scope }, window, cx)),
+                ));
     }
+    let head = head.child(scopes);
     let Some(history) = graph.history.clone() else {
         return div()
             .flex()
@@ -354,6 +407,13 @@ pub fn page(shell: &Shell, path: &str, width: f32, height: f32, cx: &mut Context
     }
 
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs() as i64);
+    // Wide enough, the commits keep a column whose width drags and the commit picked stands
+    // beside them; narrower, the list keeps the upper part and the commit takes the rest.
+    let wide = width >= WIDE;
+    let list_width = shell.split_width(crate::splits::Split::Graph, width);
+    // A short row keeps what was done and when; who and which are in its tooltip.
+    let room = if wide { list_width } else { width };
+    let (names, hashes) = (room >= 400.0, room >= 340.0);
     let rows = {
         let (history, palette, at, weak) = (history.clone(), palette.clone(), path.to_string(), weak.clone());
         let selected = graph.selected.clone();
@@ -388,8 +448,6 @@ pub fn page(shell: &Shell, path: &str, width: f32, height: f32, cx: &mut Context
                     let picked = selected.as_deref() == Some(commit.hash.as_str());
                     let is_head = history.head.as_deref() == Some(commit.hash.as_str());
                     let hash = commit.hash.clone();
-                    // The checked-out commit's ring is cut with the ground's own tone.
-                    let ground = if palette.dark { gpui::black() } else { gpui::white() };
                     div()
                         .id(SharedString::from(format!("commit-{}", commit.hash)))
                         .flex()
@@ -398,10 +456,11 @@ pub fn page(shell: &Shell, path: &str, width: f32, height: f32, cx: &mut Context
                         .w_full()
                         .h(pt(ROW))
                         .pr(pt(12.0))
+                        .rounded(pt(6.0))
                         .cursor_pointer()
-                        .when(picked, |this| this.bg(palette.accent.opacity(0.16)))
+                        .when(picked, |this| this.bg(crate::controls::selection(&palette)))
                         .when(!picked, |this| this.hover(|style| style.bg(palette.primary(0.06))))
-                        .child(lanes(row, widest, is_head, ground))
+                        .child(lanes(row, widest, is_head))
                         .children(commit.refs.iter().take(4).map(|one| ref_chip(&palette, one)))
                         .when(commit.refs.len() > 4, |this| {
                             this.child(
@@ -421,32 +480,32 @@ pub fn page(shell: &Shell, path: &str, width: f32, height: f32, cx: &mut Context
                                 .font_weight(if picked { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
                                 .child(commit.subject.clone()),
                         )
-                        .child(
+                        .children(names.then(|| {
                             div()
                                 .flex_none()
                                 .max_w(pt(130.0))
                                 .truncate()
                                 .text_size(pt(12.0))
                                 .text_color(palette.secondary())
-                                .child(commit.author.clone()),
-                        )
+                                .child(commit.author.clone())
+                        }))
                         .child(
                             div()
                                 .flex_none()
-                                .w(pt(34.0))
+                                .w(pt(56.0))
                                 .text_right()
                                 .text_size(pt(11.5))
-                                .text_color(palette.tertiary())
-                                .child(ago(now, commit.date)),
+                                .text_color(palette.secondary())
+                                .child(since(now, commit.date)),
                         )
-                        .child(
+                        .children(hashes.then(|| {
                             div()
                                 .flex_none()
                                 .font_family(crate::terminal::FONT)
                                 .text_size(pt(11.0))
-                                .text_color(palette.tertiary())
-                                .child(commit.short()),
-                        )
+                                .text_color(palette.secondary())
+                                .child(commit.short())
+                        }))
                         .on_click({
                             let weak = weak.clone();
                             move |_, window, cx| {
@@ -470,10 +529,6 @@ pub fn page(shell: &Shell, path: &str, width: f32, height: f32, cx: &mut Context
         .size_full()
     };
 
-    // Wide enough, the commits keep a column whose width drags and the commit picked stands
-    // beside them; narrower, the list keeps the upper part and the commit takes the rest.
-    let wide = width >= WIDE;
-    let list_width = shell.split_width(crate::splits::Split::Graph, width);
     let Some(commit) = graph.selected.as_ref().and_then(|hash| history.commits.iter().find(|commit| &commit.hash == hash)) else {
         if !wide {
             return div().flex().flex_col().size_full().child(head).child(div().flex_1().min_h_0().w_full().child(rows)).into_any_element();
@@ -499,10 +554,11 @@ pub fn page(shell: &Shell, path: &str, width: f32, height: f32, cx: &mut Context
             )
             .into_any_element();
     };
-    let upper = ((height - 38.0) * 0.42).max(120.0);
-    let diff_width = if wide { width - list_width - 1.0 } else { width - 270.0 };
+    let files_width = (width * 0.45).min(270.0);
+    let upper = ((height - crate::controls::HEAD) * 0.42).max(120.0);
+    let diff_width = if wide { width - list_width - 1.0 } else { width - files_width };
     let side_by_side = graph.side_by_side.unwrap_or(diff_width >= 760.0);
-    let mut facts = vec![commit.author.clone(), format!("{} ago", ago(now, commit.date)).replace("now ago", "just now")];
+    let mut facts = vec![commit.author.clone(), format!("{} ({})", since(now, commit.date), full_date(commit.date))];
     if commit.is_merge() {
         facts.push(format!(
             "merge of {}",
@@ -527,9 +583,18 @@ pub fn page(shell: &Shell, path: &str, width: f32, height: f32, cx: &mut Context
                 .gap(pt(8.0))
                 .text_size(pt(11.5))
                 .text_color(palette.secondary())
-                .child(div().font_family(crate::terminal::FONT).text_color(palette.accent).child(commit.short()))
-                .child(facts.join(" · ")),
-        );
+                .child(div().flex_none().font_family(crate::terminal::FONT).text_color(palette.accent).child(commit.short()))
+                .child({
+                    let hash = commit.hash.clone();
+                    crate::controls::icon_button(palette, "commit-copy-hash", "copy", 11.0)
+                        .tip(palette, "Copy the full hash")
+                        .on_click(cx.listener(move |this, _, window, cx| this.run(Act::CopyText(hash.clone()), window, cx)))
+                })
+                .child(div().min_w_0().truncate().child(facts.join(" · "))),
+        )
+        .when(!commit.refs.is_empty(), |this| {
+            this.child(div().flex().flex_wrap().gap(pt(5.0)).pt(pt(2.0)).children(commit.refs.iter().map(|one| ref_chip(palette, one))))
+        });
     let files: AnyElement = match &graph.files {
         None => div().p(pt(10.0)).text_size(pt(12.0)).text_color(palette.tertiary()).child("Reading…").into_any_element(),
         Some(files) if files.is_empty() => {
@@ -549,21 +614,13 @@ pub fn page(shell: &Shell, path: &str, width: f32, height: f32, cx: &mut Context
                         .items_center()
                         .gap(pt(7.0))
                         .w_full()
-                        .h(pt(24.0))
+                        .h(pt(26.0))
                         .px(pt(8.0))
-                        .rounded(pt(6.0))
+                        .rounded(pt(7.0))
                         .cursor_pointer()
-                        .when(picked, |this| this.bg(palette.accent.opacity(0.16)))
+                        .when(picked, |this| this.bg(crate::controls::selection(palette)))
                         .when(!picked, |this| this.hover(|style| style.bg(palette.primary(0.07))))
-                        .child(
-                            div()
-                                .flex_none()
-                                .w(pt(12.0))
-                                .text_size(pt(11.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(status_tint(palette, file.status))
-                                .child(file.status.letter()),
-                        )
+                        .child(status_tag(palette, file.status))
                         .child(
                             div()
                                 .flex_none()
@@ -652,20 +709,23 @@ pub fn page(shell: &Shell, path: &str, width: f32, height: f32, cx: &mut Context
         .items_center()
         .gap(pt(8.0))
         .w_full()
-        .h(pt(30.0))
+        .h(pt(40.0))
         .px(pt(14.0))
         .child(div().flex_none().text_size(pt(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(palette.secondary()).child("FILES"))
         .child(div().flex_1().text_size(pt(11.0)).text_color(palette.secondary()).child(match &graph.files {
             Some(_) => count.to_string(),
             None => "…".to_string(),
         }));
-    for (wanted, id, title) in [(false, "graph-view-unified", "Inline"), (true, "graph-view-split", "Side by Side")] {
+    let mut views = crate::controls::segmented_well(palette);
+    for (wanted, id, title, glyph) in
+        [(false, "graph-view-unified", "Inline", "list-indent"), (true, "graph-view-split", "Side by Side", "split-right")]
+    {
         let at = path.to_string();
-        files_head =
-            files_head.child(head_button(palette, id, title, side_by_side == wanted).on_click(cx.listener(move |this, _, window, cx| {
-                this.run(Act::SetGraphSideBySide { path: at.clone(), side_by_side: wanted }, window, cx)
-            })));
+        views = views.child(choice(palette, id, title, glyph, side_by_side == wanted, width < TIGHT).on_click(cx.listener(
+            move |this, _, window, cx| this.run(Act::SetGraphSideBySide { path: at.clone(), side_by_side: wanted }, window, cx),
+        )));
     }
+    files_head = files_head.child(views);
     if wide {
         // The file whose diff shows, named over it.
         let named = graph.picked.as_ref().map(|file| {
@@ -675,39 +735,26 @@ pub fn page(shell: &Shell, path: &str, width: f32, height: f32, cx: &mut Context
                 .items_center()
                 .gap(pt(8.0))
                 .w_full()
-                .h(pt(28.0))
+                .h(pt(34.0))
                 .px(pt(14.0))
+                .overflow_hidden()
                 .border_y_1()
                 .border_color(palette.primary(0.1))
-                .child(
+                .child(status_tag(palette, file.status))
+                .child(path_line(palette, &file.path))
+                .children(file.previous_path.as_ref().map(|from| {
                     div()
-                        .flex_none()
-                        .text_size(pt(11.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(status_tint(palette, file.status))
-                        .child(file.status.letter()),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .max_w_full()
+                        .min_w_0()
                         .truncate()
                         .text_size(pt(11.5))
                         .font_family(crate::terminal::FONT)
-                        .child(file.path.clone()),
-                )
-                .children(file.previous_path.as_ref().map(|from| {
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(pt(10.5))
-                        .font_family(crate::terminal::FONT)
-                        .text_color(palette.tertiary())
+                        .text_color(palette.secondary())
                         .child(format!("← {from}"))
                 }))
+                .child(div().flex_1())
+                .children(graph.shown.as_ref().map(|shown| line_counts(palette, shown.added, shown.removed)))
         });
-        let listed = (count.max(1) as f32 * 26.0 + 12.0).min(240.0);
+        let listed = (count.max(1) as f32 * 26.0 + 10.0).min(240.0);
         return div()
             .flex()
             .flex_col()
@@ -751,7 +798,7 @@ pub fn page(shell: &Shell, path: &str, width: f32, height: f32, cx: &mut Context
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .child(div().flex_none().w(pt(270.0)).h_full().border_r_1().border_color(palette.primary(0.1)).child(files))
+                .child(div().flex_none().w(pt(files_width)).h_full().border_r_1().border_color(palette.primary(0.1)).child(files))
                 .child(div().flex_1().min_w_0().h_full().overflow_hidden().child(diff)),
         )
         .into_any_element()
@@ -767,6 +814,50 @@ mod tests {
         let said: Vec<String> =
             [5, 90, 7_200, 3 * 86_400, 15 * 86_400, 70 * 86_400, 800 * 86_400, -40].iter().map(|seconds| ago(now, now - seconds)).collect();
         assert_eq!(said, ["now", "1m", "2h", "3d", "2w", "2mo", "2y", "now"]);
+    }
+
+    #[test]
+    fn a_row_says_ago_only_of_a_time_that_has_passed() {
+        assert_eq!(since(1_000, 990), "now");
+        assert_eq!(since(1_800_000_000, 1_800_000_000 - 7 * 3_600), "7h ago");
+        assert_eq!(full_date(1_790_563_312), "2026-09-28 02:41 UTC");
+    }
+
+    #[test]
+    fn the_line_under_the_graph_names_the_branch_and_what_it_left() {
+        let head = Ref { name: "acme-7".into(), kind: RefKind::Local, is_head: true };
+        let commit = history::Commit {
+            hash: "a1".into(),
+            parents: Vec::new(),
+            author: "Ada".into(),
+            date: 0,
+            refs: vec![head],
+            subject: "First".into(),
+        };
+        let mut read = CommitHistory {
+            scope: Scope::Branch,
+            commits: vec![commit],
+            rows: Vec::new(),
+            head: None,
+            base: Some("origin/main".into()),
+            may_have_more: false,
+            error: None,
+        };
+        assert_eq!(graph_line(&read), "1 commit · acme-7 against origin/main");
+        read.commits[0].refs.clear();
+        assert_eq!(graph_line(&read), "1 commit");
+        read.scope = Scope::All;
+        read.may_have_more = true;
+        assert_eq!(graph_line(&read), "1+ commits · every branch");
+    }
+
+    #[test]
+    fn each_kind_of_ref_has_its_own_glyph_and_colour() {
+        let palette = Palette::standard();
+        let kinds = [RefKind::Local, RefKind::Remote, RefKind::Tag, RefKind::Head].map(|kind| ref_kind(&palette, kind));
+        for (index, one) in kinds.iter().enumerate() {
+            assert!(kinds[index + 1..].iter().all(|other| other.0 != one.0 && other.1 != one.1), "{}", one.2);
+        }
     }
 
     #[test]

@@ -15,7 +15,7 @@ use crate::tip::Tipped;
 use baboon_core::changes::{self, ChangeScope, ChangedFile, DiffSide, FileDiff, Line, LineKind, SideBySideRow, Status, WorktreeChanges};
 use baboon_core::diff_fold::{self, Item};
 use baboon_core::syntax::{Language, Span, State};
-use gpui::{div, prelude::*, uniform_list, AnyElement, Context, Div, Entity, FontWeight, Hsla, SharedString, WeakEntity};
+use gpui::{div, prelude::*, uniform_list, AnyElement, Context, Div, Entity, Focusable, FontWeight, Hsla, SharedString, WeakEntity};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -818,23 +818,110 @@ fn overview(
     )
 }
 
-pub(crate) fn head_button(palette: &Palette, id: &str, title: &str, selected: bool) -> gpui::Stateful<Div> {
+/// One choice of a head's switch: its word, or its glyph where the head is short of room.
+pub(crate) fn choice(
+    palette: &Palette,
+    id: &str,
+    title: &'static str,
+    glyph: &'static str,
+    selected: bool,
+    tight: bool,
+) -> gpui::Stateful<Div> {
+    let segment =
+        crate::controls::Segment { id: SharedString::from(id.to_string()), title: title.into(), icon: tight.then_some(glyph), selected };
+    crate::controls::segment(palette, &segment, tight, 22.0).text_size(pt(12.0)).when(tight, |this| this.tip(palette, title))
+}
+
+/// What a head's button does something with, said in its colour: quiet, or red for what cannot
+/// be taken back. Its words go when the head is short of room; the tooltip keeps them.
+pub(crate) fn action(palette: &Palette, id: &str, glyph: &'static str, title: &'static str, ink: Hsla, tight: bool) -> gpui::Stateful<Div> {
     div()
         .id(SharedString::from(id.to_string()))
         .flex()
+        .flex_none()
         .items_center()
-        .h(pt(22.0))
-        .px(pt(9.0))
-        .rounded(pt(6.0))
+        .gap(pt(5.0))
+        .h(pt(24.0))
+        .px(pt(if tight { 6.0 } else { 9.0 }))
+        .rounded(pt(7.0))
+        .bg(palette.primary(0.06))
+        .border_1()
+        .border_color(palette.primary(0.1))
         .text_size(pt(12.0))
-        .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-        .text_color(if selected { palette.text() } else { palette.secondary() })
-        .when(selected, |this| this.bg(palette.primary(0.12)))
-        .when(!selected, |this| this.cursor_pointer().hover(|style| style.bg(palette.primary(0.07))))
-        .child(title.to_string())
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(ink)
+        .cursor_pointer()
+        .hover(|style| style.bg(palette.primary(0.12)))
+        .child(icon(glyph).size(pt(11.5)).text_color(ink))
+        .when(!tight, |this| this.child(title))
 }
 
-/// The Changes page for a worktree, in a pane `width` points wide.
+/// Which two versions a diff is between, in the colour that goes with it.
+pub fn side_tint(palette: &Palette, side: &DiffSide) -> Hsla {
+    match side {
+        DiffSide::Staged => palette.green(),
+        DiffSide::Unstaged => palette.orange(),
+        DiffSide::Branch { .. } => palette.blue(),
+        DiffSide::Commit { .. } => palette.purple(),
+    }
+}
+
+/// A file's path in a head: its folder quiet, its name at full strength.
+pub(crate) fn path_line(palette: &Palette, path: &str) -> Div {
+    let (folder, name) = path.rsplit_once('/').map_or((String::new(), path), |(folder, name)| (format!("{folder}/"), name));
+    div()
+        .flex()
+        .min_w_0()
+        .overflow_hidden()
+        .font_family(crate::terminal::FONT)
+        .text_size(pt(12.0))
+        .child(div().min_w_0().truncate().text_color(palette.secondary()).child(folder))
+        .child(div().flex_none().child(name.to_string()))
+}
+
+/// How many lines came and went, in a diff's own colours; a side with none is left out.
+pub(crate) fn line_counts(palette: &Palette, added: usize, removed: usize) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .gap(pt(5.0))
+        .text_size(pt(11.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .tabular()
+        .when(added > 0, |this| this.child(div().text_color(palette.green()).child(format!("+{added}"))))
+        .when(removed > 0, |this| this.child(div().text_color(palette.red()).child(format!("−{removed}"))))
+}
+
+/// The line under the page's name: what there is, and where to pick from when nothing is.
+pub fn changes_line(scope: ChangeScope, staged: usize, unstaged: usize, files: usize, picked: bool) -> String {
+    let count = match scope {
+        _ if files == 0 && scope == ChangeScope::Working => return "Working tree clean".into(),
+        ChangeScope::Working => {
+            let mut parts = Vec::new();
+            if staged > 0 {
+                parts.push(format!("{staged} staged"));
+            }
+            if unstaged > 0 {
+                parts.push(format!("{unstaged} unstaged"));
+            }
+            parts.join(" · ")
+        }
+        ChangeScope::Branch => format!("{files} file{} on this branch", if files == 1 { "" } else { "s" }),
+    };
+    if picked || files == 0 {
+        count
+    } else {
+        format!("{count} · pick a file in the sidebar")
+    }
+}
+
+/// Under this a head keeps to glyphs where it had words.
+const TIGHT: f32 = 860.0;
+/// Under this the file's strip does too.
+const TIGHT_STRIP: f32 = 640.0;
+/// Under this the head's controls go on a line of their own, so the page keeps its name.
+const CRAMPED: f32 = 480.0;
+
 /// The diff head's menus: the file as a page (the right-click has those; the More button
 /// stands beside the Open File button already), in Cursor, in the Finder.
 pub fn file_menu(whole: &str, file: &ChangedFile, with_open: bool) -> Vec<crate::menu::MenuItem> {
@@ -853,171 +940,78 @@ pub fn file_menu(whole: &str, file: &ChangedFile, with_open: bool) -> Vec<crate:
     items
 }
 
-pub fn page(shell: &Shell, path: &str, width: f32, cx: &mut Context<Shell>) -> AnyElement {
+/// The Changes page for a worktree, in a pane `width` points wide.
+pub fn page(shell: &Shell, path: &str, worktrees: &[baboon_core::models::Worktree], width: f32, cx: &mut Context<Shell>) -> AnyElement {
     let palette = &shell.palette;
     let Some(state) = shell.changes.get(path) else {
-        return empty_state(palette, "brush", "Changes", "Reading what changed…", None).size_full().into_any_element();
+        return empty_state(palette, "diff", "Changes", "Reading what changed…", None).size_full().into_any_element();
     };
     let side_by_side = state.side_by_side.unwrap_or(width >= 760.0);
     let at = path.to_string();
+    let tight = width < TIGHT;
+    let (staged, unstaged) = (state.staged().len(), state.unstaged().len());
 
-    // The head: what is compared, and how it is shown.
-    let mut head = div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(pt(8.0))
-        .w_full()
-        .h(pt(38.0))
-        .px(pt(12.0))
-        .border_b_1()
-        .border_color(palette.primary(0.1));
-    if let Some((file, side)) = &state.selected {
-        head = head
-            .child(
-                div().flex_none().font_weight(FontWeight::BOLD).text_color(status_tint(palette, file.status)).child(file.status.letter()),
-            )
-            .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(file.file_name().to_string()))
-            .child(div().min_w_0().truncate().text_size(pt(12.0)).text_color(palette.secondary()).child(file.directory().to_string()))
-            // A rename says where the file was.
-            .children(file.previous_path.as_ref().map(|from| {
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .font_family(crate::terminal::FONT)
-                    .text_size(pt(11.5))
-                    .text_color(palette.secondary())
-                    .child(format!("← {from}"))
-            }))
-            .child(
-                div()
-                    .flex_none()
-                    .px(pt(6.0))
-                    .rounded_full()
-                    .bg(palette.primary(0.08))
-                    .text_size(pt(11.0))
-                    .text_color(palette.secondary())
-                    .child(side.title()),
-            );
-        if let Some(shown) = &state.shown {
-            head = head
-                .child(div().flex_none().text_size(pt(12.0)).tabular().text_color(palette.green()).child(format!("+{}", shown.added)))
-                .child(div().flex_none().text_size(pt(12.0)).tabular().text_color(palette.red()).child(format!("−{}", shown.removed)));
-        }
-    } else {
-        head = head.child(div().font_weight(FontWeight::SEMIBOLD).child("Changes"));
-    }
-    head = head.child(div().flex_1());
-    // What can be done with the file shown: into or out of the index, thrown away, opened.
-    if let Some((file, side)) = &state.selected {
-        let whole = format!("{at}/{}", file.path);
-        let gone = file.status == Status::Deleted;
-        match side {
-            DiffSide::Unstaged => {
-                let (to, name) = (at.clone(), file.path.clone());
-                head = head.child(
-                    crate::controls::icon_button(palette, "changes-stage", "plus", 12.0).tip(palette, "Stage this file").on_click(
-                        cx.listener(move |this, _, window, cx| {
-                            this.run(Act::Stage { path: to.clone(), files: vec![name.clone()] }, window, cx)
-                        }),
-                    ),
-                );
-                let (to, asked) = (at.clone(), file.clone());
-                let untracked = file.status == Status::Untracked;
-                head = head.child(
-                    crate::controls::icon_button(palette, "changes-discard", "undo", 12.0)
-                        .tip(palette, if untracked { "Delete this untracked file…" } else { "Throw away the changes to this file…" })
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.run(Act::AskDiscard { path: to.clone(), file: asked.clone() }, window, cx)
-                        })),
-                );
-            }
-            DiffSide::Staged => {
-                let (to, name) = (at.clone(), file.path.clone());
-                head = head.child(
-                    crate::controls::icon_button(palette, "changes-unstage", "minus", 12.0)
-                        .tip(palette, "Take this file out of the index")
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.run(Act::Unstage { path: to.clone(), files: vec![name.clone()] }, window, cx)
-                        })),
-                );
-            }
-            _ => {}
-        }
-        let open = whole.clone();
-        head = head.child(
-            crate::controls::icon_button(palette, "changes-open-file", "file", 12.0)
-                .when(gone, |this| this.opacity(0.4))
-                .tip(palette, "Open the whole file as it is now\n⌥-click opens it beside this pane, so the diff stays")
-                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                    if !gone {
-                        let beside = event.modifiers().alt;
-                        this.run(Act::RevealFile { path: open.clone(), beside }, window, cx)
-                    }
-                })),
-        );
-        let (menu_whole, menu_file) = (whole.clone(), file.clone());
-        head = head.child(
-            crate::controls::icon_button(palette, "changes-more", "more", 13.0)
-                .tip(palette, "More: open in Cursor, reveal this file in Finder, copy its path")
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    let items = file_menu(&menu_whole, &menu_file, false);
-                    this.open_menu(window.mouse_position(), items, cx);
-                })),
-        );
-        head = head.child(div().flex_none().w(gpui::px(1.0)).h(pt(16.0)).bg(palette.primary(0.14)));
-        // The whole strip answers the right-click, not only the words on it.
-        let (menu_whole, menu_file) = (whole, file.clone());
-        head = head.on_mouse_down(
-            gpui::MouseButton::Right,
-            cx.listener(move |this, _, window, cx| {
-                let items = file_menu(&menu_whole, &menu_file, true);
-                this.open_menu(window.mouse_position(), items, cx);
-            }),
-        );
-    }
-    // Everything in or out of the index at once, in the page's head.
+    // The head: whose changes, how many, what is compared and how it is shown.
+    let said = state
+        .list
+        .as_ref()
+        .filter(|list| list.error.is_none())
+        .map(|list| SharedString::from(changes_line(state.scope, staged, unstaged, list.files.len(), state.selected.is_some())));
+    let head = crate::controls::page_head(palette)
+        .overflow_hidden()
+        .children(crate::workbench::whose(shell, worktrees, path, cx))
+        .child(icon("diff").flex_none().size(pt(16.0)).text_color(palette.orange()))
+        .child(crate::controls::head_titles(palette, "Changes", said).flex_1());
+    let cramped = width < CRAMPED;
+    let mut controls = div().flex().flex_none().items_center().gap(pt(11.0));
+    // Everything in or out of the index at once.
     if state.scope == ChangeScope::Working {
-        let (staged, unstaged) = (state.staged().len(), state.unstaged().len());
         if unstaged > 0 {
             let to = at.clone();
-            head = head.child(
-                head_button(palette, "changes-stage-all", "Stage All", false)
+            controls = controls.child(
+                action(palette, "changes-stage-all", "plus", "Stage All", palette.text(), tight)
                     .tip(palette, "Stage every change (git add -A)")
                     .on_click(cx.listener(move |this, _, window, cx| this.run(Act::StageAll { path: to.clone() }, window, cx))),
             );
         }
         if staged > 0 {
             let to = at.clone();
-            head = head.child(
-                head_button(palette, "changes-unstage-all", "Unstage All", false)
+            controls = controls.child(
+                action(palette, "changes-unstage-all", "minus", "Unstage All", palette.text(), tight)
                     .tip(palette, "Take everything out of the index (git reset)")
                     .on_click(cx.listener(move |this, _, window, cx| this.run(Act::UnstageAll { path: to.clone() }, window, cx))),
             );
         }
-        if staged + unstaged > 0 {
-            head = head.child(div().flex_none().w(gpui::px(1.0)).h(pt(16.0)).bg(palette.primary(0.14)));
-        }
     }
-    for (scope, id) in [(ChangeScope::Working, "changes-scope-working"), (ChangeScope::Branch, "changes-scope-branch")] {
+    let mut scopes = crate::controls::segmented_well(palette);
+    for (scope, id, glyph) in
+        [(ChangeScope::Working, "changes-scope-working", "pencil"), (ChangeScope::Branch, "changes-scope-branch", "branch")]
+    {
         let to = at.clone();
-        head = head.child(
-            head_button(palette, id, scope.title(), state.scope == scope)
+        scopes = scopes.child(
+            choice(palette, id, scope.title(), glyph, state.scope == scope, tight)
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::SetChangeScope { path: to.clone(), scope }, window, cx))),
         );
     }
-    head = head.child(div().flex_none().w(gpui::px(1.0)).h(pt(16.0)).bg(palette.primary(0.14)));
-    for (wanted, id, title) in [(false, "changes-view-unified", "Inline"), (true, "changes-view-split", "Side by Side")] {
+    let mut views = crate::controls::segmented_well(palette);
+    for (wanted, id, title, glyph) in
+        [(false, "changes-view-unified", "Inline", "list-indent"), (true, "changes-view-split", "Side by Side", "split-right")]
+    {
         let to = at.clone();
-        head =
-            head.child(head_button(palette, id, title, side_by_side == wanted).on_click(cx.listener(move |this, _, window, cx| {
-                this.run(Act::SetDiffSideBySide { path: to.clone(), side_by_side: wanted }, window, cx)
-            })));
+        views = views.child(choice(palette, id, title, glyph, side_by_side == wanted, tight).on_click(
+            cx.listener(move |this, _, window, cx| this.run(Act::SetDiffSideBySide { path: to.clone(), side_by_side: wanted }, window, cx)),
+        ));
     }
+    let controls = controls.child(scopes).child(div().when(cramped, |this| this.flex_1())).child(views);
+    let (head, under) = match cramped {
+        true => (head, Some(controls.w_full().h(pt(40.0)).px(pt(14.0)).gap(pt(6.0)).border_b_1().border_color(palette.primary(0.1)))),
+        false => (head.child(controls), None),
+    };
+    let strip = state.selected.as_ref().map(|(file, side)| file_strip(shell, &at, file, side, state.shown.as_deref(), width, cx));
 
     // The diff, or what stands in for it.
     let content: AnyElement = match (&state.list, &state.selected, &state.shown) {
-        (None, _, _) => empty_state(palette, "brush", "Changes", "Reading what changed…", None).size_full().into_any_element(),
+        (None, _, _) => empty_state(palette, "diff", "Changes", "Reading what changed…", None).size_full().into_any_element(),
         (Some(list), _, _) if list.error.is_some() => {
             empty_state(palette, "warning", "Git could not read this folder", list.error.as_deref().unwrap_or(""), None)
                 .size_full()
@@ -1052,9 +1046,125 @@ pub fn page(shell: &Shell, path: &str, width: f32, cx: &mut Context<Shell>) -> A
         (Some(_), Some(_), Some(shown)) => body(shell, path, state, shown.clone(), side_by_side, cx),
     };
 
-    let page = div().flex().flex_col().size_full().bg(palette.editor).child(head).child(div().flex_1().min_h_0().w_full().child(content));
+    let page = div()
+        .flex()
+        .flex_col()
+        .size_full()
+        .bg(palette.editor)
+        .child(head)
+        .children(under)
+        .children(strip)
+        .child(div().flex_1().min_h_0().w_full().child(content));
 
     page.into_any_element()
+}
+
+/// The file whose diff shows, over it: what happened to it, where it is, which versions are
+/// compared, and what can be done with it.
+fn file_strip(
+    shell: &Shell,
+    at: &str,
+    file: &ChangedFile,
+    side: &DiffSide,
+    shown: Option<&Shown>,
+    width: f32,
+    cx: &mut Context<Shell>,
+) -> Div {
+    let palette = &shell.palette;
+    let tight = width < TIGHT_STRIP;
+    let whole = format!("{at}/{}", file.path);
+    let gone = file.status == Status::Deleted;
+    let mut strip = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(pt(8.0))
+        .w_full()
+        .h(pt(40.0))
+        .px(pt(14.0))
+        .overflow_hidden()
+        .border_b_1()
+        .border_color(palette.primary(0.1))
+        .child(status_tag(palette, file.status))
+        .child(path_line(palette, &file.path))
+        // A rename says where the file was.
+        .children(file.previous_path.as_ref().map(|from| {
+            div()
+                .min_w_0()
+                .truncate()
+                .font_family(crate::terminal::FONT)
+                .text_size(pt(11.5))
+                .text_color(palette.secondary())
+                .child(format!("← {from}"))
+        }))
+        .when(width >= CRAMPED, |this| this.child(crate::controls::tag(side.title(), side_tint(palette, side))))
+        .child(div().flex_1())
+        .children(shown.map(|shown| line_counts(palette, shown.added, shown.removed)));
+    // Into or out of the index, thrown away, opened.
+    match side {
+        DiffSide::Unstaged => {
+            let (to, name) = (at.to_string(), file.path.clone());
+            strip = strip.child(
+                action(palette, "changes-stage", "plus", "Stage", palette.text(), tight).tip(palette, "Stage this file").on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        this.run(Act::Stage { path: to.clone(), files: vec![name.clone()] }, window, cx)
+                    }),
+                ),
+            );
+            let (to, asked) = (at.to_string(), file.clone());
+            let untracked = file.status == Status::Untracked;
+            let (glyph, title) = if untracked { ("trash", "Delete") } else { ("undo", "Discard") };
+            strip = strip.child(
+                action(palette, "changes-discard", glyph, title, palette.red(), tight)
+                    .tip(palette, if untracked { "Delete this untracked file…" } else { "Throw away the changes to this file…" })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.run(Act::AskDiscard { path: to.clone(), file: asked.clone() }, window, cx)
+                    })),
+            );
+        }
+        DiffSide::Staged => {
+            let (to, name) = (at.to_string(), file.path.clone());
+            strip = strip.child(
+                action(palette, "changes-unstage", "minus", "Unstage", palette.text(), tight)
+                    .tip(palette, "Take this file out of the index")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.run(Act::Unstage { path: to.clone(), files: vec![name.clone()] }, window, cx)
+                    })),
+            );
+        }
+        _ => {}
+    }
+    let open = whole.clone();
+    let (menu_whole, menu_file) = (whole.clone(), file.clone());
+    let (all_whole, all_file) = (whole, file.clone());
+    strip
+        .child(
+            action(palette, "changes-open-file", "file", "Open File", palette.text(), tight)
+                .when(gone, |this| this.opacity(0.4))
+                .tip(palette, "Open the whole file as it is now\n⌥-click opens it beside this pane, so the diff stays")
+                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    if !gone {
+                        let beside = event.modifiers().alt;
+                        this.run(Act::RevealFile { path: open.clone(), beside }, window, cx)
+                    }
+                })),
+        )
+        .child(
+            crate::controls::icon_button(palette, "changes-more", "more", 13.0)
+                .tip(palette, "More: open in Cursor, reveal this file in Finder, copy its path")
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let items = file_menu(&menu_whole, &menu_file, false);
+                    this.open_menu(window.mouse_position(), items, cx);
+                })),
+        )
+        // The whole strip answers the right-click, not only the words on it.
+        .on_mouse_down(
+            gpui::MouseButton::Right,
+            cx.listener(move |this, _, window, cx| {
+                let items = file_menu(&all_whole, &all_file, true);
+                this.open_menu(window.mouse_position(), items, cx);
+            }),
+        )
 }
 
 /// Which repository the sidebar's commit box serves: the
@@ -1126,6 +1236,8 @@ pub fn commit_footer(shell: &Shell, path: &str, repo: &str, cx: &mut Context<She
         .bg(palette.primary(0.05))
         .border_1()
         .border_color(palette.primary(0.12))
+        .track_focus(&state.message.read(cx).focus_handle(cx))
+        .focus(|style| style.border_color(palette.accent.opacity(0.55)))
         // Two lines to start with, up to four as the message grows; past that it scrolls, so the
         // list of changed files above is never squeezed out by an essay.
         .child(
@@ -1258,6 +1370,16 @@ pub fn commit_footer(shell: &Shell, path: &str, repo: &str, cx: &mut Context<She
 #[cfg(test)]
 mod slide_tests {
     use super::*;
+
+    #[test]
+    fn the_line_under_changes_counts_what_there_is_and_says_where_to_pick() {
+        use ChangeScope::{Branch, Working};
+        assert_eq!(changes_line(Working, 0, 0, 0, false), "Working tree clean");
+        assert_eq!(changes_line(Working, 1, 3, 4, false), "1 staged · 3 unstaged · pick a file in the sidebar");
+        assert_eq!(changes_line(Working, 0, 2, 2, true), "2 unstaged");
+        assert_eq!(changes_line(Branch, 0, 0, 1, true), "1 file on this branch");
+        assert_eq!(changes_line(Branch, 0, 0, 0, false), "0 files on this branch");
+    }
 
     #[test]
     fn a_diff_slides_no_further_than_its_longest_line_and_never_before_its_start() {

@@ -670,8 +670,18 @@ impl Render for TerminalView {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 /// The page for a terminal in a pane `width` by `height` points.
-pub fn page(shell: &Shell, id: &str, width: f32, height: f32, window: &mut Window, cx: &mut Context<Shell>) -> AnyElement {
+pub fn page(
+    shell: &Shell,
+    id: &str,
+    worktrees: &[baboon_core::models::Worktree],
+    width: f32,
+    height: f32,
+    corner: bool,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
     // A terminal's id is written in capitals; a page's is a UUID.
     let Some(view) = shell.screens.get(&id.to_uppercase()) else {
         return empty_state(&shell.palette, "terminal", "Terminal closed", "This terminal is not running any more.", None)
@@ -718,9 +728,9 @@ pub fn page(shell: &Shell, id: &str, width: f32, height: f32, window: &mut Windo
         .flex()
         .flex_col()
         .size_full()
-        .child(head::head(shell, &facts, cx))
+        .child(head::head(shell, &facts, worktrees, width, cx))
         .child(gpui::div().flex_1().min_h_0().w_full().child(view.clone()))
-        .children((!facts.running).then(|| head::exited(shell, &facts, cx)))
+        .children((!facts.running).then(|| head::exited(shell, &facts, corner, cx)))
         .into_any_element()
 }
 
