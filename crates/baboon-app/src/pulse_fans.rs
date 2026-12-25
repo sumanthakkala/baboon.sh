@@ -9,6 +9,7 @@
 
 use crate::controls::{divider, icon_button, pill_button};
 use crate::icons::icon;
+use crate::page_type::PageType;
 use crate::pulse::PulseAct;
 use crate::shell::{Act, Shell};
 use crate::theme::{hex, pt, Palette};
@@ -265,14 +266,20 @@ fn cooling_controls(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         .flex_col()
         .gap(pt(8.0))
         .child(
-            div().flex().items_center().gap(pt(8.0)).child(
-                pill_button(palette, "pulse-auto-cooling", None, "Automatic cooling", cooling.enabled)
-                    .tip(
-                        palette,
-                        "While Baboon runs, it reads the hottest processor or graphics sensor every few seconds and turns the fans up when macOS has not",
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Pulse(PulseAct::AutoCooling(!cooling.enabled)), window, cx))),
-            ),
+            div()
+                .id("pulse-auto-cooling")
+                .flex()
+                .items_center()
+                .gap(pt(8.0))
+                .text_size(pt(13.0))
+                .cursor_pointer()
+                .child(div().flex_1().font_weight(FontWeight::MEDIUM).child("Automatic cooling"))
+                .child(crate::settings::switch(palette, cooling.enabled))
+                .tip(
+                    palette,
+                    "While Baboon runs, it reads the hottest processor or graphics sensor every few seconds and turns the fans up when macOS has not",
+                )
+                .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Pulse(PulseAct::AutoCooling(!cooling.enabled)), window, cx))),
         )
         .child(stepper(palette, "cooling-start", "Start turning fans up at", cooling.start_celsius, cooling.enabled, FanAct::Start, cx))
         .child(stepper(palette, "cooling-full", "Full speed at", cooling.full_celsius, cooling.enabled, FanAct::Full, cx))
@@ -337,12 +344,7 @@ fn fan_row(shell: &Shell, fan: &Fan, cx: &mut Context<Shell>) -> Div {
                 .items_baseline()
                 .gap(pt(6.0))
                 .child(div().flex_1().text_size(pt(13.0)).font_weight(FontWeight::SEMIBOLD).child(fan.name.clone()))
-                .child(
-                    div()
-                        .text_size(pt(17.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(fan.rpm.map_or("—".to_string(), |rpm| format!("{}", rpm as i64))),
-                )
+                .child(div().record().child(fan.rpm.map_or("—".to_string(), |rpm| format!("{}", rpm as i64))))
                 .child(div().text_size(pt(10.0)).font_weight(FontWeight::SEMIBOLD).text_color(palette.secondary()).child("RPM")),
         )
         .child(
@@ -375,7 +377,7 @@ fn fan_row(shell: &Shell, fan: &Fan, cx: &mut Context<Shell>) -> Div {
                         .justify_center()
                         .gap(pt(6.0))
                         .h(pt(26.0))
-                        .rounded(pt(7.0))
+                        .rounded_full()
                         .text_size(pt(13.0))
                         .when(selected, |this| this.bg(palette.accent.opacity(0.22)).font_weight(FontWeight::MEDIUM))
                         .when(!selected, |this| this.text_color(palette.secondary()))

@@ -7,7 +7,7 @@
 //! redrawn only when the deck's revision moves. Clock ticks and sensor values never go into
 //! the engine's snapshot.
 
-use crate::controls::{card, pill_button};
+use crate::controls::{card, pill_button, segment, segmented_well, Segment};
 use crate::icons::icon;
 use crate::page_type::PageType;
 use crate::shell::{Act, Shell};
@@ -17,7 +17,10 @@ use baboon_core::pulse::deck::{Awake, Deck, DeckState, SpeedTest};
 use baboon_core::pulse::thermal::Group;
 use baboon_core::pulse::{AwakeSettings, ClockFace, Level, Settings, Stat};
 use baboon_core::system::{AwakeDriving, Reading};
-use gpui::{canvas, div, point, prelude::*, px, AnyElement, Bounds, Context, Div, FontWeight, Hsla, PathBuilder, SharedString, Window};
+use gpui::{
+    canvas, div, linear_color_stop, linear_gradient, point, prelude::*, px, AnyElement, Bounds, Context, Div, FontWeight, Hsla,
+    PathBuilder, SharedString, Window,
+};
 
 const CONSUMER: &str = "page";
 /// The top bar's readings: a second consumer of the same deck, which keeps it sampling while
@@ -723,9 +726,13 @@ fn batteries_card(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                 .child(div().flex_1().min_w_0().truncate().child(device.name.clone()))
                 .child(match device.percent() {
                     Some(percent) => div()
+                        .flex()
                         .flex_none()
+                        .items_center()
+                        .gap(pt(5.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(if level >= Level::Warn { colour } else { palette.text() })
+                        .child(icon("battery").size(pt(13.0)).text_color(colour))
                         .child(format!("{percent}%")),
                     None => div().flex_none().text_size(pt(11.5)).text_color(palette.secondary()).child("No battery reading"),
                 }),
@@ -861,6 +868,12 @@ fn rate(value: Option<f64>) -> String {
     }
 }
 
+/// How far up its box a share of the whole is drawn. The scale is the whole, always: a Mac
+/// doing nothing draws a line along the floor, not a range of hills.
+fn spark_height(percent: f64) -> f32 {
+    (percent / 100.0).clamp(0.0, 1.0) as f32
+}
+
 fn sparkline(values: Vec<Option<f64>>, tint: Hsla) -> impl IntoElement {
     canvas(
         |_, _, _| (),
@@ -870,18 +883,13 @@ fn sparkline(values: Vec<Option<f64>>, tint: Hsla) -> impl IntoElement {
             if known.len() < 2 {
                 return;
             }
-            let top = known
-                .iter()
-                .map(|(_, value)| *value)
-                .fold(1.0_f64, f64::max)
-                .max(100.0_f64.min(known.iter().map(|(_, v)| *v).fold(0.0, f64::max).max(1.0) * 1.25));
             let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
             let step = width / (values.len().max(2) - 1) as f32;
-            let mut path = PathBuilder::stroke(px(1.5));
+            let mut path = PathBuilder::stroke(px(1.7));
             for (order, (index, value)) in known.iter().enumerate() {
                 let at = point(
                     bounds.origin.x + px(step * *index as f32),
-                    bounds.origin.y + px(height - 1.0 - (height - 2.0) * (*value / top) as f32),
+                    bounds.origin.y + px(height - 1.0 - (height - 2.0) * spark_height(*value)),
                 );
                 if order == 0 {
                     path.move_to(at);
@@ -955,19 +963,47 @@ fn metric(
                 .child(div().w_full().h(pt(3.0)).rounded_full().bg(tint.opacity(0.18)))
                 .into_any_element()
         })
-        .child(div().h(pt(30.0)).text_size(pt(11.5)).text_color(palette.secondary()).child(detail))
+        .child(div().h(pt(32.0)).text_size(pt(11.5)).line_height(pt(16.0)).text_color(palette.secondary()).child(detail))
 }
 
 fn deck_card(palette: &Palette, title: &'static str, subtitle: &'static str, glyph: &'static str) -> Div {
-    card(palette, 14.0).flex().flex_col().flex_1().min_w(pt(340.0)).gap(pt(10.0)).p(pt(16.0)).child(
-        div().flex().items_center().gap(pt(10.0)).child(icon(glyph).size(pt(18.0)).text_color(palette.accent)).child(
-            div()
-                .flex()
-                .flex_col()
-                .child(div().card_title().child(title))
-                .child(div().text_size(pt(11.5)).text_color(palette.secondary()).child(subtitle)),
-        ),
+    card(palette, 16.0).flex().flex_col().flex_1().min_w(pt(340.0)).min_h(pt(330.0)).gap(pt(18.0)).p(pt(16.0)).child(
+        div()
+            .flex()
+            .items_center()
+            .gap(pt(12.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(pt(36.0))
+                    .rounded(pt(11.0))
+                    .bg(palette.accent.opacity(0.09))
+                    .child(icon(glyph).size(pt(18.0)).text_color(palette.accent)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .child(div().truncate().card_title().child(title))
+                    .child(div().truncate().note().text_color(palette.secondary()).child(subtitle)),
+            ),
     )
+}
+
+/// A figure under its name: what the wide cards say first.
+fn figure(palette: &Palette, title: impl Into<SharedString>, value: Div) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .gap(pt(4.0))
+        .child(div().truncate().note().text_color(palette.secondary()).child(title.into()))
+        .child(value)
 }
 
 fn line(palette: &Palette, title: &'static str, value: String, level: Level) -> Div {
@@ -1163,10 +1199,18 @@ fn thermals(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     panel.child(body)
 }
 
-fn toggle_pill(shell: &Shell, id: &'static str, title: String, on: bool, act: PulseAct, cx: &mut Context<Shell>) -> AnyElement {
-    pill_button(&shell.palette, id, None, title, on)
-        .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Pulse(act.clone()), window, cx)))
-        .into_any_element()
+/// How the Mac stands, and until when: the Keep Awake card's two lines beside the cup.
+fn awake_words(awake: &Awake) -> (&'static str, String) {
+    if !awake.requested {
+        return ("Taking it easy", "Normal sleep settings".into());
+    }
+    if !awake.is_active {
+        return ("Waiting", "A limit holds it off for now".into());
+    }
+    let until = awake
+        .expires_at
+        .map_or("Until you turn it off".to_string(), |deadline| format!("Until {}", baboon_core::usage::format::time(deadline)));
+    ("Wide awake", until)
 }
 
 fn fans_card(shell: &Shell, cx: &mut Context<Shell>) -> Div {
@@ -1178,62 +1222,81 @@ fn awake_card(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let view = &shell.pulse;
     let awake = &view.awake;
     let now = view.now();
-    let mut body = deck_card(palette, "Keep Awake", "Hold off sleep while work runs", "clock");
-    body = body.child(
+    let (standing, until) = awake_words(awake);
+    let mut body = deck_card(palette, "Stay a little longer", "Your Mac, on your schedule", "sun").child(
         div()
             .flex()
             .items_center()
-            .gap(pt(8.0))
-            .child(toggle_pill(
-                shell,
-                "pulse-awake",
-                if awake.requested { "Awake".into() } else { "Keep Awake".into() },
-                awake.requested,
-                PulseAct::ToggleAwake,
-                cx,
-            ))
-            .children(awake.expires_at.map(|deadline| note(palette, format!("Until {}", baboon_core::usage::format::time(deadline)))))
-            .children((awake.requested && !awake.is_active).then(|| note(palette, "Waiting: the limit below holds it off"))),
+            .gap(pt(18.0))
+            .child(crate::awake_controls::cup(shell.motion.cup_fill(awake.is_active) as f32, 56.0, palette.accent))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .gap(pt(4.0))
+                    .child(div().record().child(standing))
+                    .child(div().note().text_color(palette.secondary()).child(until)),
+            ),
     );
+    // The choice is between two cups rather than a button whose name changes under the pointer.
+    let mut switch = segmented_well(palette).w_full();
+    for (on, id, title, glyph) in [(false, "pulse-awake-off", "Let it sleep", "cup"), (true, "pulse-awake-on", "Keep awake", "cup-full")] {
+        let one = Segment { id: id.into(), title: title.into(), icon: Some(glyph), selected: awake.requested == on };
+        let changes = !one.selected;
+        switch = switch.child(segment(palette, &one, false, 28.0).flex_1().justify_center().when(changes, |this| {
+            this.on_click(cx.listener(|this, _, window, cx| this.run(Act::Pulse(PulseAct::ToggleAwake), window, cx)))
+        }));
+    }
+    body = body.child(switch);
     body = match &awake.session {
         None => body.child(note(palette, "Nothing is being held awake. Your Mac sleeps on its usual schedule.")),
         Some(session) => {
-            let mut lines = body.child(line(palette, "Awake for", baboon_core::pulse::duration(session.elapsed(now)), Level::Unknown));
-            if let Some(load) = session.load() {
-                lines = lines.child(note(palette, format!("{:.0}% of its cores, on average", load * 100.0)));
-            }
+            let mut lines = div().flex().flex_col().gap(pt(4.0)).child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap(pt(6.0))
+                    .child(note(palette, "Awake for"))
+                    .child(div().record().child(baboon_core::pulse::duration(session.elapsed(now))))
+                    .child(div().flex_1())
+                    .children(session.load().map(|load| note(palette, format!("{:.0}% of its cores, on average", load * 100.0)))),
+            );
             if let Some(rest) = baboon_core::pulse::rest_minutes(session.elapsed(now), session.load()) {
                 lines = lines.child(note(palette, format!("A rest of about {rest} minutes would do it good")));
             }
-            lines
+            body.child(lines)
         }
     };
-    let mut durations = div().flex().flex_wrap().gap(pt(6.0));
+    let mut durations = segmented_well(palette);
     for (id, minutes, title) in [
         ("pulse-awake-0", 0, "Until I stop it"),
         ("pulse-awake-60", 60, "1 hour"),
         ("pulse-awake-240", 240, "4 hours"),
         ("pulse-awake-480", 480, "8 hours"),
     ] {
-        durations = durations.child(toggle_pill(
-            shell,
-            id,
-            title.into(),
-            view.awake_settings.duration_minutes == minutes,
-            PulseAct::AwakeFor(minutes),
-            cx,
-        ));
+        let one = Segment { id: id.into(), title: title.into(), icon: None, selected: view.awake_settings.duration_minutes == minutes };
+        durations = durations.child(
+            segment(palette, &one, false, 22.0)
+                .px(pt(8.0))
+                .text_size(pt(11.5))
+                .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Pulse(PulseAct::AwakeFor(minutes)), window, cx))),
+        );
     }
     let display = view.awake_settings.keep_display_awake;
-    body.child(durations)
-        .child(div().flex().child(toggle_pill(
-            shell,
-            "pulse-awake-display",
-            "Keep the display awake too".into(),
-            display,
-            PulseAct::AwakeDisplay(!display),
-            cx,
-        )))
+    body.child(div().flex().flex_col().gap(pt(6.0)).child(note(palette, "Each time, for")).child(div().flex().child(durations)))
+        .child(
+            div()
+                .id("pulse-awake-display")
+                .flex()
+                .items_center()
+                .gap(pt(8.0))
+                .text_size(pt(13.0))
+                .cursor_pointer()
+                .child(div().flex_1().child("Keep the display awake too"))
+                .child(crate::settings::switch(palette, display))
+                .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Pulse(PulseAct::AwakeDisplay(!display)), window, cx))),
+        )
         .children(awake.message.clone().map(|message| note(palette, message)))
 }
 
@@ -1243,15 +1306,31 @@ fn network_card(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let snapshot = &view.state.snapshot;
     let speed = &view.speed;
     let mut body = deck_card(palette, "Network", "What is moving, and how fast it could", "globe")
-        .child(line(palette, "Down", rate(snapshot.download_bytes), Level::Unknown))
-        .child(line(palette, "Up", rate(snapshot.upload_bytes), Level::Unknown));
-    if let Some(result) = &speed.result {
-        body = body.child(line(palette, "Download", format!("{:.1} Mbps", result.download_mbps), Level::Unknown)).child(line(
-            palette,
-            "Upload",
-            format!("{:.1} Mbps", result.upload_mbps),
-            Level::Unknown,
-        ));
+        .child(
+            div()
+                .flex()
+                .gap(pt(12.0))
+                .child(figure(palette, "↓ Receiving", div().truncate().record().child(rate(snapshot.download_bytes))))
+                .child(figure(palette, "↑ Sending", div().truncate().record().child(rate(snapshot.upload_bytes))).items_end()),
+        )
+        .child(crate::controls::divider(palette));
+    // While a test runs the dial stands where its last result would.
+    if let Some(result) = speed.result.as_ref().filter(|_| !speed.running) {
+        let measured = |value: f64| {
+            div()
+                .flex()
+                .items_baseline()
+                .gap(pt(5.0))
+                .child(div().tile().child(format!("{value:.1}")))
+                .child(div().note().text_color(palette.tertiary()).child("Mbps"))
+        };
+        body = body.child(
+            div()
+                .flex()
+                .gap(pt(12.0))
+                .child(figure(palette, "Download", measured(result.download_mbps)))
+                .child(figure(palette, "Upload", measured(result.upload_mbps)).items_end()),
+        );
         let mut extra = Vec::new();
         if let Some(latency) = result.idle_latency_ms {
             extra.push(format!("Idle {latency:.0} ms"));
@@ -1260,7 +1339,12 @@ fn network_card(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             extra.push(format!("{rpm:.0} round trips/min"));
         }
         if !extra.is_empty() {
-            body = body.child(note(palette, extra.join(" · ")));
+            body = body.child(
+                div()
+                    .id("pulse-speed-quality")
+                    .child(note(palette, extra.join(" · ")))
+                    .tip(palette, "How quickly the connection answers while busy. More round trips a minute is better."),
+            );
         }
     }
     if speed.running {
@@ -1283,18 +1367,17 @@ fn network_card(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             .items_center()
             .gap(pt(8.0))
             .child(
-                pill_button(palette, "pulse-speed", Some("play"), "Test speed", false)
+                pill_button(palette, "pulse-speed", Some("play"), if speed.result.is_some() { "Test again" } else { "Test speed" }, false)
                     .on_click(cx.listener(|this, _, window, cx| this.run(Act::Pulse(PulseAct::SpeedTest), window, cx))),
             )
             .children(speed.cancelled.then(|| note(palette, "Cancelled")))
     };
-    body.children(speed.error.clone().map(|error| div().text_size(pt(11.5)).text_color(palette.red()).child(error)))
-        .child(div().flex_1())
-        .child(button)
-        .child(note(
+    body.children(speed.error.clone().map(|error| div().text_size(pt(11.5)).text_color(palette.red()).child(error))).child(button).child(
+        note(
             palette,
             "Uses Apple’s network-quality servers. A test can transfer substantial data and temporarily use your full connection.",
-        ))
+        ),
+    )
 }
 
 /// Megabits a second from bytes a second.
@@ -1326,7 +1409,7 @@ fn speed_meter(palette: &Palette, download: Option<f64>, upload: Option<f64>) ->
             let stroke = 7.0_f32;
             let radius = (width / 2.0).min(height) - stroke;
             let (mid, base) = (f32::from(bounds.origin.x) + width / 2.0, f32::from(bounds.origin.y) + height - stroke / 2.0);
-            let arc = |to: f32, colour: Hsla, window: &mut Window| {
+            let arc = |to: f32, colour: gpui::Background, window: &mut Window| {
                 let steps = ((48.0 * to).ceil() as usize).max(1);
                 let mut path = PathBuilder::stroke(px(stroke));
                 for step in 0..=steps {
@@ -1342,9 +1425,10 @@ fn speed_meter(palette: &Palette, download: Option<f64>, upload: Option<f64>) ->
                     window.paint_path(path, colour);
                 }
             };
-            arc(1.0, track, window);
+            arc(1.0, track.into(), window);
             if progress > 0.002 {
-                arc(progress, tint, window);
+                let (from, to) = (linear_color_stop(tint.opacity(0.4), 0.0), linear_color_stop(tint, 1.0));
+                arc(progress, linear_gradient(90.0, from, to), window);
             }
         },
     )
@@ -1366,7 +1450,7 @@ fn speed_meter(palette: &Palette, download: Option<f64>, upload: Option<f64>) ->
                     .flex_col()
                     .items_center()
                     .pb(pt(3.0))
-                    .child(div().tile().text_color(tint).child(reading))
+                    .child(div().hero().line_height(pt(38.0)).text_color(tint).child(reading))
                     .child(div().text_size(pt(10.5)).text_color(palette.secondary()).child("Mbps receiving")),
             ),
         )
@@ -1394,7 +1478,7 @@ fn vitals_card(shell: &Shell) -> Div {
         Some(percent) => format!("{percent}% · {}", snapshot.power.label()),
         None => snapshot.power.label().to_string(),
     };
-    let mut body = deck_card(palette, "Room to breathe", "Power, storage & uptime", "box")
+    let mut body = deck_card(palette, "Room to breathe", "Power, storage & uptime", "drive")
         .child(line(palette, "Power", power, Level::Unknown))
         .child(line(palette, "Free right now", bytes(snapshot.disk_free), storage));
     if let (Some(total), Some(free)) = (snapshot.disk_total.filter(|total| *total > 0.0), snapshot.disk_free.or(snapshot.disk_available)) {
@@ -1474,42 +1558,53 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     }
     body = body.child(
         div()
+            // What the Mac is, then how the readings stand: the second half goes under the first
+            // when they do not fit side by side.
             .flex()
+            .flex_wrap()
             .items_center()
-            .gap(pt(10.0))
-            .child(div().card_title().child(snapshot.chip.clone()))
-            .child(crate::controls::icon_button(palette, "pulse-guide", "info", 13.0).tip(palette, "What these readings mean").on_click(
-                cx.listener(|this, _, window, cx| {
-                    let position = window.mouse_position();
-                    this.run(
-                        Act::Popover(Some(crate::indicators::Popover { position, about: crate::indicators::About::Readings })),
-                        window,
-                        cx,
-                    )
-                }),
-            ))
-            .child(div().flex_1())
-            .child(note(
-                palette,
-                if snapshot.memory_total > 0.0 {
-                    format!("{} GB memory", (snapshot.memory_total / 1_073_741_824.0) as i64)
-                } else {
-                    "Reading memory…".to_string()
-                },
+            .justify_between()
+            .gap_x(pt(16.0))
+            .gap_y(pt(8.0))
+            .child(div().flex().items_center().gap(pt(6.0)).child(div().card_title().child(snapshot.chip.clone())).child(
+                crate::controls::icon_button(palette, "pulse-guide", "info", 13.0).tip(palette, "What these readings mean").on_click(
+                    cx.listener(|this, _, window, cx| {
+                        let position = window.mouse_position();
+                        this.run(
+                            Act::Popover(Some(crate::indicators::Popover { position, about: crate::indicators::About::Readings })),
+                            window,
+                            cx,
+                        )
+                    }),
+                ),
             ))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(pt(5.0))
-                    .text_size(pt(11.5))
-                    .text_color(if live { palette.accent } else { palette.secondary() })
-                    .child(div().size(pt(7.0)).rounded_full().bg(if live { palette.accent } else { palette.tertiary() }))
-                    .child(if live { format!("Live · {}s", view.interval()) } else { "Paused".to_string() }),
-            )
-            .child(
-                pill_button(palette, "pulse-display", Some("gear"), "Display", false)
-                    .on_click(cx.listener(|this, _, window, cx| this.run(Act::Pulse(PulseAct::DisplayMenu), window, cx))),
+                    .gap(pt(10.0))
+                    .child(note(
+                        palette,
+                        if snapshot.memory_total > 0.0 {
+                            format!("{} GB memory", (snapshot.memory_total / 1_073_741_824.0) as i64)
+                        } else {
+                            "Reading memory…".to_string()
+                        },
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(pt(5.0))
+                            .text_size(pt(11.5))
+                            .text_color(if live { palette.accent } else { palette.secondary() })
+                            .child(div().size(pt(7.0)).rounded_full().bg(if live { palette.accent } else { palette.tertiary() }))
+                            .child(if live { format!("Live · {}s", view.interval()) } else { "Paused".to_string() }),
+                    )
+                    .child(
+                        pill_button(palette, "pulse-display", Some("sliders"), "Display", false)
+                            .on_click(cx.listener(|this, _, window, cx| this.run(Act::Pulse(PulseAct::DisplayMenu), window, cx))),
+                    ),
             ),
     );
     let memory_detail = match snapshot.memory_used {
@@ -1526,7 +1621,7 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let processor = metric(
         palette,
         "PROCESSOR",
-        "pulse",
+        "cpu",
         snapshot.cpu,
         "%",
         "of processing capacity in use".into(),
@@ -1537,7 +1632,7 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let memory = metric(
         palette,
         "MEMORY",
-        "grid",
+        "memory",
         snapshot.memory_percent(),
         "%",
         memory_detail,
@@ -1548,7 +1643,7 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let graphics = metric(
         palette,
         "GRAPHICS",
-        "box",
+        "layers",
         snapshot.gpu,
         "%",
         if snapshot.gpu.is_none() { "This Mac doesn’t share this reading".into() } else { "of graphics capacity in use".into() },
@@ -1559,7 +1654,7 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let temperature = metric(
         palette,
         "TEMPERATURE",
-        "flame",
+        "thermometer",
         snapshot.temperature,
         "°C",
         if snapshot.temperature.is_none() {
@@ -1607,4 +1702,28 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             note(palette, "Readings pause when this page is hidden. Manual fan control ends when Baboon.sh quits or your Mac sleeps."),
         ));
     div().size_full().child(div().id("pulse-scroll").size_full().overflow_y_scroll().child(body))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_quiet_mac_draws_a_line_along_the_floor() {
+        assert!(spark_height(3.0) < 0.05, "three percent is near the bottom, whatever the rest was");
+        assert_eq!(spark_height(50.0), 0.5);
+        assert_eq!((spark_height(-1.0), spark_height(140.0)), (0.0, 1.0), "a line never leaves its box");
+    }
+
+    #[test]
+    fn the_cup_says_how_the_mac_stands_and_until_when() {
+        let mut awake = Awake::default();
+        assert_eq!(awake_words(&awake), ("Taking it easy", "Normal sleep settings".to_string()));
+        awake.requested = true;
+        assert_eq!(awake_words(&awake).0, "Waiting", "asked for, and held off");
+        awake.is_active = true;
+        assert_eq!(awake_words(&awake), ("Wide awake", "Until you turn it off".to_string()));
+        awake.expires_at = Some(1_795_000_000.0);
+        assert!(awake_words(&awake).1.starts_with("Until ") && !awake_words(&awake).1.contains("turn"));
+    }
 }

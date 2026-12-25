@@ -283,6 +283,8 @@ pub fn clock_card(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             .flex()
             .flex_wrap()
             .items_center()
+            // The day at the far edge, or under the time when they do not fit on a line.
+            .justify_between()
             .gap_x(pt(30.0))
             .gap_y(pt(12.0))
             .child(div().hero().line_height(pt(40.0)).text_color(palette.accent).child(main.time(unix)))

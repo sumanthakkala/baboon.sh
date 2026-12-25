@@ -11,7 +11,7 @@ use crate::shell::{Act, Shell};
 use crate::theme::pt;
 use crate::tip::Tipped;
 use baboon_core::settings_catalog::Tab;
-use gpui::{div, prelude::*, Context, Div, MouseButton, SharedString, Stateful};
+use gpui::{div, prelude::*, Context, Div, Hsla, MouseButton, SharedString, Stateful};
 
 /// The lengths the menu offers, in minutes; none is until it is turned off.
 pub const DURATIONS: [i64; 7] = [0, 15, 30, 60, 120, 240, 480];
@@ -49,18 +49,9 @@ pub fn menu(shell: &Shell) -> Vec<MenuItem> {
     items
 }
 
-/// The cup: a click turns it on or off, a right-click opens the menu where it was asked.
-pub fn button(shell: &Shell, id: impl Into<SharedString>, size: f32, in_panel: bool, cx: &mut Context<Shell>) -> Stateful<Div> {
-    let palette = &shell.palette;
-    let awake = &shell.pulse.awake;
-    let tint = match (awake.is_active, awake.requested) {
-        (true, _) => palette.accent,
-        (false, true) => palette.orange(),
-        (false, false) => palette.secondary(),
-    };
-    // The cup's solid silhouette fills upward from its foot when it is switched on.
-    let fill = shell.motion.cup_fill(awake.is_active) as f32;
-    let cup = div().relative().size(pt(size)).child(icon("cup").size(pt(size)).text_color(tint)).when(fill > 0.0, |this| {
+/// The cup itself, `fill` of the way up: its solid silhouette rises from its foot.
+pub(crate) fn cup(fill: f32, size: f32, tint: Hsla) -> Div {
+    div().relative().flex_none().size(pt(size)).child(icon("cup").size(pt(size)).text_color(tint)).when(fill > 0.0, |this| {
         this.child(
             div()
                 .absolute()
@@ -72,7 +63,19 @@ pub fn button(shell: &Shell, id: impl Into<SharedString>, size: f32, in_panel: b
                 .overflow_hidden()
                 .child(div().absolute().left_0().bottom_0().child(icon("cup-full").size(pt(size)).text_color(tint))),
         )
-    });
+    })
+}
+
+/// The cup: a click turns it on or off, a right-click opens the menu where it was asked.
+pub fn button(shell: &Shell, id: impl Into<SharedString>, size: f32, in_panel: bool, cx: &mut Context<Shell>) -> Stateful<Div> {
+    let palette = &shell.palette;
+    let awake = &shell.pulse.awake;
+    let tint = match (awake.is_active, awake.requested) {
+        (true, _) => palette.accent,
+        (false, true) => palette.orange(),
+        (false, false) => palette.secondary(),
+    };
+    let cup = cup(shell.motion.cup_fill(awake.is_active) as f32, size, tint);
     div()
         .id(id.into())
         .flex()
