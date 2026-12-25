@@ -82,7 +82,7 @@ pub struct Talk {
     pub note: Option<String>,
     /// The block ⌘↑ and ⌘↓ have walked to; none until they are pressed, none again past the last.
     pub selected: Option<String>,
-    /// Steps whose long output or change is shown whole.
+    /// Steps whose long output or change is shown whole, and blocks whose prompt is.
     pub whole: HashSet<String>,
     /// The log as read so far; taken while a read is under way.
     snapshot: Option<transcript::Snapshot>,
@@ -666,13 +666,14 @@ impl Shell {
         talk.selected.take().is_some()
     }
 
-    /// A step's long output or change, shown whole or cut again.
+    /// A step's long output or change, or a block's long prompt, shown whole or cut again.
     pub fn toggle_lines(&mut self, session: &str, step: &str) {
         let Some(talk) = self.talks.get_mut(session) else { return };
         if !talk.whole.remove(step) {
             talk.whole.insert(step.to_string());
         }
-        if let Some(index) = talk.keys.iter().position(|key| key == &format!("item:{step}")) {
+        let rows = [format!("item:{step}"), format!("head:{step}")];
+        if let Some(index) = talk.keys.iter().position(|key| rows.contains(key)) {
             talk.list.splice(index..index + 1, 1);
         }
     }
@@ -854,13 +855,19 @@ fn short_path(path: &str) -> String {
     parts.into_iter().rev().collect::<Vec<_>>().join("/")
 }
 
+/// The lines a step put in and took out, when it changed one file.
+pub fn step_counts(step: &Step) -> Option<(usize, usize)> {
+    let count = |lines: &[Line], kind: LineKind| lines.iter().filter(|line| line.kind == kind).count();
+    match step.detail()? {
+        ToolDetail::Edit { diff, .. } => Some((count(diff, LineKind::Added), count(diff, LineKind::Removed))),
+        ToolDetail::Write { lines, .. } => Some((lines.len(), 0)),
+        _ => None,
+    }
+}
+
 /// A step's glyph and the words of its line.
 pub fn step_line(step: &Step) -> (&'static str, String, Option<String>) {
-    let counts = |lines: &[Line]| {
-        let added = lines.iter().filter(|line| line.kind == LineKind::Added).count();
-        let removed = lines.iter().filter(|line| line.kind == LineKind::Removed).count();
-        format!("+{added} −{removed}")
-    };
+    let counts = || step_counts(step).map(|(added, removed)| format!("+{added} −{removed}"));
     match step.detail() {
         Some(ToolDetail::Command { command, description }) => ("terminal", one_line(command), description.clone()),
         Some(ToolDetail::Script { title, .. }) => (
@@ -878,11 +885,10 @@ pub fn step_line(step: &Step) -> (&'static str, String, Option<String>) {
             },
         ),
         Some(ToolDetail::List { path }) => ("folder", short_path(path), None),
-        Some(ToolDetail::Edit { path, diff, .. }) => ("brush", short_path(path), Some(counts(diff))),
-        Some(ToolDetail::Write { path, lines, .. }) => ("brush", short_path(path), Some(format!("+{} −0", lines.len()))),
+        Some(ToolDetail::Edit { path, .. } | ToolDetail::Write { path, .. }) => ("pencil", short_path(path), counts()),
         Some(ToolDetail::Patch(files)) => {
             let first = files.first().map(|file| short_path(&file.path)).unwrap_or_else(|| "Patch".into());
-            ("brush", first, (files.len() > 1).then(|| format!("and {} more", files.len() - 1)))
+            ("pencil", first, (files.len() > 1).then(|| format!("and {} more", files.len() - 1)))
         }
         Some(ToolDetail::Search { pattern, path, glob }) => {
             ("search", pattern.clone(), path.as_deref().map(short_path).or_else(|| glob.clone()))
@@ -938,7 +944,7 @@ fn mono(palette: &Palette, text: &str, limit: usize, more: Option<(&More, &str)>
     let lines: Vec<&str> = text.lines().collect();
     let (shown, said) = lines_shown(lines.len(), limit, more.is_some_and(|(more, _)| more.whole));
     for line in lines.iter().take(shown) {
-        block = block.child(div().whitespace_nowrap().child(if line.is_empty() { " ".to_string() } else { line.replace('\t', "    ") }));
+        block = block.child(div().w_full().child(if line.is_empty() { " ".to_string() } else { line.replace('\t', "    ") }));
     }
     match (said, more) {
         (Some(said), Some((more, part))) => block = block.child(more.link(palette, part, said)),
@@ -948,25 +954,55 @@ fn mono(palette: &Palette, text: &str, limit: usize, more: Option<(&More, &str)>
     block
 }
 
+/// The box a command or what it printed is set in; what went wrong is on red.
+fn code_box(palette: &Palette, inside: Div, failed: bool) -> Div {
+    div()
+        .w_full()
+        .p(pt(8.0))
+        .rounded(pt(6.0))
+        .border_1()
+        .map(|this| match failed {
+            true => this.bg(palette.red().opacity(0.08)).border_color(palette.red().opacity(0.25)),
+            false => this.bg(palette.primary(0.06)).border_color(gpui::transparent_black()),
+        })
+        .child(inside)
+}
+
+/// Whether an opened step says its command again: only one its own line could not hold.
+pub fn repeats_command(command: &str) -> bool {
+    command.trim_end().lines().count() > 1 || command.chars().count() > 120
+}
+
 fn diff_lines(palette: &Palette, lines: &[Line], truncated: bool, more: &More, part: &str) -> Div {
-    let mut block =
-        div().flex().flex_col().w_full().font_family(crate::terminal::FONT).text_size(pt(11.5)).rounded(pt(6.0)).overflow_hidden();
+    let mut block = div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .py(pt(4.0))
+        .font_family(crate::terminal::FONT)
+        .text_size(pt(11.5))
+        .line_height(pt(17.0))
+        .rounded(pt(6.0))
+        .bg(palette.primary(0.04))
+        .border_1()
+        .border_color(palette.primary(0.06))
+        .overflow_hidden();
     let (shown, said) = lines_shown(lines.len(), 120, more.whole);
     for line in lines.iter().take(shown) {
-        let mark = match line.kind {
-            LineKind::Added => "+",
-            LineKind::Removed => "−",
-            _ => " ",
+        let (mark, tint) = match line.kind {
+            LineKind::Added => ("+", palette.green()),
+            LineKind::Removed => ("−", palette.red()),
+            _ => (" ", palette.secondary()),
         };
         block = block.child(
             div()
                 .flex()
+                .items_start()
                 .w_full()
-                .h(pt(17.0))
-                .items_center()
+                .min_h(pt(17.0))
                 .when_some(crate::changes::tint(palette, line.kind), |this, ground| this.bg(ground))
-                .child(div().flex_none().w(pt(18.0)).text_center().text_color(palette.secondary()).child(mark))
-                .child(div().flex_1().min_w_0().whitespace_nowrap().child(line.text.replace('\t', "    "))),
+                .child(div().flex_none().w(pt(18.0)).text_center().text_color(tint).child(mark))
+                .child(div().flex_1().min_w_0().child(line.text.replace('\t', "    "))),
         );
     }
     if let Some(said) = said {
@@ -991,9 +1027,13 @@ fn step_detail(palette: &Palette, step: &Step, more: &More) -> Div {
     let mut show_output = true;
     match step.detail() {
         Some(ToolDetail::Command { command, .. }) => {
-            detail = detail.child(mono(palette, command, 40, Some((more, "command"))).text_color(palette.text()))
+            if repeats_command(command) {
+                detail = detail.child(code_box(palette, mono(palette, command, 40, Some((more, "command"))), false));
+            }
         }
-        Some(ToolDetail::Script { code, .. }) => detail = detail.child(mono(palette, code, 60, Some((more, "script")))),
+        Some(ToolDetail::Script { code, .. }) => {
+            detail = detail.child(code_box(palette, mono(palette, code, 60, Some((more, "script"))), false))
+        }
         Some(ToolDetail::Edit { diff, truncated, .. }) => {
             detail = detail.child(diff_lines(palette, diff, *truncated, more, "edit"));
             show_output = step.status == StepStatus::Failed;
@@ -1063,13 +1103,12 @@ fn step_detail(palette: &Palette, step: &Step, more: &More) -> Div {
     }
     match (output, step.status) {
         (Some(output), _) if show_output => {
-            detail = detail.child(label(palette, if step.status == StepStatus::Failed { "Error" } else { "Output" })).child(
-                mono(palette, output, 80, Some((more, "output"))).text_color(if step.status == StepStatus::Failed {
-                    palette.red()
-                } else {
-                    palette.secondary()
-                }),
-            );
+            let failed = step.status == StepStatus::Failed;
+            detail = detail.child(label(palette, if failed { "Error" } else { "Output" })).child(code_box(
+                palette,
+                mono(palette, output, 80, Some((more, "output"))),
+                failed,
+            ));
             if step.result.as_ref().is_some_and(|result| result.truncated) {
                 detail = detail
                     .child(div().text_size(pt(11.0)).text_color(palette.tertiary()).child("The output is longer than what is kept here."));
@@ -1081,32 +1120,104 @@ fn step_detail(palette: &Palette, step: &Step, more: &More) -> Div {
         (None, StepStatus::Interrupted) => {
             detail = detail.child(div().text_size(pt(12.0)).text_color(palette.tertiary()).child("Interrupted before it answered."))
         }
+        (None, _) if show_output => {
+            detail = detail.child(div().text_size(pt(12.0)).text_color(palette.tertiary()).child("It printed nothing."))
+        }
         _ => {}
     }
     detail
 }
 
-fn step_row(palette: &Palette, session: &str, step: &Step, live: bool, opened: bool, whole: bool, run: Run) -> AnyElement {
+/// How the end of a step's line is meant: as a failure, as something under way, or in passing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Failed,
+    Running,
+    Quiet,
+}
+
+/// What a step's line ends in: how it failed, how long it has been at it, or how long it took
+/// when that was long enough to notice.
+pub fn step_ending(step: &Step, live: bool, now: f64) -> Option<(String, Tone)> {
+    match step.status {
+        StepStatus::Running if live => {
+            let said = step.call.timestamp.map_or_else(|| "running".to_string(), |started| duration(now - started));
+            Some((said, Tone::Running))
+        }
+        StepStatus::Interrupted => Some(("interrupted".into(), Tone::Quiet)),
+        StepStatus::Failed => Some((
+            step.exit_code().filter(|code| *code != 0).map_or_else(|| "failed".to_string(), |code| format!("exit {code}")),
+            Tone::Failed,
+        )),
+        _ => match (step.exit_code().filter(|code| *code != 0), step.duration) {
+            (Some(code), _) => Some((format!("exit {code}"), Tone::Failed)),
+            (None, Some(seconds)) if seconds >= 0.5 => Some((duration(seconds), Tone::Quiet)),
+            _ => None,
+        },
+    }
+}
+
+/// How a step is drawn just now: under way, open, all its lines shown, and where the turning
+/// mark of one under way has got to.
+#[derive(Clone, Copy)]
+struct StepState {
+    live: bool,
+    opened: bool,
+    whole: bool,
+    spin: f32,
+}
+
+fn step_row(palette: &Palette, session: &str, step: &Step, state: StepState, run: Run) -> AnyElement {
+    let StepState { live, opened, whole, spin } = state;
     let detail = opened.then(|| step_detail(palette, step, &More { whole, session, step: &step.id, run: &run }));
     let running = step.status == StepStatus::Running && live;
     let (status, tint) = match step.status {
-        StepStatus::Running if live => ("chevron-right", palette.accent),
+        StepStatus::Running if live => ("refresh", palette.accent),
         StepStatus::Running => ("minus", palette.secondary()),
         StepStatus::Done => ("check", palette.secondary().opacity(0.7)),
         StepStatus::Failed => ("x", palette.red()),
         StepStatus::Interrupted => ("minus", palette.secondary()),
     };
     let (glyph, title, note) = step_line(step);
+    let changed = step_counts(step);
     let is_command = matches!(step.detail(), Some(ToolDetail::Command { .. }));
-    let trailing = match (step.exit_code().filter(|code| *code != 0), step.duration) {
-        (Some(code), _) => Some((format!("exit {code}"), palette.red())),
-        (None, Some(seconds)) if seconds >= 1.0 => Some((duration(seconds), palette.tertiary())),
-        _ if running => Some(("running".to_string(), palette.accent)),
-        _ => None,
-    };
+    let is_path = matches!(
+        step.detail(),
+        Some(ToolDetail::Read { .. } | ToolDetail::Edit { .. } | ToolDetail::Write { .. } | ToolDetail::Patch(_) | ToolDetail::List { .. })
+    );
+    let trailing = step_ending(step, live, baboon_core::time::now_seconds()).map(|(said, tone)| {
+        let (tint, weight) = match tone {
+            Tone::Failed => (palette.red(), FontWeight::SEMIBOLD),
+            Tone::Running => (palette.accent, FontWeight::MEDIUM),
+            Tone::Quiet => (palette.tertiary(), FontWeight::NORMAL),
+        };
+        div().flex_none().text_size(pt(11.0)).tabular().font_weight(weight).text_color(tint).child(said)
+    });
+    // The file a step was about, one click away.
+    let open_file = step.path().map(|path| {
+        let (run, act) = (run.clone(), Act::OpenFile { path: path.to_string(), beside: false, keep: false });
+        div()
+            .id(SharedString::from(format!("step-open-{}", step.id)))
+            .flex_none()
+            .px(pt(7.0))
+            .rounded(pt(5.0))
+            .text_size(pt(11.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(palette.accent)
+            .opacity(0.0)
+            .group_hover("step", |style| style.opacity(1.0))
+            .hover(|style| style.bg(palette.primary(0.09)))
+            .child("Open")
+            .tip(palette, "Open this file here")
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                run(act.clone(), window, cx)
+            })
+    });
     let (at, id) = (session.to_string(), step.id.clone());
     let line = div()
         .id(SharedString::from(format!("step-{}", step.id)))
+        .group("step")
         .flex()
         .items_center()
         .gap(pt(8.0))
@@ -1116,22 +1227,32 @@ fn step_row(palette: &Palette, session: &str, step: &Step, live: bool, opened: b
         .cursor_pointer()
         .when(opened, |this| this.bg(palette.primary(0.035)))
         .hover(|style| style.bg(palette.primary(0.06)))
-        .child(div().flex().flex_none().justify_center().w(pt(14.0)).child(icon(status).size(pt(10.0)).text_color(tint)))
-        .child(div().flex().flex_none().justify_center().w(pt(14.0)).child(icon(glyph).size(pt(11.5)).text_color(palette.secondary())))
         .child(
-            div()
+            div().flex().flex_none().justify_center().w(pt(14.0)).child(
+                icon(status).size(pt(10.0)).text_color(tint).when(running, |this| {
+                    this.with_transformation(gpui::Transformation::rotate(gpui::radians(spin * std::f32::consts::TAU)))
+                }),
+            ),
+        )
+        .child(div().flex().flex_none().justify_center().w(pt(14.0)).child(icon(glyph).size(pt(11.5)).text_color(palette.secondary())))
+        .child(match is_path {
+            true => crate::changes::path_line(palette, &title).flex_initial(),
+            false => div()
                 .flex_initial()
                 .min_w_0()
                 .truncate()
                 .text_size(pt(12.5))
                 .when(is_command, |this| this.font_family(crate::terminal::FONT).text_size(pt(12.0)))
                 .child(title),
-        )
+        })
+        .children(changed.map(|(added, removed)| crate::changes::line_counts(palette, added, removed)))
         .children(
-            note.map(|note| div().flex_none().max_w(pt(260.0)).truncate().text_size(pt(11.5)).text_color(palette.secondary()).child(note)),
+            note.filter(|_| changed.is_none())
+                .map(|note| div().flex_none().max_w(pt(260.0)).truncate().text_size(pt(11.5)).text_color(palette.secondary()).child(note)),
         )
         .child(div().flex_1())
-        .children(trailing.map(|(text, tint)| div().flex_none().text_size(pt(11.0)).tabular().text_color(tint).child(text)))
+        .children(open_file)
+        .children(trailing)
         .child(icon(if opened { "chevron-down" } else { "chevron-right" }).size(pt(9.0)).text_color(palette.tertiary()))
         .on_mouse_down(gpui::MouseButton::Right, {
             let (run, at, id) = (run.clone(), at.clone(), id.clone());
@@ -1148,9 +1269,9 @@ fn step_row(palette: &Palette, session: &str, step: &Step, live: bool, opened: b
                 .flex_col()
                 .w_full()
                 .rounded(pt(RADIUS))
-                .bg(palette.primary(0.03))
+                .bg(palette.surface)
                 .border_1()
-                .border_color(if step.status == StepStatus::Failed { palette.red().opacity(0.4) } else { palette.primary(0.09) })
+                .border_color(if step.status == StepStatus::Failed { palette.red().opacity(0.4) } else { palette.border })
                 .overflow_hidden()
                 .child(line)
                 .children(detail),
@@ -1181,9 +1302,9 @@ fn steps_row(palette: &Palette, session: &str, turn: &Turn, run: Run) -> AnyElem
                 .min_h(pt(STEP_ROW))
                 .px(pt(12.0))
                 .rounded(pt(RADIUS))
-                .bg(palette.primary(0.03))
+                .bg(palette.surface)
                 .border_1()
-                .border_color(if failed { palette.red().opacity(0.4) } else { palette.primary(0.09) })
+                .border_color(if failed { palette.red().opacity(0.4) } else { palette.border })
                 .cursor_pointer()
                 .hover(|style| style.bg(palette.primary(0.06)))
                 .text_size(pt(12.5))
@@ -1247,142 +1368,182 @@ struct HeadState {
     folded: bool,
     all_open: bool,
     selected: bool,
+    /// A long prompt is shown whole.
+    whole: bool,
 }
 
-fn turn_head(palette: &Palette, session: &str, turn: &Turn, state: HeadState, run: Run) -> AnyElement {
-    let HeadState { provider, state: session_state, live, folded, all_open, selected } = state;
+/// Lines of a prompt its head keeps to until all of it is asked for.
+const PROMPT_LINES: usize = 3;
+
+/// Whether a prompt is more than its head shows: the head offers the rest of one that is.
+fn long_prompt(text: &str) -> bool {
+    text.lines().count() > PROMPT_LINES || text.chars().count() > 320
+}
+
+/// What was asked, as a band across the page that starts its block: how long it took and what
+/// was done under it, and its tools at the end, quiet until the pointer is on the band.
+fn turn_head(palette: &Palette, session: &str, read: &Arc<Read>, place: usize, state: HeadState, run: Run) -> AnyElement {
+    let turn = &read.turns[place];
+    let HeadState { provider, state: session_state, live, folded, all_open, selected, whole } = state;
     let running = turn.open && live;
     let stands = standing(turn, session_state, provider.title());
     let said = if folded { turn.last_reply().map(|reply| reply_line(&reply.text)).filter(|line| !line.is_empty()) } else { None };
     let failed = turn.tally.failures > 0;
-    let stripe = if failed { Some(palette.red()) } else { running.then_some(palette.accent) };
+    let stripe = if failed { Some(palette.red()) } else { (running || selected).then_some(palette.accent) };
     let prompt = turn.prompt.as_ref().map(|prompt| prompt.text.clone()).unwrap_or_else(|| "Before the first prompt".into());
+    let long = long_prompt(&prompt);
     let meta = head_meta(turn, running, baboon_core::time::now_seconds());
     let (at, id) = (session.to_string(), turn.id.clone());
-    let (steps_at, steps_id, steps_run) = (at.clone(), id.clone(), run.clone());
-    div()
+    let tool = |name: &str, glyph: &'static str, help: &'static str, act: Arc<dyn Fn() -> Act>| {
+        let run = run.clone();
+        crate::controls::icon_button(palette, SharedString::from(format!("turn-{name}-{}", turn.id)), glyph, 12.0)
+            .tip(palette, help)
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                run(act(), window, cx)
+            })
+    };
+    let mut tools = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(pt(1.0))
+        .opacity(if selected { 1.0 } else { 0.45 })
+        .group_hover("turn-head", |style| style.opacity(1.0));
+    if long {
+        let (at, id) = (at.clone(), id.clone());
+        tools = tools.child(tool(
+            "prompt",
+            if whole { "collapse" } else { "expand" },
+            if whole { "Show the start of the prompt" } else { "Show the whole prompt" },
+            Arc::new(move || Act::ToggleLines { session: at.clone(), step: id.clone() }),
+        ));
+    }
+    {
+        // Written out when it is asked for: a block can be long, and this is drawn often.
+        let read = read.clone();
+        tools =
+            tools.child(tool("copy", "copy", "Copy this block as Markdown", Arc::new(move || Act::CopyText(read.turns[place].markdown()))));
+    }
+    if turn.tally.steps > 0 && !folded {
+        let (at, id) = (at.clone(), id.clone());
+        tools = tools.child(tool(
+            "steps",
+            if all_open { "chevron-up" } else { "chevron-updown" },
+            if all_open { "Close every step" } else { "Open every step" },
+            Arc::new(move || Act::ToggleSteps { session: at.clone(), turn: id.clone() }),
+        ));
+    }
+    tools = tools.child(
+        div()
+            .flex()
+            .flex_none()
+            .justify_center()
+            .w(pt(20.0))
+            .child(icon(if folded { "chevron-right" } else { "chevron-down" }).size(pt(10.0)).text_color(palette.secondary())),
+    );
+    let ground = if selected { crate::controls::selection(palette) } else { palette.accent.opacity(0.1) };
+    let band = div()
+        .id(SharedString::from(format!("turn-{}", turn.id)))
+        .group("turn-head")
+        .relative()
+        .flex()
+        .items_start()
+        .gap(pt(10.0))
         .w_full()
-        .pt(pt(10.0))
+        .px(pt(EDGE))
+        .py(pt(10.0))
+        .bg(ground)
+        .border_y_1()
+        .border_color(palette.primary(0.1))
+        .cursor_pointer()
+        .when(!selected, |this| this.hover(|style| style.bg(palette.accent.opacity(0.14))))
+        .children(stripe.map(|tint| div().absolute().top_0().bottom_0().left_0().w(pt(3.0)).bg(tint)))
         .child(
             div()
-                .id(SharedString::from(format!("turn-{}", turn.id)))
-                .flex()
-                .items_start()
-                .gap(pt(10.0))
-                .w_full()
-                .px(pt(EDGE))
-                .py(pt(9.0))
-                .border_t_1()
-                .border_color(palette.primary(0.1))
-                .when_some(stripe, |this, tint| this.border_l_2().border_color(tint))
-                // The block the keys have walked to.
-                .when(selected, |this| this.bg(palette.accent.opacity(0.1)).border_l_2().border_color(palette.accent))
-                .cursor_pointer()
-                .hover(|style| style.bg(palette.primary(0.04)))
-                .child(
-                    div()
-                        .flex_none()
-                        .pt(pt(3.0))
-                        .child(icon(if turn.prompt.is_some() { "person" } else { "clock" }).size(pt(12.0)).text_color(palette.accent)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(pt(3.0))
-                        .child(
-                            div()
-                                .w_full()
-                                .line_clamp(3)
-                                .text_size(pt(13.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .when(folded, |this| this.text_color(palette.secondary()))
-                                .child(prompt),
-                        )
-                        .when(!meta.is_empty() || stands.is_some() || said.is_some(), |this| {
-                            let dot = || div().flex_none().text_color(palette.tertiary()).child("·");
-                            let mut line = div().flex().items_center().gap(pt(5.0)).w_full().min_w_0().text_size(pt(11.5));
-                            let mut any = !meta.is_empty();
-                            if any {
-                                // Only the failures are red: the rest says what was done.
-                                let (plain, red) = match failed {
-                                    true => (&meta[..meta.len() - 1], meta.last().cloned()),
-                                    false => (&meta[..], None),
-                                };
-                                if !plain.is_empty() {
-                                    line = line.child(div().flex_none().text_color(palette.secondary()).child(plain.join(" · ")));
-                                }
-                                if let Some(red) = red {
-                                    line = line
-                                        .when(!plain.is_empty(), |this| this.child(dot()))
-                                        .child(div().flex_none().text_color(palette.red()).child(red));
-                                }
-                            }
-                            match stands {
-                                Some(Standing::Working(words)) => {
-                                    line = line.when(any, |this| this.child(dot())).child(
-                                        div()
-                                            .flex()
-                                            .flex_none()
-                                            .items_center()
-                                            .gap(pt(4.0))
-                                            .text_color(palette.accent)
-                                            .child(crate::workbench::sidebar::provider_mark(provider, 10.0))
-                                            .child(words),
-                                    );
-                                    any = true;
-                                }
-                                Some(Standing::Left(words)) => {
-                                    line = line
-                                        .when(any, |this| this.child(dot()))
-                                        .child(div().flex_none().text_color(palette.tertiary()).child(words));
-                                    any = true;
-                                }
-                                None => {}
-                            }
-                            // Folded, the block still says how it ended.
-                            if let Some(said) = said {
-                                line = line
-                                    .when(any, |this| this.child(dot()))
-                                    .child(div().flex_1().min_w_0().truncate().text_color(palette.secondary()).child(said));
-                            }
-                            this.child(line)
-                        }),
-                )
-                .when(turn.tally.steps > 0 && !folded, |this| {
-                    this.child(
-                        crate::controls::icon_button(
-                            palette,
-                            SharedString::from(format!("turn-steps-{}", turn.id)),
-                            if all_open { "chevron-up" } else { "chevron-updown" },
-                            13.0,
-                        )
-                        .on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            steps_run(Act::ToggleSteps { session: steps_at.clone(), turn: steps_id.clone() }, window, cx)
-                        }),
-                    )
-                })
-                .child(
-                    div()
-                        .flex_none()
-                        .pt(pt(5.0))
-                        .child(icon(if folded { "chevron-right" } else { "chevron-down" }).size(pt(9.0)).text_color(palette.tertiary())),
-                )
-                .on_mouse_down(gpui::MouseButton::Right, {
-                    let (run, at, id) = (run.clone(), at.clone(), id.clone());
-                    move |_, window, cx| run(Act::TurnMenu { session: at.clone(), turn: id.clone() }, window, cx)
-                })
-                .on_click(move |_, window, cx| run(Act::ToggleTurn { session: at.clone(), turn: id.clone() }, window, cx)),
+                .flex_none()
+                .pt(pt(3.0))
+                .child(icon(if turn.prompt.is_some() { "person" } else { "clock" }).size(pt(12.0)).text_color(palette.accent)),
         )
-        .into_any_element()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap(pt(3.0))
+                .child(
+                    div()
+                        .w_full()
+                        .when(!whole || !long, |this| this.line_clamp(PROMPT_LINES))
+                        .text_size(pt(13.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(prompt),
+                )
+                .when(!meta.is_empty() || stands.is_some() || said.is_some(), |this| {
+                    let dot = || div().flex_none().text_color(palette.tertiary()).child("·");
+                    let mut line = div().flex().items_center().gap(pt(5.0)).w_full().min_w_0().text_size(pt(11.5));
+                    let mut any = !meta.is_empty();
+                    if any {
+                        // Only the failures are red: the rest says what was done.
+                        let (plain, red) = match failed {
+                            true => (&meta[..meta.len() - 1], meta.last().cloned()),
+                            false => (&meta[..], None),
+                        };
+                        if !plain.is_empty() {
+                            line = line
+                                .child(div().flex_initial().min_w_0().truncate().text_color(palette.secondary()).child(plain.join(" · ")));
+                        }
+                        if let Some(red) = red {
+                            line = line
+                                .when(!plain.is_empty(), |this| this.child(dot()))
+                                .child(div().flex_none().text_color(palette.red()).child(red));
+                        }
+                    }
+                    match stands {
+                        Some(Standing::Working(words)) => {
+                            line = line.when(any, |this| this.child(dot())).child(
+                                div()
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .gap(pt(4.0))
+                                    .text_color(palette.accent)
+                                    .child(crate::workbench::sidebar::provider_mark(provider, 10.0))
+                                    .child(words),
+                            );
+                            any = true;
+                        }
+                        Some(Standing::Left(words)) => {
+                            line = line
+                                .when(any, |this| this.child(dot()))
+                                .child(div().flex_none().text_color(palette.tertiary()).child(words));
+                            any = true;
+                        }
+                        None => {}
+                    }
+                    // Folded, the block still says how it ended.
+                    if let Some(said) = said {
+                        line = line
+                            .when(any, |this| this.child(dot()))
+                            .child(div().flex_1().min_w_0().truncate().text_color(palette.secondary()).child(said));
+                    }
+                    this.child(line)
+                }),
+        )
+        .child(tools)
+        .on_mouse_down(gpui::MouseButton::Right, {
+            let (run, at, id) = (run.clone(), at.clone(), id.clone());
+            move |_, window, cx| run(Act::TurnMenu { session: at.clone(), turn: id.clone() }, window, cx)
+        })
+        .on_click(move |_, window, cx| run(Act::ToggleTurn { session: at.clone(), turn: id.clone() }, window, cx));
+    div().w_full().pt(pt(8.0)).pb(pt(8.0)).child(div().w_full().bg(palette.surface).child(band)).into_any_element()
 }
 
 /// A reply, as Markdown. A link in it goes to the browser, or, for a file the agent named
 /// that is in one of the tab's worktrees, to the viewer here.
-fn reply(palette: &Palette, key: &str, blocks: &[Block], run: Run) -> AnyElement {
+fn reply(palette: &Palette, entry: &Entry, blocks: &[Block], run: Run) -> AnyElement {
+    let (key, source, copy) = (&entry.id, entry.text.clone(), run.clone());
     let open: markdown::OpenLink =
         std::rc::Rc::new(move |link, window, cx| run(Act::OpenLink { link: link.to_string(), base: None }, window, cx));
     let within = markdown::Page { key: SharedString::from(format!("reply-{key}")), base: None, open: Some(open) };
@@ -1397,14 +1558,27 @@ fn reply(palette: &Palette, key: &str, blocks: &[Block], run: Run) -> AnyElement
         .pb(pt(8.0))
         .child(
             div()
+                .group("reply")
+                .relative()
+                .flex()
+                .items_start()
                 .w_full()
                 .px(pt(12.0))
                 .py(pt(10.0))
-                .rounded(pt(10.0))
+                .rounded(pt(RADIUS))
                 .bg(palette.surface.opacity(0.6))
                 .border_1()
                 .border_color(palette.border)
-                .child(body),
+                .child(div().flex_none().w(pt(22.0)).pt(pt(8.0)).child(icon("sparkles").size(pt(12.0)).text_color(palette.accent)))
+                .child(body.flex_1().min_w_0())
+                .child(
+                    div().absolute().top(pt(4.0)).right(pt(4.0)).opacity(0.0).group_hover("reply", |style| style.opacity(1.0)).child(
+                        crate::controls::icon_button(palette, SharedString::from(format!("reply-copy-{key}")), "copy", 12.0)
+                            .bg(palette.surface)
+                            .tip(palette, "Copy this reply")
+                            .on_click(move |_, window, cx| copy(Act::CopyText(source.clone()), window, cx)),
+                    ),
+                ),
         )
         .into_any_element()
 }
@@ -1426,76 +1600,204 @@ fn working_row(palette: &Palette, provider: Provider, words: String) -> AnyEleme
         .into_any_element()
 }
 
-fn aside(palette: &Palette, glyph: &'static str, title: &str, entry: &Entry, italic: bool) -> AnyElement {
+/// How far in what is not a block's own work stands.
+const ASIDE: f32 = EDGE + 28.0;
+
+/// The agent's reasoning: beside a rule, whole, and quieter than what it says.
+fn thinking(palette: &Palette, entry: &Entry) -> AnyElement {
+    let tint = palette.purple();
     div()
         .w_full()
-        .px(pt(EDGE))
-        .pb(pt(6.0))
+        .pl(pt(ASIDE))
+        .pr(pt(EDGE))
+        .pb(pt(8.0))
         .child(
             div()
                 .flex()
-                .items_start()
-                .gap(pt(8.0))
+                .flex_col()
+                .gap(pt(3.0))
                 .w_full()
-                .text_size(pt(12.5))
-                .text_color(palette.secondary())
-                .child(div().flex_none().pt(pt(3.0)).child(icon(glyph).size(pt(10.5)).text_color(palette.tertiary())))
+                .pl(pt(10.0))
+                .border_l(px(3.0))
+                .border_color(tint.opacity(0.5))
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_size(pt(10.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(palette.tertiary())
-                                .child(title.to_uppercase()),
-                        )
-                        .child(div().w_full().line_clamp(6).when(italic, |this| this.italic()).child(entry.text.trim().to_string())),
-                ),
+                        .flex()
+                        .items_center()
+                        .gap(pt(5.0))
+                        .text_size(pt(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(tint.opacity(0.85))
+                        .child(icon("brain").size(pt(11.5)).text_color(tint.opacity(0.85)))
+                        .child("Thinking"),
+                )
+                .child(div().w_full().text_size(pt(12.5)).text_color(palette.secondary()).italic().child(entry.text.trim().to_string())),
         )
+        .into_any_element()
+}
+
+/// A message typed while the agent was at work: not in yet, so its box is only outlined.
+fn queued(palette: &Palette, entry: &Entry) -> AnyElement {
+    div()
+        .w_full()
+        .px(pt(EDGE))
+        .pb(pt(8.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(pt(4.0))
+                .w_full()
+                .px(pt(12.0))
+                .py(pt(9.0))
+                .rounded(pt(10.0))
+                .bg(palette.accent.opacity(0.05))
+                .border_1()
+                .border_dashed()
+                .border_color(palette.accent.opacity(0.5))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(pt(6.0))
+                        .text_size(pt(11.0))
+                        .child(icon("clock").flex_none().size(pt(11.0)).text_color(palette.accent))
+                        .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(palette.accent).child("You · queued"))
+                        .child(div().min_w_0().truncate().text_color(palette.tertiary()).child("goes in when the agent is ready")),
+                )
+                .child(div().w_full().text_size(pt(13.0)).child(entry.text.trim().to_string())),
+        )
+        .into_any_element()
+}
+
+/// Something the log notes of itself, in one line.
+fn note_row(palette: &Palette, entry: &Entry) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(pt(6.0))
+        .w_full()
+        .pl(pt(ASIDE))
+        .pr(pt(EDGE))
+        .pb(pt(6.0))
+        .text_size(pt(12.0))
+        .text_color(palette.tertiary())
+        .child(icon("info").flex_none().size(pt(11.0)).text_color(palette.tertiary()))
+        .child(div().min_w_0().truncate().child(entry.text.split_whitespace().collect::<Vec<_>>().join(" ")))
         .into_any_element()
 }
 
 // MARK: The page
 
-fn head(shell: &Shell, session: &Session, cx: &mut Context<Shell>) -> Div {
-    let palette = &shell.palette;
-    let (state, tint) = match session.state {
-        State::Working => ("Working", palette.green()),
-        State::Waiting => ("Waiting for you", palette.orange()),
-        State::Ended => ("Ended", palette.secondary()),
+/// The line under a session's name: where it runs, or when it was last at work, and with what.
+pub fn session_line(session: &Session, hosted: bool, blocks: usize, now: f64) -> String {
+    let (state, place) = match session.state {
+        State::Ended => ("Ended", format!("last active {}", baboon_core::live::relative(session.last_activity, now))),
+        state => (
+            if state == State::Working { "Working" } else { "Waiting for you" },
+            if hosted { "in a terminal inside Baboon.sh" } else { "in another window" }.to_string(),
+        ),
     };
-    let mut facts: Vec<String> = Vec::new();
+    let mut facts = vec![state.to_string(), place];
     facts.extend(session.model.clone());
     facts.extend(session.effort.as_ref().map(|effort| format!("effort {effort}")));
-    let blocks = shell.talks.get(&session.id()).filter(|talk| talk.loaded).map_or(0, |talk| talk.read.turns.len());
     if blocks > 0 {
         facts.push(format!("{blocks} block{}", if blocks == 1 { "" } else { "s" }));
     }
-    let thinking = shell.folds.contains(SHOW_THINKING);
+    facts.join(" · ")
+}
+
+/// A head's switch that stays lit while what it shows is on.
+fn lit_button(palette: &Palette, id: &'static str, glyph: &'static str, on: bool) -> gpui::Stateful<Div> {
     div()
+        .id(id)
         .flex()
         .flex_none()
         .items_center()
-        .gap(pt(9.0))
-        .w_full()
-        .h(pt(38.0))
-        .px(pt(12.0))
-        .border_b_1()
-        .border_color(palette.primary(0.09))
-        .child(crate::workbench::sidebar::provider_mark_live(session.provider, 16.0, session.state == State::Working, &shell.motion))
-        .child(div().flex_initial().min_w_0().truncate().text_size(pt(13.0)).font_weight(FontWeight::SEMIBOLD).child(session.title.clone()))
-        .child(crate::controls::chip(state, tint))
-        .child(div().flex_1())
-        .child(div().flex_none().text_size(pt(11.5)).text_color(palette.secondary()).child(facts.join(" · ")))
+        .justify_center()
+        .w(pt(30.0))
+        .h(pt(28.0))
+        .rounded(pt(8.0))
+        .border_1()
+        .cursor_pointer()
+        .map(|this| match on {
+            true => this.bg(crate::controls::selection(palette)).border_color(crate::controls::selection_edge(palette)),
+            false => this.border_color(gpui::transparent_black()).hover(|style| style.bg(palette.primary(0.1))),
+        })
+        .child(icon(glyph).size(pt(14.0)).text_color(if on { palette.text() } else { palette.secondary() }))
+}
+
+/// The worktree a session is listed under: the folder it was started in can be written another way.
+fn home<'a>(shell: &'a Shell, worktrees: &'a [Worktree], session: &'a Session) -> &'a str {
+    let id = session.id();
+    let holds = |worktree: &&Worktree| {
+        let running = shell.snapshot.running.get(&worktree.path).into_iter().flatten().filter_map(|item| item.session.as_ref());
+        let past = shell.snapshot.past.get(&worktree.path).into_iter().flatten();
+        running.chain(past).any(|one| one.id() == id)
+    };
+    worktrees.iter().find(holds).map_or(session.cwd.as_str(), |worktree| worktree.path.as_str())
+}
+
+/// Under this the head leaves the way to the session's window to the menu.
+const TIGHT: f32 = 640.0;
+
+fn head(shell: &Shell, session: &Session, worktrees: &[Worktree], hosted: bool, width: f32, cx: &mut Context<Shell>) -> Div {
+    let palette = &shell.palette;
+    let id = session.id();
+    let talk = shell.talks.get(&id).filter(|talk| talk.loaded);
+    let finding = talk.is_some_and(|talk| talk.finding);
+    let line = session_line(session, hosted, talk.map_or(0, |talk| talk.read.turns.len()), baboon_core::time::now_seconds());
+    let thinking = shell.folds.contains(SHOW_THINKING);
+    let dot = match session.state {
+        State::Ended => div().size(pt(7.0)).rounded_full().bg(palette.tertiary()),
+        state => crate::motion::agent_dot(shell, state == State::Working, 7.0),
+    };
+    let elsewhere = session.state != State::Ended && !hosted;
+    crate::controls::page_head(palette)
+        .overflow_hidden()
+        .children(crate::workbench::whose(shell, worktrees, home(shell, worktrees, session), cx))
+        .child(crate::workbench::sidebar::provider_mark_live(session.provider, 17.0, session.state == State::Working, &shell.motion))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap(pt(1.0))
+                .child(div().w_full().truncate().text_size(pt(13.0)).font_weight(FontWeight::SEMIBOLD).child(session.title.clone()))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(pt(6.0))
+                        .w_full()
+                        .text_size(pt(12.0))
+                        .text_color(palette.secondary())
+                        .child(div().flex().flex_none().items_center().justify_center().size(pt(7.0)).child(dot))
+                        .child(div().min_w_0().truncate().child(line)),
+                ),
+        )
         // How full the context is now, and what filling it has cost: each opens its account.
         .children(crate::indicators::context_button(shell, session, cx))
         .children(crate::indicators::spend_button(shell, session, cx))
+        .children((elsewhere && width >= TIGHT).then(|| {
+            let act = Act::Session(crate::session_acts::SessionAct::BringToFront(id.clone()));
+            pill_button(palette, "session-front", Some("window"), "Bring to Front", false)
+                .tip(palette, "Bring the window this agent runs in to the front")
+                .on_click(cx.listener(move |this, _, window, cx| this.run(act.clone(), window, cx)))
+        }))
+        .children(talk.is_some().then(|| {
+            let at = id.clone();
+            lit_button(palette, "session-find", "search", finding)
+                .tip(palette, if finding { "Put the find bar away (Esc)" } else { "Find in this conversation (⌥⌘F)" })
+                .on_click(cx.listener(move |this, _, window, cx| match finding {
+                    true => this.stop_finding(&at, cx),
+                    false => this.find_in_talk(window, cx),
+                }))
+        }))
         // The agent's reasoning between its steps: off unless asked for, in every conversation.
         .child(
-            crate::controls::icon_button(palette, "session-thinking", "bubble", 14.0)
-                .when(thinking, |this| this.bg(palette.accent.opacity(0.18)))
+            lit_button(palette, "session-thinking", "brain", thinking)
                 .tip(palette, if thinking { "Hide the agent's thinking" } else { "Show the agent's thinking" })
                 .on_click(cx.listener(|this, _, window, cx| this.run(Act::ToggleThinking, window, cx))),
         )
@@ -1509,6 +1811,29 @@ fn head(shell: &Shell, session: &Session, cx: &mut Context<Shell>) -> Div {
                 },
             ))
         })
+}
+
+/// A round button of the composer: what is typed goes, or the agent stops.
+fn round_button(id: &'static str, glyph: &'static str, fill: gpui::Hsla) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(pt(32.0))
+        .rounded_full()
+        .bg(fill)
+        .cursor_pointer()
+        .hover(|style| style.opacity(0.85))
+        .child(icon(glyph).size(pt(13.0)).text_color(gpui::white()))
+}
+
+/// Whether there is something below what a list shows. The list knows how far from its end it
+/// is only once every row has been measured; until then, whether it was scrolled at all.
+fn scrolled_up(list: &ListState) -> bool {
+    list.max_offset_for_scrollbar().y > px(0.0)
+        && list.is_scrolled_to_end().map_or_else(|| list.logical_scroll_top().item_ix < list.item_count(), |end| !end)
 }
 
 /// The find bar: what is looked for, how many blocks hold it, and the way out.
@@ -1544,14 +1869,21 @@ fn find_bar(shell: &Shell, id: &str, talk: &Talk, cx: &mut Context<Shell>) -> Di
         )
 }
 
-/// The conversation of the session a page is about.
-pub fn page(shell: &Shell, id: &str, worktrees: &[Worktree], cx: &mut Context<Shell>) -> AnyElement {
+/// The conversation in a pane `width` points wide; `corner` says the pane reaches the window's
+/// own bottom corner, where the pets' paw stands.
+pub fn page(shell: &Shell, id: &str, worktrees: &[Worktree], width: f32, corner: bool, cx: &mut Context<Shell>) -> AnyElement {
     let palette = &shell.palette;
     let Some(session) = session_for(shell, worktrees, id) else {
         return empty_state(palette, "bubble", "This session is no longer here", "Its log was deleted, or its worktree is gone.", None)
             .size_full()
             .into_any_element();
     };
+    // Steering: only where the agent's terminal is this app's own.
+    let hosted = worktrees
+        .iter()
+        .filter_map(|worktree| shell.snapshot.running.get(&worktree.path))
+        .flatten()
+        .any(|item| item.terminal.is_some() && item.session.as_ref().is_some_and(|one| one.id() == id));
     let weak: WeakEntity<Shell> = cx.entity().downgrade();
     let Some(talk) = shell.talks.get(id).filter(|talk| talk.loaded) else {
         // Asked once, after this frame: a page restored with the window has nothing read yet.
@@ -1563,7 +1895,7 @@ pub fn page(shell: &Shell, id: &str, worktrees: &[Worktree], cx: &mut Context<Sh
             .flex()
             .flex_col()
             .size_full()
-            .child(head(shell, session, cx))
+            .child(head(shell, session, worktrees, hosted, width, cx))
             .child(empty_state(palette, "bubble", &session.title, "Reading the conversation…", None).size_full())
             .into_any_element();
     };
@@ -1580,6 +1912,7 @@ pub fn page(shell: &Shell, id: &str, worktrees: &[Worktree], cx: &mut Context<Sh
         let (opened, closed, folded) = (Arc::new(talk.opened.clone()), Arc::new(talk.closed.clone()), Arc::new(talk.folded.clone()));
         let (selected, whole) = (talk.selected.clone(), Arc::new(talk.whole.clone()));
         let (provider, session_state) = (session.provider, session.state);
+        let spin = shell.motion.phase(1.0) as f32;
         // A turn under way counts its seconds: one more look in a second, asked for once.
         if live && talk.read.turns.last().is_some_and(|turn| turn.open) && !shell.talk_ticking.replace(true) {
             cx.spawn(async move |this, cx| {
@@ -1594,15 +1927,27 @@ pub fn page(shell: &Shell, id: &str, worktrees: &[Worktree], cx: &mut Context<Sh
         let run: Run = Arc::new(move |act, window, cx| {
             let _ = weak.update(cx, |shell, cx| shell.run(act, window, cx));
         });
+        let latest = scrolled_up(&talk.list).then(|| {
+            let list = talk.list.clone();
+            div().absolute().right(pt(12.0)).bottom(pt(12.0)).child(
+                pill_button(&shell.palette, "talk-latest", Some("arrow-down"), "Latest", true)
+                    .shadow_md()
+                    .tip(&shell.palette, "Go to the end of the conversation")
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        list.scroll_to_end();
+                        cx.notify();
+                    })),
+            )
+        });
         div()
-            .flex()
+            .relative()
             .size_full()
-            .justify_center()
             .child(
                 list(talk.list.clone(), move |index, _, _| {
                     let row = match rows[index] {
                         Row::Head(turn) => {
-                            let turn = &read.turns[turn];
+                            let place = turn;
+                            let turn = &read.turns[place];
                             let all_open =
                                 turn.tally.steps > 0 && turn.steps().iter().all(|step| step_open(&opened, &closed, turn, step, live));
                             let state = HeadState {
@@ -1612,23 +1957,29 @@ pub fn page(shell: &Shell, id: &str, worktrees: &[Worktree], cx: &mut Context<Sh
                                 folded: folded.contains(&turn.id),
                                 all_open,
                                 selected: selected.as_ref() == Some(&turn.id),
+                                whole: whole.contains(&turn.id),
                             };
-                            turn_head(&palette, &at, turn, state, run.clone())
+                            turn_head(&palette, &at, &read, place, state, run.clone())
                         }
                         Row::Steps(turn) => steps_row(&palette, &at, &read.turns[turn], run.clone()),
                         Row::Item(turn, item) => {
                             let turn = &read.turns[turn];
                             match &turn.items[item] {
                                 Item::Step(step) => {
-                                    let open = step_open(&opened, &closed, turn, step, live);
-                                    step_row(&palette, &at, step, turn.open && live, open, whole.contains(&step.id), run.clone())
+                                    let state = StepState {
+                                        live: turn.open && live,
+                                        opened: step_open(&opened, &closed, turn, step, live),
+                                        whole: whole.contains(&step.id),
+                                        spin,
+                                    };
+                                    step_row(&palette, &at, step, state, run.clone())
                                 }
                                 Item::Reply(entry) => {
-                                    reply(&palette, &entry.id, read.replies.get(&entry.id).map(Vec::as_slice).unwrap_or(&[]), run.clone())
+                                    reply(&palette, entry, read.replies.get(&entry.id).map(Vec::as_slice).unwrap_or(&[]), run.clone())
                                 }
-                                Item::Thinking(entry) => aside(&palette, "bubble", "Thinking", entry, true),
-                                Item::Note(entry) => aside(&palette, "warning", "Note", entry, false),
-                                Item::Queued(entry) => aside(&palette, "clock", "Queued — sent when the agent is free", entry, false),
+                                Item::Thinking(entry) => thinking(&palette, entry),
+                                Item::Note(entry) => note_row(&palette, entry),
+                                Item::Queued(entry) => queued(&palette, entry),
                             }
                         }
                     };
@@ -1642,23 +1993,17 @@ pub fn page(shell: &Shell, id: &str, worktrees: &[Worktree], cx: &mut Context<Sh
                         _ => row,
                     }
                 })
-                // A centred column, as wide as a conversation reads well.
-                .max_w(pt(980.0))
                 .size_full(),
             )
+            .children(latest)
             .into_any_element()
     };
-    // Steering: only where the agent's terminal is this app's own.
-    let hosted = worktrees
-        .iter()
-        .filter_map(|worktree| shell.snapshot.running.get(&worktree.path))
-        .flatten()
-        .any(|item| item.terminal.is_some() && item.session.as_ref().is_some_and(|one| one.id() == id));
     let ended = session.state == State::Ended;
     // A session that has ended can be typed to as well: it is continued here, then told.
     let foot = if hosted || ended {
         let (at, stop_at) = (id.to_string(), id.to_string());
         let working = hosted && session.state == State::Working;
+        let typed = !talk.message.read(cx).text().trim().is_empty();
         let resume = Act::Resume { path: session.cwd.clone(), session: session.id() };
         div()
             .flex()
@@ -1666,40 +2011,49 @@ pub fn page(shell: &Shell, id: &str, worktrees: &[Worktree], cx: &mut Context<Sh
             .items_end()
             .gap(pt(8.0))
             .w_full()
-            .px(pt(12.0))
-            .py(pt(9.0))
+            .pl(pt(16.0))
+            .pr(pt(crate::workbench::panes::foot_inset(shell, corner)))
+            .py(pt(10.0))
             .border_t_1()
             .border_color(palette.primary(0.09))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .min_h(pt(30.0))
+                    .min_h(pt(32.0))
                     .px(pt(10.0))
-                    .py(pt(5.0))
-                    .rounded(pt(7.0))
+                    .py(pt(6.0))
+                    .rounded(pt(12.0))
                     .bg(palette.primary(0.05))
                     .border_1()
-                    .border_color(palette.primary(0.12))
+                    .border_color(palette.border)
                     .text_size(pt(13.0))
                     .child(talk.message.clone()),
             )
+            .children((!hosted).then(|| {
+                pill_button(palette, "talk-continue", Some("play"), "Continue Here", false)
+                    .h(pt(32.0))
+                    .tip(palette, "Resume this conversation in a terminal inside Baboon.sh")
+                    .on_click(cx.listener(move |this, _, window, cx| this.run(resume.clone(), window, cx)))
+            }))
             // While the agent works: Ctrl-C to its terminal, as Escape or ⌃C there would be.
             .children(working.then(|| {
-                pill_button(palette, "talk-stop", Some("x"), "Stop", false)
+                round_button("talk-stop", "stop", palette.red())
                     .tip(palette, "Interrupt what the agent is doing (Ctrl-C in its terminal); the session stays")
                     .on_click(cx.listener(move |this, _, _, _| this.stop_agent(&stop_at)))
             }))
             .child(
-                pill_button(palette, "talk-send", Some("chevron-up"), if hosted { "Send" } else { "Continue and Send" }, true)
-                    .when(!hosted, |this| this.tip(palette, "Resume this conversation in a terminal here, then type the message into it"))
+                round_button("talk-send", "arrow-up", if typed { palette.accent } else { palette.secondary().opacity(0.35) })
+                    .tip(
+                        palette,
+                        if hosted {
+                            "Send (Return)"
+                        } else {
+                            "Continue and send: resume this conversation in a terminal here, then type the message into it"
+                        },
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| this.send_to_agent(&at, cx))),
             )
-            .children((!hosted).then(|| {
-                pill_button(palette, "talk-continue", Some("play"), "Continue Here", false)
-                    .tip(palette, "Resume this conversation in a terminal inside Baboon.sh")
-                    .on_click(cx.listener(move |this, _, window, cx| this.run(resume.clone(), window, cx)))
-            }))
     } else {
         let words = "This agent runs in another window; it is steered there.";
         let act = Act::Session(crate::session_acts::SessionAct::AskContinueHere(session.id()));
@@ -1713,8 +2067,9 @@ pub fn page(shell: &Shell, id: &str, worktrees: &[Worktree], cx: &mut Context<Sh
             .justify_between()
             .gap(pt(10.0))
             .w_full()
-            .px(pt(14.0))
-            .py(pt(8.0))
+            .pl(pt(16.0))
+            .pr(pt(crate::workbench::panes::foot_inset(shell, corner)))
+            .py(pt(10.0))
             .border_t_1()
             .border_color(palette.primary(0.09))
             .text_size(pt(11.5))
@@ -1726,7 +2081,7 @@ pub fn page(shell: &Shell, id: &str, worktrees: &[Worktree], cx: &mut Context<Sh
         .flex()
         .flex_col()
         .size_full()
-        .child(head(shell, session, cx))
+        .child(head(shell, session, worktrees, hosted, width, cx))
         .children(talk.finding.then(|| find_bar(shell, id, talk, cx)))
         .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(body))
         // What is being done about a message typed to a session that had ended.
@@ -1775,6 +2130,58 @@ mod tests {
         assert_eq!(duration(125.0), "2m 5s");
         assert_eq!(duration(3725.0), "1h 2m");
         assert_eq!(duration(-3.0), "0.0s");
+    }
+
+    fn step(status: StepStatus, duration: Option<f64>) -> Step {
+        let call = Entry {
+            id: "s".into(),
+            kind: baboon_core::transcript::Kind::Assistant,
+            text: String::new(),
+            timestamp: Some(100.0),
+            tool_id: None,
+            queued: false,
+            truncated: false,
+            tool: None,
+            outcome: None,
+        };
+        Step { id: "s".into(), call, result: None, status, duration }
+    }
+
+    #[test]
+    fn a_step_ends_in_how_it_went() {
+        let said = |step: Step, live: bool| step_ending(&step, live, 112.0);
+        assert_eq!(said(step(StepStatus::Running, None), true), Some(("12s".into(), Tone::Running)));
+        assert_eq!(said(step(StepStatus::Running, None), false), None, "left behind by an agent that is gone");
+        assert_eq!(said(step(StepStatus::Failed, Some(3.0)), true), Some(("failed".into(), Tone::Failed)));
+        assert_eq!(said(step(StepStatus::Interrupted, None), true), Some(("interrupted".into(), Tone::Quiet)));
+        assert_eq!(said(step(StepStatus::Done, Some(0.6)), true), Some(("0.6s".into(), Tone::Quiet)));
+        assert_eq!(said(step(StepStatus::Done, Some(0.4)), true), None, "too short to be worth saying");
+    }
+
+    #[test]
+    fn an_opened_step_repeats_only_a_command_its_line_could_not_hold() {
+        assert!(!repeats_command("cargo test --lib session\n"));
+        assert!(repeats_command("cd crates\ncargo test"));
+        assert!(repeats_command(&"x".repeat(121)));
+    }
+
+    #[test]
+    fn only_a_prompt_longer_than_its_head_offers_the_rest() {
+        assert!(!long_prompt("Fix the session refresh.\nThen run the tests."));
+        assert!(long_prompt("a\nb\nc\nd"));
+        assert!(long_prompt(&"word ".repeat(80)));
+    }
+
+    #[test]
+    fn the_line_under_a_session_says_where_it_runs_or_when_it_last_did() {
+        let mut session = Session::bare(Provider::ClaudeCode, "s1", "/w/api");
+        session.last_activity = 1_000.0;
+        assert_eq!(session_line(&session, false, 0, 1_000.0 + 7_200.0), "Ended · last active 2h ago");
+        session.state = State::Working;
+        session.effort = Some("high".into());
+        assert_eq!(session_line(&session, true, 1, 0.0), "Working · in a terminal inside Baboon.sh · effort high · 1 block");
+        session.state = State::Waiting;
+        assert_eq!(session_line(&session, false, 2, 0.0), "Waiting for you · in another window · effort high · 2 blocks");
     }
 
     #[test]

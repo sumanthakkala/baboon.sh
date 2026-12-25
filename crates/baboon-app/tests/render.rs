@@ -1856,6 +1856,64 @@ fn a_sessions_context_and_spend_stand_at_the_head_of_its_page_and_open_their_acc
     window.picture("spend-account");
 }
 
+/// Three pages in narrow panes: each head says whose page it is, in the repository's own menu
+/// on a right-click, and a conversation read back through offers the way to its end.
+#[test]
+fn narrow_pages_keep_whose_they_are_and_a_way_to_the_end() {
+    let folder = repository("narrow");
+    let log = folder.join(".git/s1.jsonl");
+    let lines = log_lines();
+    std::fs::write(&log, format!("{}\n", lines.join("\n"))).unwrap();
+    let (mut snapshot, target, path) = on_repository("baboon-classic", &folder);
+    let session = snapshot.running.get_mut(&path).unwrap()[0].session.as_mut().unwrap();
+    session.transcript = Some(log);
+    let id = session.id();
+    let mut window = Driven::open(1400.0, 700.0, snapshot, move |shell| shell.selection.activate_workbench(&target));
+    window.run(baboon_app::Act::Open { page: Page::Agent { id: id.clone() }, beside: false });
+    window.run(baboon_app::Act::Open { page: Page::Graph { path: path.clone() }, beside: true });
+    window.run(baboon_app::Act::Open { page: Page::changes(&path), beside: true });
+    let (at, talk) = (path.clone(), id.clone());
+    window.until("all three pages", move |shell| {
+        shell.changes.get(&at).is_some_and(|state| state.shown.is_some())
+            && shell.graphs.get(&at).is_some_and(|graph| graph.history.is_some())
+            && shell.talks.get(&talk).is_some_and(|talk| talk.loaded)
+    });
+    // Drawn once at its end, then read back to its start.
+    window.picture("narrow-pages");
+    let at = id.clone();
+    window.update(move |shell, cx| {
+        shell.talks[&at].list.scroll_to(gpui::ListOffset { item_ix: 0, offset_in_item: gpui::px(0.0) });
+        cx.notify();
+    });
+    window.picture("narrow-pages-scrolled");
+    let at = id.clone();
+    let top = move |shell: &Shell| shell.talks[&at].list.logical_scroll_top().item_ix;
+    assert_eq!(window.read(top.clone()), 0);
+    // The button stands in the list's corner, over the composer.
+    let right = 290.0
+        + window.read(|shell| {
+            let layout = shell.selection.layout_for(None);
+            let within = baboon_core::windows::Rect::new(0.0, 0.0, 1110.0, 560.0);
+            baboon_core::panes::Geometry::resolve(&layout.root, within, 180.0, 1.0, &Default::default()).panes[0].rect.width as f32
+        });
+    window.click(right - 40.0, 700.0 - 53.0 - 25.0);
+    assert!(window.read(top) > 0, "back at the end");
+    // The Changes page is the last: its swatch is the first thing in its head.
+    let left = window.read(|shell| {
+        let layout = shell.selection.layout_for(None);
+        let within = baboon_core::windows::Rect::new(0.0, 0.0, 1110.0, 560.0);
+        baboon_core::panes::Geometry::resolve(&layout.root, within, 180.0, 1.0, &Default::default()).panes[2].rect.x as f32
+    });
+    window.press(290.0 + left + 26.0, 202.0, gpui::MouseButton::Right);
+    let titles = window.read(|shell| shell.menu.as_ref().map(|menu| menu.items.len()));
+    let expected = window.read(|shell| {
+        let worktree = &shell.snapshot.groups[0].pods[0].members[0].worktree;
+        baboon_app::pod_menu::worktree(shell, worktree).len()
+    });
+    assert_eq!(titles, Some(expected), "the repository's own menu");
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 /// A message typed to a session that has ended is held while the session is continued in a
 /// terminal here; when the CLI never comes up the words go back in the field and the page says so.
 #[test]
@@ -1952,7 +2010,7 @@ fn a_conversation_reads_as_turns_with_steps_that_open_and_goes_on_as_the_log_gro
     });
     assert_eq!(
         steps,
-        ["search fn refresh w/src", "brush session/refresh.rs +2 −1", "terminal cargo test --lib session Run the session tests"]
+        ["search fn refresh w/src", "pencil session/refresh.rs +2 −1", "terminal cargo test --lib session Run the session tests"]
     );
     let at = id.clone();
     assert_eq!(

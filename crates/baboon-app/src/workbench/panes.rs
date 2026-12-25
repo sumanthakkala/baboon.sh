@@ -540,7 +540,7 @@ fn content(
     let height = if live.is_some() { height - FACE_BAR } else { height };
     let body = match page {
         Page::Overview => unreachable!("handled above"),
-        Page::Agent { id } => crate::conversation::page(shell, id, worktrees, cx),
+        Page::Agent { id } => crate::conversation::page(shell, id, worktrees, width, corner, cx),
         Page::Terminal { id } => crate::terminal::page(shell, &id.to_string(), worktrees, width, height, corner, window, cx),
         Page::Output { pid } => crate::process::output_page(shell, *pid, worktrees, width, height, window, cx),
         Page::Process { pid } => crate::process::page(shell, *pid, worktrees, cx),
