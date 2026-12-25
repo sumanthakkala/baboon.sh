@@ -236,10 +236,7 @@ impl Shell {
         // The ticket the pod is for: its identifier belongs in the subject.
         let issues: Vec<String> = self
             .snapshot
-            .groups
-            .iter()
-            .flat_map(|group| &group.pods)
-            .find(|pod| pod.members.iter().any(|member| member.worktree.path == path))
+            .pod_holding(path)
             .map(|pod| pod.issues().iter().map(|issue| issue.identifier.clone()).collect())
             .unwrap_or_default();
         let at = path.to_string();

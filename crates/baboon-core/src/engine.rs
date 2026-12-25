@@ -336,11 +336,17 @@ impl Engine {
     /// Rescans the projects in scope: repositories newly cloned into a root join its project,
     /// and its pods are rebuilt from what git says. One click does all of it. The selected
     /// project first, so what is in front is never behind the others; with "All projects" on,
-    /// every other project follows (a group would otherwise stay empty until it was selected).
+    /// every other project follows (a group would otherwise stay empty until it was selected),
+    /// and so does a project with a tab open: the tab stays when another project is selected.
     pub fn refresh(&mut self) {
         let _trace = crate::trace::span(c"Workspace refresh");
         let Some(current) = self.selected_project().map(|p| p.id) else { return };
-        let others: Vec<Uuid> = self.projects_in_scope().iter().map(|p| p.id).filter(|id| *id != current).collect();
+        let mut others: Vec<Uuid> = self.projects_in_scope().iter().map(|p| p.id).filter(|id| *id != current).collect();
+        for id in self.projects_with_tabs() {
+            if id != current && !others.contains(&id) {
+                others.push(id);
+            }
+        }
         self.refresh_project(current);
         for id in others {
             self.refresh_project(id);

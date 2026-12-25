@@ -122,10 +122,11 @@ impl Shell {
                 });
             }
         }
-        let several = snapshot.groups.len() > 1;
+        // Every project's pods, each saying whose it is: jumping is how one project is left for
+        // another without selecting it first.
+        let several = snapshot.every_group().count() > 1;
         let pods = snapshot
-            .groups
-            .iter()
+            .every_group()
             .flat_map(|group| group.pods.iter().map(move |pod| (group, pod)))
             .map(|(group, pod)| palette::PodEntry {
                 project_id: pod.project_id,

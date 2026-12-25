@@ -11,7 +11,10 @@ use crate::tip::Tipped;
 use baboon_core::panes::Target;
 use gpui::{div, prelude::*, px, Context, Div, FontWeight, MouseButton, SharedString};
 
-pub const HEIGHT: f32 = 32.0;
+pub const HEIGHT: f32 = 38.0;
+/// The well left above the tabs' shoulders.
+const SHOULDER: f32 = 6.0;
+const RADIUS: f32 = 8.0;
 
 pub fn strip(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
@@ -19,47 +22,87 @@ pub fn strip(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let rule = palette.primary(0.12);
     let active = shell.selection.workbench.clone();
 
-    let tab = |id: SharedString, glyph: &'static str, title: String, selected: bool, dashed: bool| {
-        let ink = if selected { palette.text() } else { palette.secondary() };
-        div()
-            .id(id)
-            .group("tab")
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(pt(6.0))
-            .h_full()
-            .pl(pt(12.0))
-            .pr(pt(8.0))
-            .max_w(pt(260.0))
-            .text_size(pt(12.5))
-            .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-            .text_color(ink)
-            .cursor_pointer()
-            .rounded_t(pt(7.0))
-            .when(selected, |this| {
-                // Cut out of the well: no ground of its own, a hairline round its shoulders, the
-                // accent along its top, and the rule stops at its sides.
-                this.border_l_1()
-                    .border_r_1()
-                    .border_color(rule)
-                    .child(div().absolute().top_0().left_0().right_0().h(px(2.0)).rounded_t(pt(7.0)).bg(palette.accent))
-            })
-            .when(!selected, |this| this.bg(well).border_b_1().border_color(rule).hover(|style| style.bg(palette.primary(0.1))))
-            .when(dashed, |this| this.border_dashed())
-            .child(icon(glyph).size(pt(12.0)).text_color(if selected { palette.accent } else { ink }))
-            .child(div().truncate().child(title))
-    };
+    let tab =
+        |id: SharedString, glyph: &'static str, title: String, selected: bool, dashed: bool, separator: bool, tickets: Option<String>| {
+            let lit = SharedString::from(format!("{id}-lit"));
+            let ink = if selected { palette.text() } else { palette.secondary() };
+            let mark = if id == "tab-all" { ink } else { palette.accent };
+            div()
+                .id(id)
+                .group(lit.clone())
+                .relative()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(pt(7.0))
+                .h_full()
+                .pt(pt(SHOULDER))
+                .pl(pt(12.0))
+                .pr(pt(8.0))
+                .text_size(pt(12.5))
+                .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                .text_color(ink)
+                .cursor_pointer()
+                .map(|this| {
+                    let shape = div().absolute().top(pt(SHOULDER)).left_0().right_0().bottom_0().rounded_t(pt(RADIUS));
+                    if selected {
+                        // Cut out of the well: no ground of its own, a hairline round its shoulders,
+                        // the accent along its top, and the rule stops at its sides.
+                        this.child(div().absolute().top_0().left_0().right_0().h(pt(SHOULDER)).bg(well)).child(
+                            shape
+                                .overflow_hidden()
+                                .border_t_1()
+                                .border_l_1()
+                                .border_r_1()
+                                .when(dashed, |this| this.border_dashed())
+                                .border_color(if dashed { palette.accent.opacity(0.7) } else { rule })
+                                .child(div().absolute().top_0().left_0().right_0().h(px(2.0)).bg(palette.accent)),
+                        )
+                    } else {
+                        // Part of the well, standing on its rule, lifted a little under the pointer.
+                        this.bg(well)
+                            .child(div().absolute().left_0().right_0().bottom_0().h(px(1.0)).bg(rule))
+                            .child(
+                                shape
+                                    .when(dashed, |this| {
+                                        this.border_t_1()
+                                            .border_l_1()
+                                            .border_r_1()
+                                            .border_dashed()
+                                            .border_color(palette.accent.opacity(0.45))
+                                    })
+                                    .group_hover(lit, |style| style.bg(palette.primary(0.06))),
+                            )
+                            .when(separator, |this| {
+                                this.child(div().absolute().right_0().top(pt(SHOULDER + 8.0)).bottom(pt(9.0)).w(px(1.0)).bg(rule))
+                            })
+                    }
+                })
+                .child(icon(glyph).flex_none().size(pt(12.0)).text_color(mark))
+                // The ticket first: a long name is cut at its end, and the ticket says which it is.
+                .children(tickets.map(|tickets| {
+                    div().flex_none().font_family(crate::terminal::FONT).text_size(pt(11.0)).text_color(palette.accent).child(tickets)
+                }))
+                .child(div().truncate().max_w(pt(200.0)).child(title))
+        };
 
-    let mut row = div().flex().flex_none().w_full().h(pt(HEIGHT)).child(div().w(pt(8.0)).h_full().bg(well).border_b_1().border_color(rule));
+    let mut row =
+        div().flex().flex_none().w_full().h(pt(HEIGHT)).child(div().w(pt(12.0)).h_full().bg(well).border_b_1().border_color(rule));
     // Everything waiting, wherever it is: the one number to glance at.
     let waiting = shell.snapshot.attention.len();
     row = row.child(
-        tab("tab-all".into(), "grid", "All".into(), active.is_none(), false)
-            .pr(pt(12.0))
-            .children((waiting > 0).then(|| attention_badge(palette, waiting)))
-            .on_click(cx.listener(|this, _, window, cx| this.run(Act::ShowAll, window, cx))),
+        tab(
+            "tab-all".into(),
+            "grid",
+            "All".into(),
+            active.is_none(),
+            false,
+            separated(None, shell.selection.open.first(), active.as_ref()),
+            None,
+        )
+        .pr(pt(12.0))
+        .children((waiting > 0).then(|| attention_badge(palette, waiting)))
+        .on_click(cx.listener(|this, _, window, cx| this.run(Act::ShowAll, window, cx))),
     );
     let count = shell.selection.open.len();
     // A drag along the strip, while one is under way: the tabs are drawn where it puts them.
@@ -75,7 +118,8 @@ pub fn strip(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     for (index, target) in shell.selection.open.iter().enumerate() {
         let selected = active.as_ref() == Some(target);
         let (glyph, dashed) = match target {
-            Target::Pod { .. } => ("box", false),
+            Target::Pod { .. } => ("grid", false),
+            Target::Worktree { path } if shell.snapshot.worktrees.get(path).is_some_and(|worktree| worktree.is_main) => ("home", true),
             Target::Worktree { .. } => ("branch", true),
             Target::Space { .. } => ("cave", false),
         };
@@ -87,8 +131,29 @@ pub fn strip(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             && shell.wants_attention(crate::workbench::worktrees(&shell.snapshot, target).iter().map(|worktree| &worktree.path));
         let dragged = DraggedTab { target: target.clone(), title: title.clone(), glyph };
         let make = label.clone();
-        let element = tab(SharedString::from(format!("tab-{index}")), glyph, title, selected, dashed)
-            .when(marked, |this| crate::motion::tab_halo(this.child(crate::motion::mark(shell)), shell, 7.0))
+        // No separator while a tab is dragged: none of them is in its place.
+        let separator = riding.is_none() && separated(Some(target), shell.selection.open.get(index + 1), active.as_ref());
+        let says = Says::of(shell, target);
+        let element = tab(SharedString::from(format!("tab-{index}")), glyph, title, selected, dashed, separator, says.tickets)
+            .children(says.main.then(|| {
+                div()
+                    .flex_none()
+                    .px(pt(5.0))
+                    .py(pt(1.0))
+                    .rounded_full()
+                    .bg(palette.primary(0.08))
+                    .text_size(pt(10.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(palette.secondary())
+                    .child("main")
+            }))
+            .children(says.project.map(|project| {
+                div().flex_none().text_size(pt(11.0)).font_weight(FontWeight::NORMAL).text_color(palette.tertiary()).child(project)
+            }))
+            // One mark for the agents: working or waiting. One that has finished unseen lights
+            // the whole tab instead, never two marks for one fact.
+            .children(says.agents.filter(|_| !marked).map(|working| crate::motion::agent_dot(shell, working, 6.0)))
+            .when(marked, |this| crate::motion::tab_halo(this, shell, SHOULDER, RADIUS))
             .when_some(riding.filter(|drag| drag.from != index).map(|drag| drag.offset(index)), |this, offset| this.left(px(offset)))
             .on_drag(dragged, move |dragged: &DraggedTab, _, _, cx| make(&dragged.title, dragged.glyph, cx))
             // Where a drag is measured from.
@@ -117,8 +182,12 @@ pub fn strip(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                     .flex_none()
                     .items_center()
                     .justify_center()
-                    .size(pt(16.0))
+                    .size(pt(18.0))
                     .rounded(pt(4.0))
+                    // Its place is kept whether it shows or not, so no tab moves for it.
+                    .when(!selected, |this| {
+                        this.opacity(0.0).group_hover(SharedString::from(format!("tab-{index}-lit")), |style| style.opacity(1.0))
+                    })
                     .hover(|style| style.bg(palette.primary(0.14)))
                     .child(icon("x").size(pt(9.0)).text_color(palette.secondary()))
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -193,6 +262,58 @@ pub fn strip(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     }))
 }
 
+/// Whether a line parts two neighbours: only two that are both at rest. The tab showing has
+/// edges of its own. `None` on the left is All, which is showing when no tab is.
+fn separated(left: Option<&Target>, right: Option<&Target>, showing: Option<&Target>) -> bool {
+    right.is_some() && left != showing && right != showing
+}
+
+/// The project a tab belongs to: a pod's own, or the one whose folder a worktree is in.
+fn project_of(shell: &Shell, target: &Target) -> Option<String> {
+    let projects = &shell.snapshot.projects;
+    match target {
+        Target::Pod { project_id, .. } => projects.iter().find(|project| project.id == *project_id),
+        Target::Worktree { path } => projects.iter().find(|project| std::path::Path::new(path).starts_with(project.root())),
+        Target::Space { .. } => None,
+    }
+    .map(|project| project.name.clone())
+}
+
+/// What a tab says after its name.
+#[derive(Debug, Default, PartialEq)]
+pub struct Says {
+    /// The pod's ticket, and how many more it has.
+    pub tickets: Option<String>,
+    /// A main checkout.
+    pub main: bool,
+    /// Its project, once there is more than one to tell apart.
+    pub project: Option<String>,
+    /// Whether an agent in it works (true) or only waits (false); none when none runs.
+    pub agents: Option<bool>,
+}
+
+impl Says {
+    pub fn of(shell: &Shell, target: &Target) -> Says {
+        let snapshot = &shell.snapshot;
+        let worktrees = crate::workbench::worktrees(snapshot, target);
+        let live = snapshot.live_summary(worktrees.iter().map(|worktree| worktree.path.as_str()));
+        let tickets = match target {
+            Target::Pod { project_id, slug } => shell.pod(*project_id, slug).and_then(|pod| match pod.issues() {
+                [] => None,
+                [only] => Some(only.identifier.clone()),
+                [first, rest @ ..] => Some(format!("{} +{}", first.identifier, rest.len())),
+            }),
+            _ => None,
+        };
+        Says {
+            tickets,
+            main: matches!(target, Target::Worktree { .. }) && worktrees.first().is_some_and(|worktree| worktree.is_main),
+            project: project_of(shell, target).filter(|_| snapshot.projects.len() > 1),
+            agents: (live.agents() > 0).then_some(live.working_agents > 0),
+        }
+    }
+}
+
 /// A tab's right-click: beside, its column, closing — this one, the others, all — where it is
 /// listed among the main pages, and its folders in the Finder.
 pub fn menu(shell: &Shell, target: &Target) -> Vec<MenuItem> {
@@ -237,10 +358,8 @@ pub fn help(shell: &Shell, target: &Target, attention: bool) -> String {
     let snapshot = &shell.snapshot;
     let worktrees = crate::workbench::worktrees(snapshot, target);
     let mut line = shell.tab_title(target);
-    let mut project = None;
     match target {
         Target::Pod { project_id, slug } => {
-            project = snapshot.project(*project_id).map(|project| project.name.clone());
             let issues: Vec<String> = shell
                 .pod(*project_id, slug)
                 .map(|pod| pod.issues().iter().map(|issue| issue.identifier.clone()).collect())
@@ -260,7 +379,7 @@ pub fn help(shell: &Shell, target: &Target, attention: bool) -> String {
         }
         Target::Space { .. } => {}
     }
-    if let Some(project) = project {
+    if let Some(project) = project_of(shell, target) {
         line = format!("{line} · {project}");
     }
     let mut lines = vec![line];
@@ -277,7 +396,14 @@ pub fn help(shell: &Shell, target: &Target, attention: bool) -> String {
     }
     let live = snapshot.live_summary(worktrees.iter().map(|worktree| worktree.path.as_str()));
     if attention {
-        lines.push("The mark: an agent here has finished and you have not opened it yet.".into());
+        lines.push("The lit outline: an agent here has finished and you have not opened it yet.".into());
+    }
+    if !attention && live.agents() > 0 {
+        lines.push(if live.working_agents > 0 {
+            "The green dot: an agent here is working.".into()
+        } else {
+            "The orange dot: an agent here is waiting for you.".into()
+        });
     }
     if let Some(live) = live.summary() {
         lines.push(live);
@@ -401,6 +527,17 @@ pub fn attention_badge(palette: &Palette, count: usize) -> gpui::Stateful<Div> {
 #[cfg(test)]
 mod drag_tests {
     use super::*;
+
+    #[test]
+    fn a_line_parts_two_tabs_at_rest_and_none_touches_the_one_showing() {
+        let tab = |path: &str| Target::Worktree { path: path.into() };
+        let (a, b, c) = (tab("/a"), tab("/b"), tab("/c"));
+        assert!(separated(Some(&a), Some(&b), Some(&c)));
+        assert!(separated(None, Some(&a), Some(&c)), "All is at rest while a tab shows");
+        assert!(!separated(None, Some(&a), None), "All is showing");
+        assert!(!separated(Some(&a), Some(&b), Some(&a)) && !separated(Some(&a), Some(&b), Some(&b)));
+        assert!(!separated(Some(&c), None, Some(&a)), "nothing to part the last tab from");
+    }
 
     fn drag(from: usize) -> StripDrag {
         // Three tabs, 100, 120 and 80 wide, from x = 10.

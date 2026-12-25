@@ -402,13 +402,38 @@ impl Engine {
     /// The Pods view's groups, one per project in scope, each in the order the scan gave. A
     /// project not scanned yet has an empty group.
     pub fn pod_groups(&self) -> Vec<Group> {
-        self.projects_in_scope()
-            .into_iter()
-            .map(|project| Group {
-                project: project.clone(),
-                pods: self.scans.get(&project.id).map(|scan| scan.pods.clone()).unwrap_or_default(),
-            })
+        self.projects_in_scope().into_iter().map(|project| self.pod_group(project)).collect()
+    }
+
+    /// The scanned projects the Pods view is not listing now. A tab of the strip stays open
+    /// whichever project is selected, so what it shows is found here when it is not above.
+    pub fn pod_groups_elsewhere(&self) -> Vec<Group> {
+        let listed: Vec<uuid::Uuid> = self.projects_in_scope().iter().map(|project| project.id).collect();
+        self.state
+            .projects
+            .iter()
+            .filter(|project| !listed.contains(&project.id) && self.scans.contains_key(&project.id))
+            .map(|project| self.pod_group(project))
             .collect()
+    }
+
+    fn pod_group(&self, project: &Project) -> Group {
+        Group { project: project.clone(), pods: self.scans.get(&project.id).map(|scan| scan.pods.clone()).unwrap_or_default() }
+    }
+
+    /// The projects the open tabs belong to, whichever is selected: a pod's own, and the one a
+    /// worktree's folder is under.
+    pub fn projects_with_tabs(&self) -> Vec<uuid::Uuid> {
+        use crate::panes::Target;
+        let open = self.window().open;
+        let holds = |project: &Project| {
+            open.iter().any(|target| match target {
+                Target::Pod { project_id, .. } => *project_id == project.id,
+                Target::Worktree { path } => std::path::Path::new(path).starts_with(project.root()),
+                Target::Space { .. } => false,
+            })
+        };
+        self.state.projects.iter().filter(|project| holds(project)).map(|project| project.id).collect()
     }
 }
 
@@ -514,6 +539,21 @@ mod tests {
         engine.set_project_scope(ProjectScope::All);
         engine.refresh();
         assert!(engine.scans.contains_key(&other), "with All projects on, the others are scanned too, not left as empty groups");
+    }
+
+    #[test]
+    fn a_project_with_a_tab_open_is_scanned_whichever_is_selected() {
+        use crate::panes::Target;
+        let (mut engine, _home) = crate::board::tests::engine("pods-tabs", false);
+        let other = Uuid::parse_str(crate::board::tests::OTHER).unwrap();
+        let mut window = engine.window();
+        window.open = vec![Target::Pod { project_id: other, slug: "spike".into() }];
+        engine.set_window(&window);
+        assert_eq!(engine.projects_with_tabs(), [other]);
+        engine.refresh();
+        assert!(engine.scans.contains_key(&other), "its tab has a name and worktrees to show");
+        assert_eq!(engine.pod_groups().len(), 1, "the page still lists the selected project alone");
+        assert_eq!(engine.pod_groups_elsewhere().iter().map(|group| group.project.id).collect::<Vec<_>>(), [other]);
     }
 
     #[test]

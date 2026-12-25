@@ -588,8 +588,7 @@ fn worktree_row(shell: &Shell, worktree: &Worktree, show_repo: bool, cx: &mut Co
     let snapshot = &shell.snapshot;
     let path = worktree.path.clone();
     let state = snapshot.windows.get(&path).copied();
-    let pod =
-        snapshot.groups.iter().flat_map(|group| &group.pods).find(|pod| pod.members.iter().any(|member| member.worktree.path == path));
+    let pod = snapshot.pod_holding(&path);
     let now = snapshot.minute as f64 * 60.0;
     let name = if worktree.is_main { "main checkout".to_string() } else { worktree.folder_name() };
     let title = if show_repo { format!("{} · {name}", worktree.repo_name) } else { name };

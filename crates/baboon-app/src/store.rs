@@ -41,6 +41,9 @@ pub struct Snapshot {
     pub providers: Vec<baboon_core::process::Provider>,
     /// One group per project in scope, each in the order its scan gave.
     pub groups: Vec<Group>,
+    /// The scanned projects not in scope: the pages do not list them, and a tab open on one of
+    /// their pods is as good as any other.
+    pub elsewhere: Vec<Group>,
     /// The repositories of the same projects, each with its worktrees, unfiltered.
     pub repos: Vec<baboon_core::repos_page::RepoGroup>,
     /// The spaces, each with its folders as the Workbench lists them.
@@ -89,6 +92,7 @@ impl Snapshot {
     pub fn of(api: &Api) -> Snapshot {
         let engine = &api.engine;
         let groups = engine.pod_groups();
+        let elsewhere = engine.pod_groups_elsewhere();
         let mut statuses = HashMap::new();
         let mut worktrees = HashMap::new();
         let mut running = HashMap::new();
@@ -98,7 +102,8 @@ impl Snapshot {
         let mut locks = HashMap::new();
         let mut branch_away = HashMap::new();
         let mut spinoffs = HashMap::new();
-        let members = groups.iter().flat_map(|group| &group.pods).flat_map(|pod| &pod.members).map(|member| &member.worktree);
+        let every = || groups.iter().chain(&elsewhere);
+        let members = every().flat_map(|group| &group.pods).flat_map(|pod| &pod.members).map(|member| &member.worktree);
         let spaces: Vec<_> = engine
             .ordered_spaces()
             .into_iter()
@@ -130,7 +135,10 @@ impl Snapshot {
                     .spinoff_pods(worktree, &api.spinoffs_found)
                     .into_iter()
                     .filter_map(|pod| {
-                        let project = groups.iter().find(|group| group.pods.iter().any(|other| other.slug == pod.slug))?.project.id;
+                        let project = every()
+                            .find(|group| group.pods.iter().any(|other| other.slug == pod.slug && other.project_id == pod.project_id))?
+                            .project
+                            .id;
                         Some((project, pod.slug.clone(), pod.name()))
                     })
                     .collect();
@@ -164,6 +172,7 @@ impl Snapshot {
             sort: engine.pods_sort(),
             providers: api.enabled_providers(),
             groups,
+            elsewhere,
             repos: engine.repo_groups(),
             spaces: spaces.clone(),
             statuses,
@@ -193,6 +202,21 @@ impl Snapshot {
 
     pub fn selected(&self) -> Option<&Project> {
         self.selected_project.and_then(|id| self.project(id))
+    }
+
+    /// Every group known, the ones the pages list first: for what is about one pod wherever it
+    /// is (a tab, a worktree's own pod), never for a list of the page's.
+    pub fn every_group(&self) -> impl Iterator<Item = &Group> {
+        self.groups.iter().chain(&self.elsewhere)
+    }
+
+    pub fn pod(&self, project: Uuid, slug: &str) -> Option<&baboon_core::models::Pod> {
+        self.every_group().filter(|group| group.project.id == project).flat_map(|group| &group.pods).find(|pod| pod.slug == slug)
+    }
+
+    /// The pod a worktree is a member of, in any project.
+    pub fn pod_holding(&self, path: &str) -> Option<&baboon_core::models::Pod> {
+        self.every_group().flat_map(|group| &group.pods).find(|pod| pod.members.iter().any(|member| member.worktree.path == path))
     }
 
     pub fn pods_in_scope(&self) -> usize {

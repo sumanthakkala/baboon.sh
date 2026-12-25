@@ -1172,19 +1172,14 @@ impl Shell {
     }
 
     pub fn pod(&self, project: Uuid, slug: &str) -> Option<&Pod> {
-        self.snapshot.groups.iter().filter(|group| group.project.id == project).flat_map(|group| &group.pods).find(|pod| pod.slug == slug)
+        self.snapshot.pod(project, slug)
     }
 
     /// The tab for a folder, from what is on screen: the pod one of whose worktrees it is, in
     /// any project; else, with the Grotto on, the space it is a folder of (or inside); else the
     /// worktree alone. Paths are matched as the scan wrote them: nothing here reads the disk.
     pub fn target_around(&self, path: &str) -> Target {
-        let pod = self
-            .snapshot
-            .groups
-            .iter()
-            .flat_map(|group| &group.pods)
-            .find(|pod| pod.members.iter().any(|member| member.worktree.path == path));
+        let pod = self.snapshot.pod_holding(path);
         if let Some(pod) = pod {
             return Target::Pod { project_id: pod.project_id, slug: pod.slug.clone() };
         }

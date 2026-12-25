@@ -698,6 +698,57 @@ fn a_row_or_a_tab_dragged_onto_a_pane_becomes_a_tab_there_or_splits_it() {
     assert_eq!(tabs(&mut window), [vec![graph, Page::Overview]]);
 }
 
+/// A tab stays what it is whichever project is selected: its name, its tickets, its project and
+/// its agents on the strip, and its repositories in the Workbench.
+#[test]
+fn a_tab_of_another_project_keeps_its_name_its_worktrees_and_its_marks() {
+    use baboon_app::tabstrip::Says;
+    let mut snapshot = busy("cursor-dark");
+    let mine = pod_target(&snapshot);
+    let second = Target::Pod { project_id: snapshot.projects[0].id, slug: "search".into() };
+    let mut side = fixture("cursor-dark", ProjectScope::All).groups.remove(1);
+    side.project = snapshot.projects[1].clone();
+    side.pods.iter_mut().for_each(|pod| pod.project_id = snapshot.projects[1].id);
+    let path = side.pods[0].members[0].worktree.path.clone();
+    snapshot.worktrees.insert(path.clone(), side.pods[0].members[0].worktree.clone());
+    snapshot.live.insert(path.clone(), LiveSummary { working_agents: 0, waiting_agents: 1, servers: 0, shells: 0 });
+    let theirs = Target::Pod { project_id: side.project.id, slug: "spike".into() };
+    // The selected project's pods alone are the page's.
+    snapshot.elsewhere = vec![side];
+    let open = [mine.clone(), second, theirs.clone()];
+    let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| {
+        for target in &open {
+            shell.selection.activate_workbench(target);
+        }
+    });
+    assert_eq!(window.read(|shell| shell.tab_title(&theirs)), "Spike: realtime cursors");
+    assert_eq!(
+        window.read(|shell| Says::of(shell, &theirs)),
+        Says { tickets: None, main: false, project: Some("Side Project".into()), agents: Some(false) }
+    );
+    assert_eq!(
+        window.read(|shell| Says::of(shell, &mine)),
+        Says { tickets: Some("ENG-412".into()), main: false, project: Some("Demo".into()), agents: Some(true) }
+    );
+    let shown = window.read(|shell| baboon_app::workbench::worktrees(&shell.snapshot, &theirs));
+    assert_eq!(shown.iter().map(|worktree| worktree.path.clone()).collect::<Vec<_>>(), [path]);
+    assert_eq!(window.read(|shell| shell.snapshot.pods_in_scope()), 10, "the page lists what it did");
+    window.picture("tabs-of-two-projects");
+    // An agent finished in a tab not in front: the whole tab is lit, in place of its dot.
+    window.update(|shell, _| {
+        let api = shell.snapshot.groups[0].pods[0].members[0].worktree.path.clone();
+        Arc::make_mut(&mut shell.snapshot).attention = vec![baboon_core::attention::Event {
+            session_id: "s1".into(),
+            kind: baboon_core::attention::Kind::Finished,
+            provider: Provider::ClaudeCode,
+            title: "Fix the session refresh race".into(),
+            worktree_path: api,
+            at: 0.0,
+        }];
+    });
+    window.picture("tabs-one-lit");
+}
+
 /// The busy pod with what GitHub, the agents' locks and the desktop say about its worktrees.
 fn badged(theme: &str) -> Snapshot {
     use baboon_core::github::{CheckSummary, PullRequest, PullRequestState};
@@ -1039,7 +1090,7 @@ fn a_strip_tab_dragged_along_the_strip_moves_and_down_into_the_window_opens_besi
 
     // The other tab, held over the window's right half: that half is marked, and let go it
     // opens there beside what was showing, with the focus.
-    window.hold((400.0, 60.0), &[(410.0, 90.0), (1100.0, 500.0)]);
+    window.hold((560.0, 60.0), &[(570.0, 90.0), (1100.0, 500.0)]);
     assert_eq!(window.read(|shell| shell.column_drop), Some((None, false)));
     window.picture("column-drop");
     window.release((1100.0, 500.0));

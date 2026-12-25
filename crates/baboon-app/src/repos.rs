@@ -143,8 +143,7 @@ pub(crate) fn worktree_row(shell: &Shell, worktree: &Worktree, show_repo: bool, 
     let palette = &shell.palette;
     let snapshot = &shell.snapshot;
     let path = worktree.path.clone();
-    let pod =
-        snapshot.groups.iter().flat_map(|group| &group.pods).find(|pod| pod.members.iter().any(|member| member.worktree.path == path));
+    let pod = snapshot.pod_holding(&path);
     let title = match (show_repo, worktree.is_main) {
         (false, true) => "main checkout".to_string(),
         (true, true) => format!("{} · main checkout", worktree.repo_name),

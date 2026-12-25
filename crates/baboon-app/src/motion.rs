@@ -388,14 +388,15 @@ impl Shell {
         looping.then_some(LOOP_FPS).or(clock)
     }
 
-    /// An agent at work in the tab showing, whose mark spins in its rows and heads.
+    /// An agent at work in any open tab: its dot breathes on the strip, and its mark spins in
+    /// the rows and heads of the tab showing.
     fn agent_working_in_view(&self) -> bool {
-        let Some(target) = self.selection.workbench.as_ref().filter(|_| !self.settings_cover() && !self.menu_bar.alone) else {
-            return false;
-        };
-        crate::workbench::worktrees(&self.snapshot, target)
-            .iter()
-            .any(|worktree| self.snapshot.live.get(&worktree.path).is_some_and(|live| live.working_agents > 0))
+        !self.menu_bar.alone
+            && self.selection.open.iter().chain(self.selection.workbench.as_ref()).any(|target| {
+                crate::workbench::worktrees(&self.snapshot, target)
+                    .iter()
+                    .any(|worktree| self.snapshot.live.get(&worktree.path).is_some_and(|live| live.working_agents > 0))
+            })
     }
 
     /// A theme asked for from the brush, the menu or its key: arriving as a wash where the
@@ -532,6 +533,14 @@ pub fn mark_in(palette: &Palette, motion: &Motion, size: f32) -> Div {
         .child(div().size(pt(size * scale)).rounded_full().bg(palette.accent).opacity(opacity))
 }
 
+/// How an agent stands, as a dot: green and breathing while it works, orange and still while it
+/// waits for the user.
+pub fn agent_dot(shell: &Shell, working: bool, size: f32) -> Div {
+    let palette = &shell.palette;
+    let strength = if working && shell.motion.moving() { 0.35 + 0.65 * shell.motion.breath(0.9) } else { 1.0 };
+    div().flex_none().size(pt(size)).rounded_full().bg(if working { palette.green() } else { palette.orange() }).opacity(strength)
+}
+
 /// A marked tab or row's light: the wash under it and the outline's strength, breathing.
 pub fn halo(palette: &Palette, motion: &Motion) -> (Hsla, Hsla) {
     // Still, the outline sits between the breath's two ends rather than at its brightest.
@@ -550,14 +559,17 @@ pub fn row_halo<E: Styled + ParentElement>(element: E, shell: &Shell, radius: f3
 }
 
 /// A marked tab's light: its own shoulders lit, open along its foot where it joins the page.
-pub fn tab_halo<E: Styled + ParentElement>(element: E, shell: &Shell, radius: f32) -> E {
+/// `shoulder` is the well left above the tab.
+pub fn tab_halo<E: Styled + ParentElement>(element: E, shell: &Shell, shoulder: f32, radius: f32) -> E {
     let (wash, outline) = halo(&shell.palette, &shell.motion);
-    element.bg(wash).child(
+    element.child(
         div()
             .absolute()
-            .top_0()
+            .top(pt(shoulder))
             .left_0()
-            .size_full()
+            .right_0()
+            .bottom_0()
+            .bg(wash)
             .rounded_t(pt(radius))
             .border_t(gpui::px(1.5))
             .border_l(gpui::px(1.5))

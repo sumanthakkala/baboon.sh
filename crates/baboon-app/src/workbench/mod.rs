@@ -18,11 +18,7 @@ use gpui::{div, prelude::*, Context, Div, Window};
 pub fn worktrees(snapshot: &Snapshot, target: &Target) -> Vec<Worktree> {
     match target {
         Target::Pod { project_id, slug } => snapshot
-            .groups
-            .iter()
-            .filter(|group| group.project.id == *project_id)
-            .flat_map(|group| &group.pods)
-            .find(|pod| pod.slug == *slug)
+            .pod(*project_id, slug)
             .map(|pod| pod.members.iter().map(|member| member.worktree.clone()).collect())
             .unwrap_or_default(),
         Target::Worktree { path } => snapshot.worktrees.get(path).cloned().into_iter().collect(),
