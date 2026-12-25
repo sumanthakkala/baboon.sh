@@ -5,22 +5,24 @@
 //! store, on its worker, and the page draws the value handed back. Nothing of it is read
 //! until the page is first shown.
 
-use crate::controls::{card, empty_state, pill_button};
+use crate::controls::{card, count_pill, empty_state, head_titles, icon_button, page_head, pill_button, selection, selection_edge};
 use crate::icons::icon;
 use crate::input::{InputEvent, TextInput};
 use crate::menu::MenuItem;
+use crate::page_type::PageType;
 use crate::shell::{Act, Shell};
 use crate::stash_thumbs::Thumbnails;
 use crate::textarea::AreaEvent;
 use crate::textarea::{Inks, TextArea};
-use crate::theme::pt;
+use crate::theme::{pt, Palette};
 use crate::tip::Tipped;
 use baboon_core::markdown_edit::Format;
 use baboon_core::panes::Target;
 use baboon_core::spaces::{Section, Space};
 use baboon_core::stash::{Attachment, Kind, Message, ThreadRow, THREAD_PAGE};
+use baboon_core::window::MainView;
 use gpui::Focusable;
-use gpui::{div, img, prelude::*, AnyElement, Context, Div, Entity, FontWeight, MouseButton, SharedString, Subscription, Window};
+use gpui::{div, img, prelude::*, AnyElement, Context, Div, Entity, FontWeight, MouseButton, SharedString, Stateful, Subscription, Window};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -567,13 +569,20 @@ impl Shell {
                     stash.attach(&paths);
                 }
             }),
-            GrottoAct::Detach(id) => self.grotto_change(cx, move |api| {
-                if let Some(stash) = api.engine.stash.as_mut() {
-                    if let Some(attachment) = stash.draft_attachments.iter().find(|attachment| attachment.id == id).cloned() {
-                        stash.remove_draft_attachment(&attachment);
-                    }
+            GrottoAct::Detach(id) => {
+                // The square it was drawn as goes with it.
+                let dropped = self.grotto.thumbs.borrow_mut().forget(&id);
+                if let Some(image) = dropped {
+                    cx.drop_image(image, None);
                 }
-            }),
+                self.grotto_change(cx, move |api| {
+                    if let Some(stash) = api.engine.stash.as_mut() {
+                        if let Some(attachment) = stash.draft_attachments.iter().find(|attachment| attachment.id == id).cloned() {
+                            stash.remove_draft_attachment(&attachment);
+                        }
+                    }
+                })
+            }
             GrottoAct::DismissProblem => {
                 self.grotto.board.problem = None;
                 self.grotto_change(cx, |api| {
@@ -958,91 +967,128 @@ impl Shell {
 
 // MARK: Drawing
 
+/// The fold of the sidebar's list of spaces.
+const SPACES_FOLD: &str = "grotto-spaces";
+
+/// A row of the sidebar. A `nested` one is a space's, or stands among them.
+fn side_row(palette: &Palette, id: String, glyph: &'static str, title: &str, selected: bool, nested: bool) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(id))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(pt(8.0))
+        .w_full()
+        .h(pt(if nested { 26.0 } else { 32.0 }))
+        .pl(pt(if nested { 22.0 } else { 10.0 }))
+        .pr(pt(8.0))
+        .rounded(pt(8.0))
+        .border_1()
+        .border_color(if selected { selection_edge(palette) } else { gpui::transparent_black() })
+        .text_size(pt(if nested { 12.5 } else { 13.0 }))
+        .cursor_pointer()
+        .when(selected, |this| this.bg(selection(palette)))
+        .when(!selected, |this| this.hover(|style| style.bg(palette.primary(0.06))))
+        .child(icon(glyph).size(pt(if nested { 12.0 } else { 14.0 })).text_color(if selected {
+            palette.accent
+        } else {
+            palette.secondary()
+        }))
+        .child(div().min_w_0().truncate().child(title.to_string()))
+}
+
 fn sidebar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
     let board = &shell.grotto.board;
-    let row = |id: String, glyph: &'static str, title: String, count: Option<usize>, selected: bool, indent: bool| {
-        div()
-            .id(SharedString::from(id))
-            .flex()
-            .items_center()
-            .gap(pt(8.0))
-            .w_full()
-            .h(pt(30.0))
-            .pl(pt(if indent { 20.0 } else { 8.0 }))
-            .pr(pt(8.0))
-            .rounded(pt(7.0))
-            .cursor_pointer()
-            .when(selected, |this| this.bg(palette.accent.opacity(0.16)))
-            .when(!selected, |this| this.hover(|style| style.bg(palette.primary(0.06))))
-            .child(icon(glyph).size(pt(13.0)).text_color(if selected { palette.accent } else { palette.secondary() }))
-            .child(div().flex_1().min_w_0().truncate().child(title))
-            .children(count.map(|count| div().flex_none().text_size(pt(11.0)).text_color(palette.tertiary()).child(count.to_string())))
-    };
     let act = |act: GrottoAct| {
         cx.listener(move |this: &mut Shell, _: &gpui::ClickEvent, window, cx| this.run(Act::Grotto(act.clone()), window, cx))
     };
+    let folded = shell.folds.contains(SPACES_FOLD);
+    let head = page_head(palette)
+        .child(div().flex().flex_none().items_center().justify_center().w(pt(20.0)).h(pt(18.0)).child(crate::glyphs::page_icon(
+            shell,
+            MainView::Grotto,
+            false,
+            palette.accent,
+            18.0,
+        )))
+        .child(head_titles(palette, "Grotto", Some("Yours alone — no project needed".into())));
     let mut list = div()
+        .id("grotto-sidebar")
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .gap(pt(1.0))
+        .p(pt(10.0))
+        .overflow_y_scroll()
+        .child(
+            side_row(palette, "grotto-stash".into(), "inbox", "Stash", board.section == Section::Stash, false)
+                .child(div().flex_1())
+                .when(board.loaded && !board.messages.is_empty(), |this| this.child(count_pill(board.messages.len(), palette.secondary())))
+                .on_click(act(GrottoAct::Show(Section::Stash))),
+        )
+        .child(
+            div()
+                .id("grotto-spaces-fold")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(pt(6.0))
+                .px(pt(10.0))
+                .pt(pt(12.0))
+                .pb(pt(4.0))
+                .text_size(pt(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(palette.secondary())
+                .cursor_pointer()
+                .child(icon("cave").size(pt(11.0)).text_color(palette.secondary()))
+                .child("SPACES")
+                .when(!board.spaces.is_empty(), |this| {
+                    this.child(div().font_weight(FontWeight::NORMAL).tabular().child(board.spaces.len().to_string()))
+                })
+                .child(div().flex_1())
+                .child(icon(if folded { "chevron-right" } else { "chevron-down" }).size(pt(10.0)).text_color(palette.secondary()))
+                .on_click(cx.listener(|this, _, window, cx| this.run(Act::ToggleFoldKey(SPACES_FOLD.into()), window, cx))),
+        )
+        .child(
+            side_row(palette, "grotto-spaces".into(), "grid", "All Spaces", board.section == Section::Spaces, true)
+                .on_click(act(GrottoAct::Show(Section::Spaces))),
+        );
+    if !folded {
+        for space in &board.spaces {
+            let id = space.id;
+            let live = shell.snapshot.live_summary(space.folders.iter().map(String::as_str));
+            // One that is open as a tab wears the accent.
+            let open = shell.selection.open.contains(&Target::Space { id });
+            list = list.child(
+                side_row(palette, format!("grotto-space-{id}"), "cave", &space.name, false, true)
+                    .when(open, |this| this.text_color(palette.accent))
+                    .when(space.pinned, |this| this.child(icon("pin-fill").size(pt(9.0)).text_color(palette.secondary())))
+                    .child(div().flex_1())
+                    .when(live.agents() > 0, |this| this.child(crate::motion::agent_dot(shell, live.working_agents > 0, 6.0)))
+                    .on_click(act(GrottoAct::OpenSpace(id)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, _, window, cx| this.run(Act::Grotto(GrottoAct::SpaceMenu(id)), window, cx)),
+                    ),
+            );
+        }
+    }
+    let list = list
+        .child(
+            side_row(palette, "grotto-open-folder".into(), "folder-plus", "Open Folder…", false, true)
+                .on_click(act(GrottoAct::ChooseFolders)),
+        )
+        .child(side_row(palette, "grotto-new-space".into(), "plus", "New Space…", false, true).on_click(act(GrottoAct::NewSpace)));
+    div()
         .flex()
         .flex_col()
         .flex_none()
-        .gap(pt(2.0))
         .w(pt(shell.split_width(crate::splits::Split::Grotto, f32::INFINITY)))
         .h_full()
-        .p(pt(10.0))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .px(pt(8.0))
-                .pb(pt(8.0))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child("Grotto"))
-                .child(div().text_size(pt(11.0)).text_color(palette.secondary()).child("Yours alone — no project needed")),
-        )
-        .child(
-            row(
-                "grotto-stash".into(),
-                "cave",
-                "Stash".into(),
-                board.loaded.then_some(board.messages.len()),
-                board.section == Section::Stash,
-                false,
-            )
-            .on_click(act(GrottoAct::Show(Section::Stash))),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(pt(6.0))
-                .px(pt(8.0))
-                .pt(pt(12.0))
-                .pb(pt(3.0))
-                .text_size(pt(10.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(palette.tertiary())
-                .child("SPACES")
-                .when(!board.spaces.is_empty(), |this| this.child(board.spaces.len().to_string())),
-        )
-        .child(
-            row("grotto-spaces".into(), "grid", "All Spaces".into(), None, board.section == Section::Spaces, true)
-                .on_click(act(GrottoAct::Show(Section::Spaces))),
-        );
-    for space in &board.spaces {
-        let id = space.id;
-        list = list.child(
-            row(format!("grotto-space-{id}"), if space.pinned { "pin" } else { "folder" }, space.name.clone(), None, false, true)
-                .on_click(act(GrottoAct::OpenSpace(id)))
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, _, window, cx| this.run(Act::Grotto(GrottoAct::SpaceMenu(id)), window, cx)),
-                ),
-        );
-    }
-    list.child(
-        row("grotto-open-folder".into(), "folder-plus", "Open Folder…".into(), None, false, true).on_click(act(GrottoAct::ChooseFolders)),
-    )
-    .child(row("grotto-new-space".into(), "plus", "New Space…".into(), None, false, true).on_click(act(GrottoAct::NewSpace)))
+        .child(head)
+        .child(list)
 }
 
 /// What a space's menu says about its folders: take one out (never the last), reach them in
@@ -1116,7 +1162,7 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
                         .child(abbreviated(path)),
                 )
                 .child(
-                    crate::controls::icon_button(palette, SharedString::from(format!("new-space-out-{index}")), "minus", 11.0)
+                    icon_button(palette, SharedString::from(format!("new-space-out-{index}")), "minus-circle", 12.0)
                         .tip(palette, "Leave this folder out")
                         .on_click(act(GrottoAct::NewSpaceLeaveOut(path.clone()), cx)),
                 ),
@@ -1207,11 +1253,17 @@ fn attachment(shell: &Shell, attachment: &Attachment, removable: bool, cx: &mut 
         this.run(Act::Grotto(GrottoAct::AttachmentMenu(id)), window, cx)
     });
     let unreadable = shell.grotto.thumbs.borrow().failed(&id);
-    if let (true, Some(path), false, false) = (attachment.is_image(), path, removable, unreadable) {
-        // A picture at its own shape, no taller than a third of a page: the box is that shape
-        // from the start, so nothing jumps when the thumbnail arrives.
-        let (width, height) = (attachment.width.unwrap_or(4) as f32, attachment.height.unwrap_or(3) as f32);
-        let scale = (360.0 / width).min(240.0 / height).min(1.0);
+    if let (true, Some(path), false) = (attachment.is_image(), path, unreadable) {
+        // In the box a picture is a small square; in the thread it has its own shape, no taller
+        // than a third of a page: the box is that shape from the start, so nothing jumps when
+        // the thumbnail arrives.
+        let (width, height) = if removable {
+            (DRAFT_TILE, DRAFT_TILE)
+        } else {
+            let (width, height) = (attachment.width.unwrap_or(4) as f32, attachment.height.unwrap_or(3) as f32);
+            let scale = (360.0 / width).min(300.0 / height).min(1.0);
+            (width * scale, height * scale)
+        };
         let thumbnail = shell.grotto.thumbs.borrow_mut().get(&id, false);
         // Asked for, and counted as in use, only while the box is in view.
         let (thumbs, path, page) = (shell.grotto.thumbs.clone(), path.clone(), cx.entity().downgrade());
@@ -1245,12 +1297,12 @@ fn attachment(shell: &Shell, attachment: &Attachment, removable: bool, cx: &mut 
         )
         .absolute()
         .size_full();
-        return div()
+        let picture = div()
             .id(SharedString::from(format!("stash-image-{id}")))
             .relative()
             .flex_none()
-            .w(pt(width * scale))
-            .h(pt(height * scale))
+            .w(pt(width))
+            .h(pt(height))
             .rounded(pt(8.0))
             .overflow_hidden()
             .border_1()
@@ -1259,58 +1311,133 @@ fn attachment(shell: &Shell, attachment: &Attachment, removable: bool, cx: &mut 
             .cursor_pointer()
             .child(watch)
             .map(|this| match thumbnail {
-                Some(image) => this.child(img(gpui::ImageSource::Render(image)).size_full().object_fit(gpui::ObjectFit::Cover)),
+                Some(image) => {
+                    this.child(img(gpui::ImageSource::Render(image)).size_full().rounded(pt(7.0)).object_fit(gpui::ObjectFit::Cover))
+                }
                 None => this.flex().items_center().justify_center().child(icon("photo").size(pt(18.0)).text_color(palette.tertiary())),
             })
-            .on_click(open)
-            .on_mouse_down(MouseButton::Right, menu)
-            .map(|this| drags_out(this, id, cx))
-            .into_any_element();
+            .on_click(open);
+        if removable {
+            let picture = picture.tip(palette, attachment.name.clone());
+            return div().relative().flex_none().child(picture).child(detach(shell, id, cx)).into_any_element();
+        }
+        return picture.on_mouse_down(MouseButton::Right, menu).map(|this| drags_out(this, id, cx)).into_any_element();
     }
-    let glyph = match attachment.kind {
-        Kind::Image => "photo",
-        Kind::File => "file",
-        Kind::Folder => "folder",
-    };
-    let mut chip = div()
+    let (badge, tint) = file_badge(palette, attachment);
+    let chip = div()
         .id(SharedString::from(format!("stash-file-{id}")))
         .flex()
         .flex_none()
         .items_center()
-        .gap(pt(8.0))
+        .gap(pt(10.0))
         .max_w(pt(320.0))
-        .px(pt(10.0))
-        .py(pt(7.0))
+        // In the box it stands as tall as the pictures beside it.
+        .when(removable, |this| this.h(pt(DRAFT_TILE)).max_w(pt(240.0)))
+        .p(pt(8.0))
+        .pr(pt(14.0))
         .rounded(pt(8.0))
         .border_1()
-        .border_color(palette.primary(0.1))
+        .border_color(palette.primary(0.12))
         .bg(palette.primary(0.04))
         .cursor_pointer()
         .hover(|style| style.bg(palette.primary(0.08)))
-        .child(icon(glyph).size(pt(15.0)).text_color(palette.accent))
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(pt(34.0))
+                .rounded(pt(7.0))
+                .bg(tint)
+                .text_size(pt(if badge.len() > 3 { 9.0 } else { 10.5 }))
+                .font_weight(FontWeight::BOLD)
+                .text_color(gpui::white())
+                .map(|this| match attachment.kind {
+                    Kind::Folder => this.child(icon("folder").size(pt(17.0)).text_color(gpui::white())),
+                    _ if badge.is_empty() => this.child(icon("file").size(pt(17.0)).text_color(gpui::white())),
+                    _ => this.child(badge),
+                }),
+        )
         .child(
             div()
                 .flex()
                 .flex_col()
                 .min_w_0()
-                .child(div().truncate().text_size(pt(12.5)).font_weight(FontWeight::MEDIUM).child(attachment.name.clone()))
-                .child(div().text_size(pt(10.5)).text_color(palette.tertiary()).child(size(attachment.byte_count))),
+                .child(div().truncate().text_size(pt(12.5)).font_weight(FontWeight::SEMIBOLD).child(attachment.name.clone()))
+                .child(div().truncate().text_size(pt(11.0)).text_color(palette.secondary()).child(file_detail(attachment))),
         )
         .on_click(open)
         .when(!removable, |this| this.on_mouse_down(MouseButton::Right, menu).map(|this| drags_out(this, id, cx)));
     if removable {
-        chip = chip.child(
-            div()
-                .id(SharedString::from(format!("stash-detach-{id}")))
-                .cursor_pointer()
-                .child(icon("x").size(pt(11.0)).text_color(palette.secondary()))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.run(Act::Grotto(GrottoAct::Detach(id)), window, cx)
-                })),
-        );
+        return div().relative().flex_none().child(chip).child(detach(shell, id, cx)).into_any_element();
     }
     chip.into_any_element()
+}
+
+/// The side of a file waiting in the composer.
+const DRAFT_TILE: f32 = 56.0;
+
+/// Takes a file out of the draft: a small mark over the corner of its tile.
+fn detach(shell: &Shell, id: Uuid, cx: &mut Context<Shell>) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(format!("stash-detach-{id}")))
+        .absolute()
+        .top(pt(-5.0))
+        .right(pt(-5.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(pt(16.0))
+        .rounded_full()
+        .bg(gpui::black().opacity(0.75))
+        .cursor_pointer()
+        .child(icon("x").size(pt(9.0)).text_color(gpui::white()))
+        .tip(&shell.palette, "Leave it out")
+        .on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            this.run(Act::Grotto(GrottoAct::Detach(id)), window, cx)
+        }))
+}
+
+/// A file's ending, lowercase; none for a folder, a name without one, or one too long to be a
+/// kind of file.
+fn ending(attachment: &Attachment) -> Option<String> {
+    if attachment.kind == Kind::Folder {
+        return None;
+    }
+    let ending = std::path::Path::new(&attachment.name).extension()?.to_string_lossy().to_lowercase();
+    ((1..=7).contains(&ending.len()) && ending.chars().all(|c| c.is_ascii_alphanumeric())).then_some(ending)
+}
+
+/// What a file's tile says and its colour: its ending, on the colour its kind of file has, so a
+/// document, a sheet and an archive are told apart before the names are read.
+fn file_badge(palette: &Palette, attachment: &Attachment) -> (String, gpui::Hsla) {
+    let ending = ending(attachment).unwrap_or_default();
+    let tint = match ending.as_str() {
+        _ if attachment.kind == Kind::Folder => palette.blue(),
+        "pdf" => palette.red(),
+        "doc" | "docx" | "pages" | "rtf" | "odt" => palette.blue(),
+        "xls" | "xlsx" | "csv" | "tsv" | "numbers" | "ods" => crate::theme::hex(0x2E9E4F),
+        "ppt" | "pptx" | "key" | "odp" => crate::theme::hex(0xD9730D),
+        "mp3" | "wav" | "m4a" | "mp4" | "mov" | "webm" | "png" | "jpg" | "jpeg" | "gif" | "heic" | "webp" | "svg" => palette.purple(),
+        "md" | "txt" | "log" => crate::theme::hex(0x1E8FA8),
+        "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "go" | "rb" | "sh" | "c" | "h" | "cpp" | "java" | "json" | "yaml" | "yml" | "toml"
+        | "html" | "css" | "sql" => crate::theme::hex(0x5E5CE6),
+        _ => crate::theme::hex(0x7A7A80),
+    };
+    // One too long for the tile leaves it to the glyph; the line under the name says it.
+    (if ending.len() > 4 { String::new() } else { ending.to_uppercase() }, tint)
+}
+
+/// What a file is, and its size.
+fn file_detail(attachment: &Attachment) -> String {
+    let kind = match (attachment.kind, ending(attachment)) {
+        (Kind::Folder, _) => "Folder".to_string(),
+        (_, Some(ending)) => ending.to_uppercase(),
+        (_, None) => "File".to_string(),
+    };
+    format!("{kind} · {}", size(attachment.byte_count))
 }
 
 /// How far a press moves before it is a drag rather than a click.
@@ -1361,6 +1488,19 @@ fn avatar(shell: &Shell, size: f32) -> Div {
     }
 }
 
+/// The column of faces and times before the messages.
+const GUTTER: f32 = 44.0;
+
+/// The ground of what floats over the page. On a theme of glass a card lets the page through;
+/// what floats over text has to cover it.
+fn floating(palette: &Palette) -> gpui::Hsla {
+    if palette.glass {
+        palette.surface.opacity(1.0).alpha(0.94)
+    } else {
+        palette.surface
+    }
+}
+
 fn message_row(shell: &Shell, message: &Message, continued: bool, cx: &mut Context<Shell>) -> AnyElement {
     let palette = &shell.palette;
     let id = message.id;
@@ -1377,7 +1517,7 @@ fn message_row(shell: &Shell, message: &Message, continued: bool, cx: &mut Conte
                 .text_size(pt(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(palette.orange())
-                .child(icon("pin").size(pt(10.0)).text_color(palette.orange()))
+                .child(icon("pin-fill").size(pt(10.0)).text_color(palette.orange()))
                 .child("Pinned"),
         );
     }
@@ -1387,12 +1527,12 @@ fn message_row(shell: &Shell, message: &Message, continued: bool, cx: &mut Conte
                 .flex()
                 .items_baseline()
                 .gap(pt(7.0))
-                .child(div().text_size(pt(14.0)).font_weight(FontWeight::BOLD).child(shell.grotto.name()))
-                .child(div().text_size(pt(11.0)).text_color(palette.secondary()).child(time.clone())),
+                .child(div().text_size(pt(14.5)).font_weight(FontWeight::BOLD).child(shell.grotto.name()))
+                .child(div().text_size(pt(11.5)).text_color(palette.secondary()).child(time.clone())),
         );
     }
     if !message.text.is_empty() {
-        let mut text = div().flex().flex_col().w_full().text_size(pt(13.5));
+        let mut text = div().flex().flex_col().w_full().text_size(pt(14.0));
         let within = crate::markdown::Page {
             key: SharedString::from(format!("stash-{}", message.id)),
             base: None,
@@ -1407,19 +1547,26 @@ fn message_row(shell: &Shell, message: &Message, continued: bool, cx: &mut Conte
         }
     }
     if !message.attachments.is_empty() {
-        let mut files = div().flex().flex_wrap().gap(pt(8.0));
-        for each in &message.attachments {
-            files = files.child(attachment(shell, each, false, cx));
+        // Pictures side by side; files one under another, a list to read down.
+        let (pictures, others): (Vec<_>, Vec<_>) = message.attachments.iter().partition(|each| each.is_image());
+        for (group, stacked) in [(pictures, false), (others, true)] {
+            if group.is_empty() {
+                continue;
+            }
+            let mut files = div().flex().gap(pt(6.0)).map(|this| if stacked { this.flex_col().items_start() } else { this.flex_wrap() });
+            for each in group {
+                files = files.child(attachment(shell, each, false, cx));
+            }
+            body = body.child(files);
         }
-        body = body.child(files);
     }
     // The gutter: the mark on the first message of a run; the time, on hover, on the rest.
     let gutter = if continued {
         div()
             .flex_none()
-            .w(pt(36.0))
+            .w(pt(GUTTER))
             .pt(pt(3.0))
-            .text_size(pt(9.5))
+            .text_size(pt(10.5))
             .text_color(palette.secondary())
             .flex()
             .justify_end()
@@ -1427,7 +1574,7 @@ fn message_row(shell: &Shell, message: &Message, continued: bool, cx: &mut Conte
             .group_hover(group.clone(), |style| style.opacity(1.0))
             .child(time)
     } else {
-        div().flex_none().w(pt(36.0)).flex().justify_end().child(div().mt(pt(2.0)).child(avatar(shell, 32.0)))
+        div().flex_none().w(pt(GUTTER)).flex().justify_end().child(div().mt(pt(2.0)).child(avatar(shell, 36.0)))
     };
     // The toolbar Slack floats over the message under the pointer.
     let tool = |name: &'static str, glyph: &'static str, help: &'static str, act: GrottoAct, cx: &mut Context<Shell>| {
@@ -1453,33 +1600,33 @@ fn message_row(shell: &Shell, message: &Message, continued: bool, cx: &mut Conte
     let mut toolbar = div()
         .absolute()
         .top(pt(2.0))
-        .right(pt(12.0))
+        .right(pt(20.0))
         .flex()
         .items_center()
         .p(pt(2.0))
         .rounded(pt(7.0))
         .border_1()
         .border_color(palette.primary(0.14))
-        .bg(palette.surface)
+        .bg(floating(palette))
         .shadow_sm()
         .opacity(0.0)
         .group_hover(group.clone(), |style| style.opacity(1.0))
         .child(tool(
             "copy",
-            if shell.grotto.copied == Some(id) { "check" } else { "clipboard" },
+            if shell.grotto.copied == Some(id) { "check" } else { "copy" },
             if message.attachments.is_empty() { "Copy the text" } else { "Copy — the text, and the files as files" },
             GrottoAct::Copy(id),
             cx,
         ))
         .child(tool(
             "pin",
-            "pin",
+            if message.pinned { "pin-off" } else { "pin" },
             if message.pinned { "Unpin" } else { "Pin — it stays easy to find (the pin in the header)" },
             GrottoAct::Pin { id, pinned: !message.pinned },
             cx,
         ));
     if !message.text.is_empty() {
-        toolbar = toolbar.child(tool("edit", "brush", "Edit (↑ in an empty box edits the last one)", GrottoAct::Edit(id), cx));
+        toolbar = toolbar.child(tool("edit", "pencil", "Edit (↑ in an empty box edits the last one)", GrottoAct::Edit(id), cx));
     }
     if !message.attachments.is_empty() {
         toolbar = toolbar.child(tool("reveal", "folder", "Reveal in Finder", GrottoAct::Reveal(id), cx));
@@ -1494,7 +1641,7 @@ fn message_row(shell: &Shell, message: &Message, continued: bool, cx: &mut Conte
         .w_full()
         .px(pt(12.0))
         // A new run starts well clear of the one above; a message in a run keeps a little air.
-        .pt(pt(if continued { 5.0 } else { 12.0 }))
+        .pt(pt(if continued { 5.0 } else { 14.0 }))
         .pb(pt(5.0))
         .rounded(pt(6.0))
         .map(|this| {
@@ -1513,7 +1660,21 @@ fn message_row(shell: &Shell, message: &Message, continued: bool, cx: &mut Conte
         .into_any_element()
 }
 
-fn stash_page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
+/// How wide the thread and its box are let grow.
+const THREAD: f32 = 860.0;
+/// What the pets' paw takes of the window's right edge, with a gap before it.
+const PAW: f32 = 58.0;
+
+/// The width of the page beside the Grotto's sidebar, in points.
+fn page_room(shell: &Shell, window: &Window) -> f32 {
+    f32::from(window.viewport_size().width) / f32::from(pt(1.0).to_pixels(window.rem_size()))
+        - shell.split_width(crate::splits::Split::Grotto, f32::INFINITY)
+}
+
+/// The green of a message that can be sent.
+const SEND: gpui::Rgba = gpui::Rgba { r: 0.0, g: 0.478, b: 0.353, a: 1.0 };
+
+fn stash_page(shell: &Shell, window: &Window, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
     let view = &shell.grotto;
     let board = &view.board;
@@ -1525,29 +1686,19 @@ fn stash_page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         board.messages.iter().filter(|message| (!view.pinned_only || message.pinned) && message.matches(&query)).collect();
     // A frame of the thread: what it draws of the thumbnails is what is in use.
     view.thumbs.borrow_mut().tick();
-    let head = div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(pt(8.0))
-        .w_full()
-        .h(pt(52.0))
+    let head = page_head(palette)
         .px(pt(20.0))
-        .border_b_1()
-        .border_color(palette.primary(0.08))
-        .child(avatar(shell, 24.0))
-        .child(div().text_size(pt(15.0)).font_weight(FontWeight::BOLD).child(if view.who.trim().is_empty() {
-            "Stash".to_string()
-        } else {
-            view.name()
-        }))
-        .child(div().text_size(pt(13.0)).text_color(palette.secondary()).child("(you)"))
+        .child(avatar(shell, 36.0))
+        .child(head_titles(
+            palette,
+            if view.who.trim().is_empty() { "Stash (you)".to_string() } else { format!("{} (you)", view.name()) },
+            Some(if query.is_empty() {
+                format!("Stash · {} kept", board.messages.len()).into()
+            } else {
+                format!("{} of {} match “{query}”", shown.len(), board.messages.len()).into()
+            }),
+        ))
         .child(div().flex_1())
-        .child(div().text_size(pt(11.0)).text_color(palette.tertiary()).child(if query.is_empty() {
-            format!("{} message{}", board.messages.len(), if board.messages.len() == 1 { "" } else { "s" })
-        } else {
-            format!("{} of {} match “{query}”", shown.len(), board.messages.len())
-        }))
         .child({
             let on = view.pinned_only;
             let able = pinned > 0 || on;
@@ -1569,7 +1720,11 @@ fn stash_page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                         .hover(|style| style.bg(palette.primary(0.08)))
                         .on_click(cx.listener(|this, _, window, cx| this.run(Act::Grotto(GrottoAct::TogglePinnedOnly), window, cx)))
                 })
-                .child(icon("pin").size(pt(12.0)).text_color(if on { palette.accent } else { palette.secondary() }))
+                .child(icon(if on { "pin-fill" } else { "pin" }).size(pt(12.0)).text_color(if on {
+                    palette.accent
+                } else {
+                    palette.secondary()
+                }))
                 .child(if pinned == 0 { "Pinned".to_string() } else { format!("{pinned} pinned") })
                 .tip(palette, if on { "Show every message" } else { "Show the pinned messages only" })
         })
@@ -1594,7 +1749,7 @@ fn stash_page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                         div()
                             .id("stash-search-clear")
                             .cursor_pointer()
-                            .child(icon("x").size(pt(11.0)).text_color(palette.tertiary()))
+                            .child(icon("x-circle").size(pt(12.0)).text_color(palette.secondary()))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.grotto.query_text.clear();
                                 input.update(cx, |input, cx| input.set_text("", cx));
@@ -1604,11 +1759,11 @@ fn stash_page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                 })
         }))
         .child(
-            crate::controls::icon_button(palette, "stash-more", "more", 14.0)
+            icon_button(palette, "stash-more", "more", 14.0)
                 .tip(palette, "More")
                 .on_click(cx.listener(|this, _, window, cx| this.run(Act::Grotto(GrottoAct::HeadMenu), window, cx))),
         );
-    let mut thread = div().flex().flex_col().w_full().max_w(pt(860.0)).mx_auto().px(pt(12.0)).py(pt(12.0));
+    let mut thread = div().flex().flex_col().w_full().max_w(pt(THREAD)).mx_auto().px(pt(12.0)).py(pt(12.0));
     let limit = if filtering { shown.len() } else { THREAD_PAGE + view.earlier };
     for row in baboon_core::stash::thread_rows(&shown, limit, calendar) {
         match row {
@@ -1680,62 +1835,87 @@ fn stash_page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                     div()
                         .flex()
                         .items_center()
-                        .gap(pt(10.0))
                         .w_full()
                         .py(pt(8.0))
-                        .child(div().flex_1().h(gpui::px(1.0)).bg(palette.primary(0.08)))
+                        .child(div().flex_1().h(gpui::px(1.0)).bg(palette.primary(0.12)))
                         .child(
                             div()
-                                .text_size(pt(11.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(palette.secondary())
+                                .px(pt(14.0))
+                                .py(pt(3.0))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(palette.primary(0.14))
+                                .bg(palette.surface)
+                                .text_size(pt(12.0))
+                                .font_weight(FontWeight::BOLD)
                                 .child(baboon_core::stash::day_title(day, view.now(), calendar)),
                         )
-                        .child(div().flex_1().h(gpui::px(1.0)).bg(palette.primary(0.08))),
+                        .child(div().flex_1().h(gpui::px(1.0)).bg(palette.primary(0.12))),
                 );
             }
             ThreadRow::Message { message, continued } => thread = thread.child(message_row(shell, message, continued, cx)),
         }
     }
     let mut composer =
-        div().flex().flex_col().flex_none().gap(pt(6.0)).w_full().max_w(pt(860.0)).mx_auto().px(pt(24.0)).pb(pt(14.0)).pt(pt(6.0));
-    if let Some(problem) = &board.problem {
-        composer = composer.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(pt(8.0))
-                .px(pt(10.0))
-                .py(pt(6.0))
-                .rounded(pt(7.0))
-                .bg(palette.red().opacity(0.12))
-                .text_size(pt(12.0))
-                .child(icon("warning").size(pt(12.0)).text_color(palette.red()))
-                .child(div().flex_1().child(problem.clone()))
-                .child(
-                    div()
-                        .id("stash-dismiss")
-                        .cursor_pointer()
-                        .text_color(palette.accent)
-                        .child("Dismiss")
-                        .on_click(cx.listener(|this, _, window, cx| this.run(Act::Grotto(GrottoAct::DismissProblem), window, cx))),
-                ),
-        );
+        div().flex().flex_col().flex_none().gap(pt(6.0)).w_full().max_w(pt(THREAD)).mx_auto().px(pt(24.0)).pb(pt(14.0)).pt(pt(6.0));
+    // In a narrow window the pets' paw would sit on Send: the box ends short of it.
+    let beside = ((page_room(shell, window) - THREAD) / 2.0).max(0.0) + 24.0;
+    if shell.pets.settings.show_dock && beside < PAW {
+        composer = composer.pr(pt(24.0 + PAW - beside));
     }
+    // What went wrong, across the page under its head.
+    let problem = board.problem.as_ref().map(|problem| {
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(pt(8.0))
+            .w_full()
+            .px(pt(20.0))
+            .py(pt(7.0))
+            .bg(palette.orange().opacity(0.1))
+            .border_b_1()
+            .border_color(palette.primary(0.1))
+            .text_size(pt(12.0))
+            .child(icon("warning").size(pt(12.0)).text_color(palette.orange()))
+            .child(div().flex_1().min_w_0().child(problem.clone()))
+            .child(
+                div()
+                    .id("stash-dismiss")
+                    .cursor_pointer()
+                    .text_color(palette.accent)
+                    .child("Dismiss")
+                    .on_click(cx.listener(|this, _, window, cx| this.run(Act::Grotto(GrottoAct::DismissProblem), window, cx))),
+            )
+    });
     if view.editing.is_some() {
         composer = composer
             .child(div().text_size(pt(11.0)).text_color(palette.accent).child("Editing a message · Return to save · Escape to cancel"));
     }
-    if !board.draft.is_empty() || view.importing > 0 {
-        let mut files = div().flex().flex_wrap().gap(pt(8.0));
+    // The files on their way, inside the box with the words they go with: one row, scrolled
+    // sideways when it is full.
+    let draft = (!board.draft.is_empty() || view.importing > 0).then(|| {
+        let mut files = div()
+            .id("stash-draft")
+            .flex()
+            .gap(pt(10.0))
+            .w_full()
+            .px(pt(12.0))
+            // Room for the marks over the tiles' corners.
+            .pt(pt(8.0))
+            .pb(pt(6.0))
+            .overflow_x_scroll();
         for each in &board.draft {
             files = files.child(attachment(shell, each, true, cx));
         }
         if view.importing > 0 {
             files = files.child(importing_tile(shell));
         }
-        composer = composer.child(files);
-    }
+        files
+    });
+    let written = view.composer.as_ref().is_some_and(|input| !input.read(cx).text().trim().is_empty());
+    let ready = (written || !board.draft.is_empty()) && view.importing == 0;
+    let writing = view.composer.as_ref().is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window));
     let tool = |id: &'static str, glyph: &'static str, help: String, on: bool, act: GrottoAct, cx: &mut Context<Shell>| {
         div()
             .id(id)
@@ -1743,12 +1923,12 @@ fn stash_page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             .flex_none()
             .items_center()
             .justify_center()
-            .size(pt(24.0))
+            .size(pt(26.0))
             .rounded(pt(6.0))
             .cursor_pointer()
             .when(on, |this| this.bg(palette.primary(0.1)))
             .hover(|style| style.bg(palette.primary(0.08)))
-            .child(icon(glyph).size(pt(13.0)).text_color(if on { palette.text() } else { palette.secondary() }))
+            .child(icon(glyph).size(pt(14.0)).text_color(if on { palette.text() } else { palette.secondary() }))
             .tip(palette, help)
             .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Grotto(act.clone()), window, cx)))
     };
@@ -1759,13 +1939,14 @@ fn stash_page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         .w_full()
         .rounded(pt(10.0))
         .border_1()
-        .border_color(palette.primary(0.14))
-        .bg(palette.surface)
+        // Plainer at rest, clearer while it is written in.
+        .border_color(palette.primary(if writing { 0.35 } else { 0.18 }))
+        .bg(floating(palette))
         .overflow_hidden()
         // Files dropped on the box — the formatting bar and the buttons included — attach.
         .drag_over::<gpui::ExternalPaths>({
             let accent = palette.accent;
-            move |style, _, _, _| style.border_color(accent)
+            move |style, _, _, _| style.border_color(accent).bg(accent.opacity(0.08))
         })
         .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
             this.run(Act::Grotto(GrottoAct::Attach(paths.paths().to_vec())), window, cx)
@@ -1806,8 +1987,9 @@ fn stash_page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         .children(
             view.composer
                 .clone()
-                .map(|input| div().flex().w_full().min_w_0().px(pt(12.0)).pt(pt(8.0)).pb(pt(4.0)).text_size(pt(13.5)).child(input)),
+                .map(|input| div().flex().w_full().min_w_0().px(pt(12.0)).pt(pt(8.0)).pb(pt(4.0)).text_size(pt(14.0)).child(input)),
         )
+        .children(draft)
         .child(
             div()
                 .flex()
@@ -1835,12 +2017,31 @@ fn stash_page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                 ))
                 .child(div().flex_1())
                 .child(
-                    pill_button(palette, "stash-send", Some("arrow-up"), if view.editing.is_some() { "Save" } else { "Send" }, true)
-                        .when(view.importing > 0, |this| this.opacity(0.45))
+                    // Green once there is something to send, and only a glyph until then.
+                    div()
+                        .id("stash-send")
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .w(pt(34.0))
+                        .h(pt(28.0))
+                        .rounded(pt(5.0))
+                        .cursor_pointer()
+                        .map(|this| {
+                            if ready {
+                                this.bg(gpui::Hsla::from(SEND).opacity(0.92)).hover(|style| style.bg(SEND))
+                            } else {
+                                this.hover(|style| style.bg(palette.primary(0.06)))
+                            }
+                        })
+                        .child(icon("send").size(pt(15.0)).text_color(if ready { gpui::white() } else { palette.secondary().opacity(0.7) }))
                         .tip(
                             palette,
                             if view.importing > 0 {
                                 "Waiting for the files to come in"
+                            } else if view.editing.is_some() {
+                                "Save (Return · Shift-Return for a new line)"
                             } else {
                                 "Send (Return · Shift-Return for a new line)"
                             },
@@ -1856,39 +2057,64 @@ fn stash_page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         .min_w_0()
         .h_full()
         .child(head)
+        .children(problem)
         .child(div().id("stash-thread").flex_1().min_h_0().w_full().overflow_y_scroll().track_scroll(&view.scroll).child(thread))
         .child(composer)
 }
 
-fn spaces_page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
+/// How many cards of spaces stand side by side in a page this wide: each at least 300 points.
+fn space_columns(room: f32) -> u16 {
+    let inside = room.min(1080.0) - 48.0;
+    (((inside + 14.0) / 314.0) as u16).max(1)
+}
+
+fn spaces_page(shell: &Shell, window: &Window, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
     let view = &shell.grotto;
     let board = &view.board;
-    let mut body = div().flex().flex_col().gap(pt(16.0)).w_full().max_w(pt(980.0)).mx_auto().px(pt(24.0)).py(pt(20.0));
+    let head = page_head(palette).px(pt(20.0)).child(icon("cave").size(pt(18.0)).text_color(palette.accent)).child(head_titles(
+        palette,
+        "Spaces",
+        Some("Folders of your own, each opened as a tab".into()),
+    ));
+    let start = |id: &'static str, glyph: &'static str, title: &'static str, detail: &'static str| {
+        card(palette, 12.0)
+            .id(id)
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(pt(12.0))
+            .max_w(pt(340.0))
+            .p(pt(14.0))
+            .cursor_pointer()
+            .hover(|style| style.border_color(palette.accent.opacity(0.5)))
+            .child(icon(glyph).size(pt(20.0)).text_color(palette.accent))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .child(div().text_size(pt(14.0)).font_weight(FontWeight::SEMIBOLD).child(title))
+                    .child(div().truncate().text_size(pt(12.0)).text_color(palette.secondary()).child(detail)),
+            )
+    };
+    let mut body = div().flex().flex_col().gap(pt(16.0)).w_full().max_w(pt(1080.0)).mx_auto().px(pt(24.0)).py(pt(20.0));
     body = body.child(
-        div().flex().gap(pt(12.0)).child(
-            card(palette, 12.0)
-                .id("spaces-open-folder")
-                .flex()
-                .items_center()
-                .gap(pt(12.0))
-                .w(pt(320.0))
-                .p(pt(14.0))
-                .cursor_pointer()
-                .hover(|style| style.bg(palette.primary(0.05)))
-                .child(icon("folder-plus").size(pt(22.0)).text_color(palette.accent))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Open Folder…"))
-                        .child(div().text_size(pt(11.5)).text_color(palette.secondary()).child("Any folder, or several, as a space")),
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.run(Act::Grotto(GrottoAct::ChooseFolders), window, cx))),
-        ),
+        div()
+            .flex()
+            .gap(pt(14.0))
+            .child(
+                start("spaces-open-folder", "folder-plus", "Open Folder…", "Any folder, or several, as a space")
+                    .on_click(cx.listener(|this, _, window, cx| this.run(Act::Grotto(GrottoAct::ChooseFolders), window, cx))),
+            )
+            .child(
+                start("spaces-new", "plus-circle", "New Space…", "A name, and the folders it opens")
+                    .on_click(cx.listener(|this, _, window, cx| this.run(Act::Grotto(GrottoAct::NewSpace), window, cx))),
+            ),
     );
     if board.spaces.is_empty() {
-        return div().flex().flex_col().flex_1().min_w_0().h_full().child(body.child(empty_state(
+        return div().flex().flex_col().flex_1().min_w_0().h_full().child(head).child(body.child(empty_state(
             palette,
             "cave",
             "No spaces yet",
@@ -1896,8 +2122,9 @@ fn spaces_page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             None,
         )));
     }
-    body = body.child(div().text_size(pt(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(palette.tertiary()).child("RECENT"));
-    let mut grid = div().flex().flex_wrap().gap(pt(12.0)).w_full();
+    body = body.child(div().text_size(pt(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(palette.secondary()).child("RECENT"));
+    // As many equal columns as there is room for, and the cards of a row one height.
+    let mut grid = div().grid().grid_cols(space_columns(page_room(shell, window))).gap(pt(14.0)).w_full();
     for space in &board.spaces {
         let id = space.id;
         let opened = space.opened_at.map(|at| match crate::graph::ago(view.now() as i64, at as i64).as_str() {
@@ -1918,42 +2145,86 @@ fn spaces_page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(pt(14.0))
+                .text_size(pt(16.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(space.name.clone())
                 .into_any_element(),
         };
-        let mut folders = div().flex().flex_col().gap(pt(2.0)).text_size(pt(11.5)).text_color(palette.secondary());
-        for folder in space.folders.iter().take(3) {
-            folders = folders.child(div().truncate().font_family("Menlo").child(abbreviated(folder)));
+        let mut folders = div().flex().flex_col().gap(pt(5.0));
+        for (index, folder) in space.folders.iter().enumerate() {
+            let path = std::path::Path::new(folder);
+            let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| folder.clone());
+            // A folder that is a worktree the app knows says its branch.
+            let branch = shell.snapshot.worktrees.get(folder).and_then(|worktree| worktree.branch.clone());
+            let shown = folder.clone();
+            folders = folders.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(pt(6.0))
+                    .child(icon(if branch.is_some() { "branch" } else { "folder" }).size(pt(12.0)).text_color(palette.secondary()))
+                    .child(div().flex_none().max_w(gpui::relative(0.5)).truncate().text_size(pt(12.5)).child(name))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(crate::terminal::FONT)
+                            .text_size(pt(11.0))
+                            .text_color(palette.secondary())
+                            .child(branch.unwrap_or_else(|| abbreviated(folder))),
+                    )
+                    .child(
+                        icon_button(palette, SharedString::from(format!("space-reveal-{id}-{index}")), "search", 11.0)
+                            .size(pt(20.0))
+                            .tip(palette, "Reveal in Finder")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.run(Act::RevealInFinder(shown.clone()), window, cx)
+                            })),
+                    ),
+            );
         }
-        if space.folders.len() > 3 {
-            folders = folders.child(format!("+{} more", space.folders.len() - 3));
-        }
+        let live = shell.snapshot.live_summary(space.folders.iter().map(String::as_str));
         grid = grid.child(
             card(palette, 12.0)
                 .id(SharedString::from(format!("space-card-{id}")))
                 .flex()
                 .flex_col()
-                .gap(pt(8.0))
-                .w(pt(300.0))
+                .gap(pt(9.0))
+                .min_w_0()
                 .p(pt(14.0))
                 .cursor_pointer()
-                .hover(|style| style.bg(palette.primary(0.04)))
+                .hover(|style| style.border_color(palette.accent.opacity(0.5)))
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(pt(8.0))
-                        .child(icon(if space.pinned { "pin" } else { "folder" }).size(pt(14.0)).text_color(palette.accent))
-                        .child(name),
+                        .child(icon("cave").size(pt(16.0)).text_color(palette.accent))
+                        .child(name)
+                        .when(space.pinned, |this| this.child(icon("pin-fill").size(pt(11.0)).text_color(palette.secondary())))
+                        .child(
+                            icon_button(palette, SharedString::from(format!("space-more-{id}")), "more", 14.0)
+                                .tip(palette, "More actions")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.run(Act::Grotto(GrottoAct::SpaceMenu(id)), window, cx)
+                                })),
+                        ),
                 )
                 .child(folders)
+                // The foot keeps to the bottom of a card stretched to its row's height.
+                .child(div().flex_1())
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .child(div().flex_1().text_size(pt(11.0)).text_color(palette.tertiary()).children(opened))
+                        .gap(pt(8.0))
+                        .child(div().flex_1().min_w_0().map(|this| match crate::controls::live_label(shell, &live, 11.5) {
+                            Some(running) => this.child(running),
+                            None => this.truncate().text_size(pt(11.5)).text_color(palette.secondary()).children(opened),
+                        }))
                         .child(pill_button(palette, format!("space-open-{id}"), None, "Open", true).on_click(cx.listener(
                             move |this, _, window, cx| {
                                 cx.stop_propagation();
@@ -1974,7 +2245,8 @@ fn spaces_page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         .flex_1()
         .min_w_0()
         .h_full()
-        .child(div().id("spaces-scroll").size_full().overflow_y_scroll().child(body.child(grid)))
+        .child(head)
+        .child(div().id("spaces-scroll").flex_1().min_h_0().w_full().overflow_y_scroll().child(body.child(grid)))
 }
 
 /// What a message says in one line: its first line with words on it (not a code fence's
@@ -2037,18 +2309,16 @@ pub(crate) fn menu_bar_section(shell: &Shell, cx: &mut Context<Shell>) -> AnyEle
                         .text_size(pt(12.5))
                         .child(note.clone()),
                 )
-                .child(
-                    crate::controls::icon_button(palette, "bar-grotto-keep", "send", 12.0).tip(palette, "Keep it in the stash").on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            let text = keep.read(cx).text().to_string();
-                            keep.update(cx, |input, cx| input.set_text("", cx));
-                            if !text.trim().is_empty() {
-                                this.keep_in_stash(text, cx);
-                                this.flash_stashed(cx);
-                            }
-                        }),
-                    ),
-                ),
+                .child(icon_button(palette, "bar-grotto-keep", "send", 12.0).tip(palette, "Keep it in the stash").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        let text = keep.read(cx).text().to_string();
+                        keep.update(cx, |input, cx| input.set_text("", cx));
+                        if !text.trim().is_empty() {
+                            this.keep_in_stash(text, cx);
+                            this.flash_stashed(cx);
+                        }
+                    },
+                ))),
         );
     }
     if let Some(problem) = &board.problem {
@@ -2120,7 +2390,7 @@ pub(crate) fn menu_bar_section(shell: &Shell, cx: &mut Context<Shell>) -> AnyEle
                     .text_size(pt(12.5))
                     .cursor_pointer()
                     .hover(|style| style.bg(palette.primary(0.07)))
-                    .child(icon(if space.pinned { "pin" } else { "folder" }).flex_none().size(pt(12.0)).text_color(palette.secondary()))
+                    .child(icon(if space.pinned { "pin-fill" } else { "cave" }).flex_none().size(pt(12.0)).text_color(palette.secondary()))
                     .child(div().flex_none().max_w(gpui::relative(0.5)).truncate().child(space.name.clone()))
                     .child(
                         div()
@@ -2132,7 +2402,11 @@ pub(crate) fn menu_bar_section(shell: &Shell, cx: &mut Context<Shell>) -> AnyEle
                             .text_color(palette.tertiary())
                             .child(folders),
                     )
-                    .children(live_dot(palette, &shell.snapshot.live_summary(space.folders.iter().map(String::as_str))))
+                    .children(crate::controls::live_label(
+                        shell,
+                        &shell.snapshot.live_summary(space.folders.iter().map(String::as_str)),
+                        11.0,
+                    ))
                     .on_click(click(Act::Grotto(GrottoAct::OpenSpace(space.id)), cx)),
             );
         }
@@ -2164,27 +2438,10 @@ fn importing_tile(shell: &Shell) -> gpui::Stateful<Div> {
         .tip(palette, "Bringing it in…")
 }
 
-/// What runs in a space's folders, as a pod row says it: a dot, green while an agent works,
-/// orange while one waits, and the words. Nothing when nothing runs there.
-fn live_dot(palette: &crate::theme::Palette, live: &baboon_core::pods_page::LiveSummary) -> Option<Div> {
-    let text = live.summary()?;
-    Some(
-        div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(pt(4.0))
-            .text_size(pt(11.0))
-            .text_color(palette.secondary())
-            .child(div().size(pt(6.0)).rounded_full().bg(if live.working_agents > 0 { palette.green() } else { palette.orange() }))
-            .child(text),
-    )
-}
-
-pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
+pub fn page(shell: &Shell, window: &Window, cx: &mut Context<Shell>) -> Div {
     let content = match shell.grotto.board.section {
-        Section::Stash => stash_page(shell, cx),
-        Section::Spaces => spaces_page(shell, cx),
+        Section::Stash => stash_page(shell, window, cx),
+        Section::Spaces => spaces_page(shell, window, cx),
     };
     div()
         .flex()
@@ -2192,4 +2449,41 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         .child(sidebar(shell, cx))
         .child(crate::splits::divider(shell, crate::splits::Split::Grotto, f32::INFINITY, cx))
         .child(content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_kept_file_says_its_kind_and_its_size() {
+        let palette = Palette::standard();
+        let file = |name: &str, kind: Kind| Attachment {
+            id: Uuid::nil(),
+            name: name.into(),
+            kind,
+            byte_count: 2_400_000,
+            width: None,
+            height: None,
+        };
+        let said = |attachment: &Attachment| (file_badge(&palette, attachment).0, file_detail(attachment));
+        assert_eq!(said(&file("Plan.PDF", Kind::File)), ("PDF".into(), "PDF · 2.4 MB".into()));
+        assert_eq!(said(&file("rows.numbers", Kind::File)), (String::new(), "NUMBERS · 2.4 MB".into()));
+        // A name with a dot in it is not a kind of file, nor is a folder's.
+        assert_eq!(said(&file("notes.of-monday", Kind::File)), (String::new(), "File · 2.4 MB".into()));
+        assert_eq!(said(&file("acme.app", Kind::Folder)), (String::new(), "Folder · 2.4 MB".into()));
+        // A document, a sheet and an archive are three colours.
+        let tint = |name: &str| file_badge(&palette, &file(name, Kind::File)).1;
+        assert!(tint("a.pdf") != tint("a.csv") && tint("a.csv") != tint("a.zip") && tint("a.pdf") != tint("a.zip"));
+    }
+
+    #[test]
+    fn the_cards_of_spaces_fill_the_page_and_none_is_too_narrow_to_read() {
+        for room in [300.0, 700.0, 900.0, 1180.0, 2400.0_f32] {
+            let columns = space_columns(room) as f32;
+            let each = (room.min(1080.0) - 48.0 - 14.0 * (columns - 1.0)) / columns;
+            assert!(columns == 1.0 || each >= 300.0, "{room}: {each}");
+            assert!(room < 700.0 || each < 460.0, "{room}: {each}");
+        }
+    }
 }

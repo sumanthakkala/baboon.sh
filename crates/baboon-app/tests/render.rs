@@ -7340,6 +7340,12 @@ fn the_stash_thread_groups_runs_pages_back_and_hands_things_back_out() {
     // Deleting a message lets go of its thumbnail.
     window.run(baboon_app::Act::Grotto(GrottoAct::Delete(chart.id)));
     window.until("the message gone", |shell| shell.grotto.board.messages.len() == THREAD_PAGE + 23);
+    let drawn = chart.attachments[0].id;
+    assert!(window.read(move |shell| !shell.grotto.thumbs.borrow().holds(&drawn)));
+    // And so does leaving a picture out of the draft.
+    assert!(window.read(move |shell| shell.grotto.thumbs.borrow().holds(&pasted.id)));
+    window.run(baboon_app::Act::Grotto(GrottoAct::Detach(pasted.id)));
+    window.until("the picture left out", |shell| shell.grotto.board.draft.len() == 1);
     assert!(window.read(|shell| shell.grotto.thumbs.borrow().is_empty()));
     // The hover toolbar shows over the message under the pointer.
     window.hover(600.0, 560.0);

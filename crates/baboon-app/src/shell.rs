@@ -1111,7 +1111,7 @@ impl Shell {
             MainView::Repos => crate::repos::page(self, cx).into_any_element(),
             MainView::SiliconBurn => crate::burn::page(self, cx).into_any_element(),
             MainView::GitOps => crate::gitops::page(self, cx).into_any_element(),
-            MainView::Grotto => crate::grotto::page(self, cx).into_any_element(),
+            MainView::Grotto => crate::grotto::page(self, window, cx).into_any_element(),
             MainView::PulseDeck => crate::pulse::page(self, cx).into_any_element(),
             MainView::DockedApps => crate::docked::page(self, cx).into_any_element(),
         }
