@@ -27,7 +27,7 @@ fn section(palette: &Palette, title: &'static str, glyph: &'static str, count: O
     div()
         .flex()
         .flex_col()
-        .gap(pt(3.0))
+        .gap(pt(4.0))
         .child(
             div()
                 .flex()
@@ -57,7 +57,27 @@ fn link(palette: &Palette, id: String, title: String, glyph: &'static str, tint:
         .hover(|style| style.bg(palette.primary(0.07)))
         .child(div().flex().flex_none().items_center().justify_center().w(pt(18.0)).child(icon(glyph).size(pt(13.0)).text_color(tint)))
         .child(div().flex_1().min_w_0().truncate().child(title))
-        .child(icon("chevron-right").size(pt(10.0)).text_color(palette.tertiary()))
+        .child(icon("chevron-right").size(pt(12.0)).text_color(palette.secondary()))
+}
+
+/// A button of a card's foot that starts something: whose it is first, then its name. Nothing
+/// round it until the pointer is there, so a page of cards is not a page of boxes.
+fn start(palette: &Palette, id: String, lead: AnyElement, title: &str) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(id))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(pt(6.0))
+        .h(pt(26.0))
+        .px(pt(8.0))
+        .rounded(pt(7.0))
+        .text_size(pt(12.5))
+        .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer()
+        .hover(|style| style.bg(palette.primary(0.09)))
+        .child(lead)
+        .child(title.to_string())
 }
 
 /// A folder as it is said to a person: the home folder as a tilde.
@@ -93,6 +113,7 @@ fn running_row(shell: &Shell, id: String, item: &LiveItem, now: f64, cx: &mut Co
                 .child(div().truncate().font_weight(FontWeight::MEDIUM).child(title))
                 .child(div().truncate().text_size(pt(11.5)).text_color(palette.secondary()).child(item.subtitle(now))),
         )
+        .children(item.session.as_ref().and_then(|session| crate::indicators::context_glance(palette, session, 13.0)))
         .children(item.servers.iter().take(3).map(|server| server_chip(palette, server.port)));
     if let Some(page) = item.primary_page_preferring(shell.snapshot.prefs.terminal_first) {
         line = line
@@ -128,6 +149,8 @@ fn card(shell: &Shell, index: usize, worktree: &Worktree, cx: &mut Context<Shell
         .gap(pt(8.0))
         .px(pt(14.0))
         .py(pt(10.0))
+        // The card's own corners, less its border: a band does not clip to the card it is in.
+        .rounded_t(pt(11.0))
         .bg(tint.opacity(0.16))
         .border_b_1()
         .border_color(palette.primary(0.1))
@@ -266,21 +289,21 @@ fn card(shell: &Shell, index: usize, worktree: &Worktree, cx: &mut Context<Shell
             .unwrap_or(&[]);
         let (changes, graph) = (Page::changes(&path), Page::graph(&path));
         let rows = vec![
-            link(palette, format!("card-{index}-changes"), baboon_core::overview::changes_line(status, working), "brush", palette.orange())
+            link(palette, format!("card-{index}-changes"), baboon_core::overview::changes_line(status, working), "diff", palette.orange())
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Open { page: changes.clone(), beside: false }, window, cx)))
                 .into_any_element(),
             link(palette, format!("card-{index}-graph"), "Commit graph".into(), "graph", palette.purple())
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Open { page: graph.clone(), beside: false }, window, cx)))
                 .into_any_element(),
         ];
-        body = body.child(section(palette, "Changes", "brush", status.map(|status| status.changed_files as usize), rows));
+        body = body.child(section(palette, "Changes", "diff", status.map(|status| status.changed_files as usize), rows));
     }
     if running.is_empty() {
         let place = if worktree.is_repository { "in this worktree" } else { "here" };
         body = body.child(section(
             palette,
             "Running",
-            "terminal",
+            "bolt",
             None,
             vec![div()
                 .text_color(palette.secondary())
@@ -304,26 +327,32 @@ fn card(shell: &Shell, index: usize, worktree: &Worktree, cx: &mut Context<Shell
     }
 
     // The ways in, the same on every card: start here, open elsewhere.
-    let mut foot = div().flex().flex_none().flex_wrap().items_center().gap(pt(6.0)).px(pt(14.0)).pb(pt(14.0));
+    let mut foot = div().flex().flex_none().flex_wrap().items_center().gap(pt(4.0)).px(pt(8.0)).pb(pt(10.0));
     // Each agent the settings enable, as its own button: nothing asks which one first.
     for provider in snapshot.providers.iter().copied() {
         let at = path.clone();
         foot = foot.child(
-            pill_button(palette, SharedString::from(format!("card-{index}-start-{}", provider.raw())), None, provider.title(), false)
-                .child(provider_mark(provider, 13.0))
-                .tip(
-                    palette,
-                    format!("Start a fresh {} session in {}\nIn a terminal inside Baboon.sh", provider.title(), worktree.repo_name),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| this.run(Act::StartAgent { path: at.clone(), provider }, window, cx))),
+            start(
+                palette,
+                format!("card-{index}-start-{}", provider.raw()),
+                provider_mark(provider, 13.0).into_any_element(),
+                provider.title(),
+            )
+            .tip(palette, format!("Start a fresh {} session in {}\nIn a terminal inside Baboon.sh", provider.title(), worktree.repo_name))
+            .on_click(cx.listener(move |this, _, window, cx| this.run(Act::StartAgent { path: at.clone(), provider }, window, cx))),
         );
     }
     let (at, in_cursor, in_terminal, in_finder) = (path.clone(), path.clone(), path.clone(), path.clone());
     foot = foot
         .child(
-            pill_button(palette, SharedString::from(format!("card-{index}-terminal")), Some("terminal"), "Terminal", false)
-                .tip(palette, format!("Open a shell in {}, inside Baboon.sh", worktree.repo_name))
-                .on_click(cx.listener(move |this, _, window, cx| this.run(Act::NewTerminal { path: at.clone() }, window, cx))),
+            start(
+                palette,
+                format!("card-{index}-terminal"),
+                icon("terminal").size(pt(13.0)).text_color(palette.accent).into_any_element(),
+                "Terminal",
+            )
+            .tip(palette, format!("Open a shell in {}, inside Baboon.sh", worktree.repo_name))
+            .on_click(cx.listener(move |this, _, window, cx| this.run(Act::NewTerminal { path: at.clone() }, window, cx))),
         )
         .child(div().flex_1())
         .child(
@@ -434,7 +463,17 @@ fn status_line(shell: &Shell, status: Option<&baboon_core::models::WorktreeStatu
     let mut row = div().flex().flex_none().items_center().gap(pt(6.0)).text_size(pt(12.0));
     let Some(status) = status else { return row };
     if status.changed_files > 0 {
-        row = row.child(div().text_color(palette.orange()).child(format!("{} changed", status.changed_files)));
+        row = row.child(
+            div()
+                .id("card-changed")
+                .flex()
+                .items_center()
+                .gap(pt(4.0))
+                .text_color(palette.orange())
+                .child(icon("pencil").size(pt(11.0)).text_color(palette.orange()))
+                .child(status.changed_files.to_string())
+                .tip(palette, format!("{} uncommitted change{}", status.changed_files, if status.changed_files == 1 { "" } else { "s" })),
+        );
     }
     if status.ahead > 0 {
         row = row.child(div().text_color(palette.secondary()).child(format!("↑{}", status.ahead)));
@@ -443,7 +482,7 @@ fn status_line(shell: &Shell, status: Option<&baboon_core::models::WorktreeStatu
         row = row.child(div().text_color(palette.secondary()).child(format!("↓{}", status.behind)));
     }
     if status.changed_files == 0 && status.ahead == 0 && status.behind == 0 && status.commits_on_branch == 0 {
-        row = row.child(icon("check").size(pt(11.0)).text_color(palette.green().opacity(0.8)));
+        row = row.child(icon("check-circle").size(pt(13.0)).text_color(palette.green().opacity(0.8)));
     }
     row
 }
