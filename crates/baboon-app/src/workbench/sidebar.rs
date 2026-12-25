@@ -2,6 +2,11 @@
 //! with the whole row as the target, one leading and one trailing column for every level, and
 //! one flat list: every head and every row is its own item.
 //!
+//! Each repository has a colour, the one its Overview card carries: its head is a band of it, and
+//! a line of it runs down the left of everything that belongs to it. A list opened inside has a
+//! second line, in its own head's colour. What a head can do is on it all the time, in the same
+//! place on every head; what a row can do takes the place of its marker under the pointer.
+//!
 //! Per repository, in order: the rows that never unfold (Commit Graph), then Changes, Files,
 //! Past Sessions (folded), and last, because it changes on its own, what runs there, under
 //! heads that say where.
@@ -36,7 +41,13 @@ pub mod metrics {
     pub const TRAILING_GAP: f32 = 5.0;
     pub const EDGE: f32 = 4.0;
     pub const CORNER: f32 = 8.0;
-    pub const CHEVRON: f32 = 10.0;
+    pub const CHEVRON: f32 = 13.0;
+    /// A hierarchy line, the room before the repository's own and before the list's inside it,
+    /// and the room after either.
+    pub const GUIDE: f32 = 2.0;
+    pub const GUIDE_BEFORE: f32 = 10.0;
+    pub const INNER_GUIDE_BEFORE: f32 = 8.0;
+    pub const GUIDE_AFTER: f32 = 4.0;
 }
 use metrics as m;
 
@@ -184,6 +195,8 @@ pub struct SidebarList {
 /// What the rows on screen are built from, made once a pass.
 struct Rows {
     items: Vec<Item>,
+    /// Which repository each row belongs to, by its place in the pod: what colours it.
+    repositories: Vec<usize>,
     showing: Page,
     now: f64,
 }
@@ -193,7 +206,7 @@ impl SidebarList {
         SidebarList {
             state: gpui::ListState::new(0, gpui::ListAlignment::Top, px(400.0)),
             keys: Vec::new(),
-            rows: std::rc::Rc::new(Rows { items: Vec::new(), showing: Page::Overview, now: 0.0 }),
+            rows: std::rc::Rc::new(Rows { items: Vec::new(), repositories: Vec::new(), showing: Page::Overview, now: 0.0 }),
         }
     }
 
@@ -211,8 +224,43 @@ impl SidebarList {
             self.state.splice(range, count);
         }
         self.keys = keys;
-        self.rows = std::rc::Rc::new(Rows { items, showing, now });
+        let repositories = repositories(&items);
+        self.rows = std::rc::Rc::new(Rows { items, repositories, showing, now });
     }
+}
+
+/// The repository each row stands under, by its place in the pod: every row after a head is that
+/// head's until the next.
+pub fn repositories(items: &[Item]) -> Vec<usize> {
+    let mut heads = 0usize;
+    items
+        .iter()
+        .map(|item| {
+            heads += usize::from(matches!(item, Item::SectionHead(_)));
+            heads.saturating_sub(1)
+        })
+        .collect()
+}
+
+/// The hierarchy lines down a row's left: none beside a repository's head, the repository's
+/// beside what it holds, and a second, in the colour of the head it was opened from, beside the
+/// rows of a list.
+pub fn guides(palette: &Palette, repository: usize, item: &Item) -> Vec<Hsla> {
+    let own = repository_tint(repository);
+    let inner = match item {
+        Item::SectionHead(_) => return Vec::new(),
+        Item::ChangeGroup { .. } | Item::ChangeFolder { .. } | Item::ChangeFile { .. } | Item::ChangeNote(_) => palette.orange(),
+        Item::FileRow { .. } | Item::FileNote(_) | Item::NewEntry { .. } => palette.blue(),
+        Item::ScriptPackage { .. } | Item::Script { .. } => palette.green(),
+        Item::PastSession(..) | Item::PastMore { .. } => palette.secondary(),
+        _ => return vec![own],
+    };
+    vec![own, inner]
+}
+
+/// The colour that stands for a repository of the pod, by its place in it.
+pub fn repository_tint(index: usize) -> Hsla {
+    crate::theme::hex(baboon_core::overview::tint(index))
 }
 
 /// The whole list, in order, from the snapshot and what is folded.
@@ -468,50 +516,140 @@ pub fn live_glyph(palette: &Palette, motion: &crate::motion::Motion, item: &Live
     icon(glyph).size(pt(size)).text_color(tint).into_any_element()
 }
 
-/// A row's frame: the edge inset, the indent, the chevron slot, the glyph column, the body,
-/// and the trailing slot kept whether or not anything is in it.
+/// A number on a row, in its own colour: how many changes, how many sessions. One pill for all of
+/// them, so a number never looks like a different kind of thing for the row it is on.
+fn pill(value: impl ToString, tint: Hsla) -> AnyElement {
+    div()
+        .flex_none()
+        .px(pt(7.0))
+        .py(pt(1.0))
+        .rounded_full()
+        .bg(tint.opacity(tint.a * 0.18))
+        .text_size(pt(11.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .tabular()
+        .text_color(tint)
+        .child(value.to_string())
+        .into_any_element()
+}
+
+/// A marker the width of an action, so letters, dots, rings and buttons stand in one column.
+fn slot(marker: impl IntoElement) -> AnyElement {
+    div().flex().flex_none().items_center().justify_center().w(pt(m::ACTION)).h_full().child(marker).into_any_element()
+}
+
+/// Whether a row is a head that is open, or a row lit for what runs: a quiet fill, enough to
+/// mark it and never enough to look selected.
+#[derive(Clone, Copy, PartialEq)]
+enum Fill {
+    None,
+    Open,
+    Running,
+}
+
+/// The fill of a head that opens a list: there while the list is.
+fn opened(open: bool) -> Fill {
+    if open {
+        Fill::Open
+    } else {
+        Fill::None
+    }
+}
+
+impl Fill {
+    fn colour(self, palette: &Palette) -> Hsla {
+        match self {
+            Fill::None => gpui::transparent_black(),
+            Fill::Open => palette.primary(0.06),
+            Fill::Running => palette.accent.opacity(0.055),
+        }
+    }
+}
+
+/// The group a row's marker and its actions share: the one steps aside for the other.
+fn action_group(id: &SharedString) -> SharedString {
+    SharedString::from(format!("{id}-actions"))
+}
+
+/// A row's frame: the edge inset, the indent, the chevron slot, the glyph column, the body, and
+/// whatever it carries at its trailing edge.
 #[allow(clippy::too_many_arguments)]
-fn row(
+fn frame(
     palette: &Palette,
     id: SharedString,
     height: f32,
-    depth: usize,
+    indent: usize,
     chevron: Option<bool>,
     glyph: AnyElement,
     body: AnyElement,
     trailing: Option<AnyElement>,
     selected: bool,
 ) -> Stateful<Div> {
+    let group = action_group(&id);
     div()
         .id(id)
         .flex()
         .flex_none()
         .items_center()
         .w_full()
+        .min_w_0()
         .h(pt(height))
-        .pl(pt(m::EDGE + depth as f32 * m::INDENT))
+        .pl(pt(m::EDGE + indent as f32 * m::INDENT))
         .pr(pt(m::EDGE))
         .gap(pt(m::GLYPH_GAP))
-        .rounded(pt(m::CORNER))
+        .rounded(pt(if height > m::ONE_LINE_ROW { m::CORNER } else { 5.0 }))
         .cursor_pointer()
-        .when(selected, |this| this.bg(palette.accent.opacity(0.16)))
-        .when(!selected, |this| this.hover(|style| style.bg(palette.primary(0.07))))
+        .when(selected, |this| this.bg(crate::controls::selection(palette)))
         .child(div().flex().flex_none().items_center().justify_center().w(pt(m::CHEVRON)).children(
             chevron.map(|open| icon(if open { "chevron-down" } else { "chevron-right" }).size(pt(9.0)).text_color(palette.secondary())),
         ))
         .child(div().flex().flex_none().items_center().justify_center().w(pt(m::GLYPH)).child(glyph))
         .child(div().flex().flex_1().min_w_0().items_center().child(body))
-        .child(
+        .children(trailing.map(|trailing| {
             div()
                 .flex()
                 .flex_none()
                 .items_center()
-                .justify_center()
+                .justify_end()
+                .gap(pt(m::TRAILING_GAP))
                 .ml(pt(m::TRAILING_GAP - m::GLYPH_GAP))
-                .w(pt(m::ACTION))
                 .h_full()
-                .children(trailing),
-        )
+                .group_hover(group, |style| style.opacity(0.0))
+                .child(trailing)
+        }))
+}
+
+/// A row on the list's own ground, lit under the pointer.
+#[allow(clippy::too_many_arguments)]
+fn row(
+    palette: &Palette,
+    id: SharedString,
+    height: f32,
+    indent: usize,
+    chevron: Option<bool>,
+    glyph: AnyElement,
+    body: AnyElement,
+    trailing: Option<AnyElement>,
+    selected: bool,
+) -> Stateful<Div> {
+    filled(frame(palette, id, height, indent, chevron, glyph, body, trailing, selected), palette, Fill::None, selected)
+}
+
+/// A row's ground: its quiet fill, a shade up under the pointer. The one showing keeps its own.
+fn filled(frame: Stateful<Div>, palette: &Palette, fill: Fill, selected: bool) -> Stateful<Div> {
+    if selected {
+        return frame;
+    }
+    let hovered = if fill == Fill::Open { palette.primary(0.1) } else { palette.primary(0.07) };
+    frame.bg(fill.colour(palette)).hover(move |style| style.bg(hovered))
+}
+
+/// What is behind a row under the pointer, as one solid colour: the ground its actions are drawn
+/// on, so a long name ends at them and no patch shows round them.
+fn ground(palette: &Palette, selected: bool, open: bool) -> Hsla {
+    let window = palette.background.first().copied().unwrap_or(palette.surface);
+    let over = if selected { crate::controls::selection(palette) } else { palette.primary(if open { 0.1 } else { 0.07 }) };
+    window.blend(palette.surface.opacity(0.6)).blend(over)
 }
 
 /// A hover action: a 12-point glyph on a target the full height of its row and `ACTION` wide,
@@ -547,13 +685,13 @@ fn row_action(
         .into_any_element()
 }
 
-/// Puts a row's actions over its trailing edge while the pointer is on the row: they take the
+/// Puts a row's actions at its trailing edge while the pointer is on the row: they take the
 /// place of the row's marker, and nothing in the row moves for them.
-fn with_actions(row: Stateful<Div>, palette: &Palette, id: &SharedString, actions: Vec<AnyElement>) -> Stateful<Div> {
+fn with_actions(row: Stateful<Div>, id: &SharedString, ground: Hsla, actions: Vec<AnyElement>) -> Stateful<Div> {
     if actions.is_empty() {
         return row;
     }
-    let group = SharedString::from(format!("{id}-actions"));
+    let group = action_group(id);
     row.relative().group(group.clone()).child(
         div()
             .absolute()
@@ -563,7 +701,7 @@ fn with_actions(row: Stateful<Div>, palette: &Palette, id: &SharedString, action
             .flex()
             .items_center()
             .rounded(pt(5.0))
-            .bg(palette.surface)
+            .bg(ground)
             .opacity(0.0)
             .group_hover(group, |style| style.opacity(1.0))
             .children(actions),
@@ -703,22 +841,8 @@ fn two_lines(palette: &Palette, title: String, detail: String, selected: bool) -
         .flex_col()
         .min_w_0()
         .gap(pt(1.0))
-        .child(div().truncate().font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }).child(title))
+        .child(div().truncate().font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).child(title))
         .child(div().truncate().text_size(pt(12.0)).text_color(palette.secondary()).child(detail))
-        .into_any_element()
-}
-
-fn count(palette: &Palette, value: impl ToString) -> AnyElement {
-    div().text_size(pt(11.0)).tabular().text_color(palette.secondary()).child(value.to_string()).into_any_element()
-}
-
-fn small_caps(palette: &Palette, title: &str) -> AnyElement {
-    div()
-        .truncate()
-        .text_size(pt(11.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(palette.secondary())
-        .child(title.to_uppercase())
         .into_any_element()
 }
 
@@ -736,7 +860,7 @@ pub fn sidebar(shell: &Shell, target: &Target, worktrees: &[Worktree], width: f3
         0,
         None,
         icon("grid").size(pt(15.0)).text_color(palette.accent).into_any_element(),
-        two_lines(palette, "Overview".into(), shell.tab_title(target), showing == Page::Overview),
+        one_line(palette, "Overview", showing == Page::Overview),
         None,
         showing == Page::Overview,
     )
@@ -773,7 +897,27 @@ pub fn sidebar(shell: &Shell, target: &Target, worktrees: &[Worktree], width: f3
             let rows = shell.sidebar_lists.borrow().get(&key).map(|list| list.rows.clone());
             let Some(rows) = rows else { return div().into_any_element() };
             match rows.items.get(index) {
-                Some(item) => div().px(pt(8.0)).child(item_row(shell, &rows.showing, item.clone(), index, rows.now, cx)).into_any_element(),
+                Some(item) => {
+                    let repository = rows.repositories.get(index).copied().unwrap_or(0);
+                    let lines = guides(&shell.palette, repository, item);
+                    let row = item_row(shell, &rows.showing, item.clone(), index, repository, rows.now, cx);
+                    // Each row draws its own stretch of the lines, its whole height, so the
+                    // stretches of consecutive rows join.
+                    div()
+                        .flex()
+                        .w_full()
+                        .px(pt(8.0))
+                        .children(lines.into_iter().enumerate().map(|(depth, tint)| {
+                            div()
+                                .flex_none()
+                                .w(pt(m::GUIDE))
+                                .ml(pt(if depth == 0 { m::GUIDE_BEFORE } else { m::INNER_GUIDE_BEFORE }))
+                                .mr(pt(m::GUIDE_AFTER))
+                                .bg(tint.opacity(tint.a * 0.45))
+                        }))
+                        .child(div().flex_1().min_w_0().pb(px(1.0)).child(row))
+                        .into_any_element()
+                }
                 None => div().h(pt(30.0)).into_any_element(),
             }
         }),
@@ -829,6 +973,27 @@ pub fn sidebar(shell: &Shell, target: &Target, worktrees: &[Worktree], width: f3
         }))
 }
 
+/// How a repository stands, in a few glyphs: what is uncommitted, what is not pushed or pulled,
+/// or a tick when there is none of it.
+fn standing(palette: &Palette, status: &baboon_core::models::WorktreeStatus) -> Div {
+    let mut line = div().flex().flex_none().items_center().gap(pt(5.0)).text_size(pt(12.0)).text_color(palette.secondary());
+    if status.changed_files > 0 {
+        line = line
+            .child(icon("brush").size(pt(11.0)).text_color(palette.orange()))
+            .child(div().text_color(palette.orange()).child(status.changed_files.to_string()));
+    }
+    if status.ahead > 0 {
+        line = line.child(format!("↑{}", status.ahead));
+    }
+    if status.behind > 0 {
+        line = line.child(format!("↓{}", status.behind));
+    }
+    if status.changed_files == 0 && status.ahead == 0 && status.behind == 0 && status.commits_on_branch == 0 {
+        line = line.child(icon("check").size(pt(11.0)).text_color(palette.green().opacity(0.8)));
+    }
+    line
+}
+
 type Click = Box<dyn Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App)>;
 
 fn toggle(key: String, cx: &mut Context<Shell>) -> Click {
@@ -843,17 +1008,19 @@ fn open(page: Page, cx: &mut Context<Shell>) -> Click {
     }))
 }
 
-fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, cx: &mut Context<Shell>) -> AnyElement {
+fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, repository: usize, now: f64, cx: &mut Context<Shell>) -> AnyElement {
     let palette = &shell.palette;
     let id = SharedString::from(format!("sidebar-row-{index}"));
     match item {
         Item::SectionHead(worktree) => {
             let path = worktree.path.clone();
             let open = !shell.folds.contains(&fold_key("collapsed", &path));
-            let branch = worktree.branch.clone().unwrap_or_else(|| if worktree.is_repository { "detached" } else { "folder" }.into());
-            // The ways in, as marks the height of the row, there under the pointer: a new session
-            // of each agent the settings enable, a shell here, Cursor here.
-            let group = SharedString::from(format!("sidebar-head-{index}"));
+            let tint = repository_tint(repository);
+            // The ways in, as marks the height of the row: a new session of each agent the
+            // settings enable, a shell here, Cursor here, then re-read and the menu. All of them
+            // are there all the time, so they stand in the same columns on every head and none
+            // arrives under the pointer. With many agents each gives a little for the name.
+            let wide = if shell.snapshot.providers.len() > 2 { 20.0 } else { m::ACTION };
             let mark = |id: String, glyph: AnyElement, help: String, act: Act, cx: &mut Context<Shell>| {
                 div()
                     .id(SharedString::from(id))
@@ -861,7 +1028,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                     .flex_none()
                     .items_center()
                     .justify_center()
-                    .w(pt(m::ACTION))
+                    .w(pt(wide))
                     .h_full()
                     .rounded(pt(5.0))
                     .hover(|style| style.bg(palette.primary(0.12)))
@@ -872,8 +1039,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                         this.run(act.clone(), window, cx)
                     }))
             };
-            let mut marks =
-                div().flex().flex_none().items_center().h_full().opacity(0.0).group_hover(group.clone(), |style| style.opacity(1.0));
+            let mut marks = div().flex().flex_none().items_center().h_full();
             for provider in shell.snapshot.providers.iter().copied() {
                 marks = marks.child(mark(
                     format!("sidebar-start-{index}-{}", provider.raw()),
@@ -909,10 +1075,9 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 Act::RefreshWorktree(path.clone()),
                 cx,
             ));
-            // The strip's menu: kept in the trailing slot whether or not the pointer is here.
             let add = mark(
                 format!("sidebar-add-{index}"),
-                icon("plus").size(pt(12.0)).text_color(palette.secondary()).into_any_element(),
+                icon("plus").size(pt(12.0)).text_color(palette.text()).into_any_element(),
                 format!(
                     "Start something in {}: an agent session or a terminal inside Baboon.sh, Cursor, a terminal window",
                     worktree.repo_name
@@ -920,7 +1085,11 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 Act::WorktreeMenu(path.clone()),
                 cx,
             )
-            .into_any_element();
+            .w(pt(m::ACTION));
+            // Folded, the head is all there is of the repository, so it says how it stands;
+            // open, the rows under it say so and the name gets the room.
+            let status = shell.snapshot.statuses.get(&path).filter(|_| !open);
+            let live = shell.snapshot.live_summary(std::iter::once(path.as_str())).summary().filter(|_| !open);
             let body = div()
                 .flex()
                 .items_center()
@@ -929,23 +1098,36 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 .min_w_0()
                 .gap(pt(6.0))
                 .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(worktree.repo_name.clone()))
-                .child(div().flex_1().min_w_0().truncate().text_size(pt(11.5)).text_color(palette.secondary()).child(branch))
-                .child(marks)
+                .when(worktree.is_main, |this| {
+                    this.child(div().flex_none().text_size(pt(12.0)).text_color(palette.secondary()).child("main"))
+                })
+                .children(status.map(|status| standing(palette, status)))
+                .children(live.map(|live| div().min_w_0().truncate().text_size(pt(12.0)).text_color(palette.accent).child(live)))
                 .into_any_element();
             let menu_path = path.clone();
-            row(
+            let glyph = match (worktree.is_main, worktree.is_repository) {
+                (true, _) => "home",
+                (_, true) => "box",
+                _ => "folder",
+            };
+            frame(
                 palette,
                 id,
                 m::SECTION_HEAD,
                 0,
                 Some(open),
-                icon("box").size(pt(13.0)).text_color(palette.accent).into_any_element(),
+                icon(glyph).size(pt(13.0)).text_color(tint).into_any_element(),
                 body,
-                Some(add),
+                Some(marks.child(add).into_any_element()),
                 false,
             )
-            .group(group)
-            .mt(pt(if index == 0 { 6.0 } else { 10.0 }))
+            // A band of the repository's colour with a bar of it at the leading edge.
+            .relative()
+            .bg(tint.opacity(0.14))
+            .hover(move |style| style.bg(tint.opacity(0.2)))
+            .child(div().absolute().left_0().top(pt(6.0)).bottom(pt(6.0)).w(pt(3.0)).rounded(pt(1.5)).bg(tint))
+            .mt(pt(6.0))
+            .mb(pt(2.0))
             // The same list the "+" opens, so a right-click on the head reaches the Finder
             // without knowing which button carries the menu.
             .on_mouse_down(
@@ -961,15 +1143,17 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
         Item::Graph(worktree) => {
             let page = Page::graph(&worktree.path);
             let selected = *showing == page;
+            // The commits this branch has and its base does not: the work it is for.
+            let ahead = shell.snapshot.statuses.get(&worktree.path).map(|status| status.commits_on_branch).filter(|count| *count > 0);
             row(
                 palette,
                 id,
                 m::ONE_LINE_ROW,
-                1,
+                0,
                 None,
                 icon("graph").size(pt(13.0)).text_color(palette.purple()).into_any_element(),
                 one_line(palette, "Commit Graph", selected),
-                None,
+                ahead.map(|count| pill(format!("+{count}"), palette.purple())),
                 selected,
             )
             .pane_draggable(palette, Dragged::page(page.clone(), "Commit Graph"))
@@ -1008,11 +1192,11 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 palette,
                 id,
                 m::TWO_LINE_ROW,
-                1,
+                0,
                 None,
                 icon(crate::badges::pull_glyph(&pr)).size(pt(13.0)).text_color(tint).into_any_element(),
                 body,
-                Some(copy),
+                Some(slot(copy)),
                 false,
             )
             .tip(palette, format!("#{} {}\n{}\nClick to open on GitHub", pr.number, pr.title, pr.summary()))
@@ -1027,7 +1211,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 palette,
                 id,
                 m::TWO_LINE_ROW,
-                1,
+                0,
                 None,
                 icon("arrow-down").size(pt(13.0)).text_color(palette.accent).into_any_element(),
                 two_lines(palette, name.clone(), "Worktree an agent here made · open it".into(), false),
@@ -1062,16 +1246,23 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
         Item::ChangesHead { worktree, files, open } => {
             let page = Page::changes(&worktree.path);
             let selected = *showing == page;
+            // What is staged and what is not, each in its colour, once the list has been read;
+            // until then the count there is.
+            let list = shell.changes.get(&worktree.path).and_then(|state| state.list.as_ref());
+            let working = list.filter(|list| list.scope == ChangeScope::Working && list.error.is_none());
             let trailing = (files > 0).then(|| {
-                div()
-                    .px(pt(5.0))
-                    .rounded_full()
-                    .bg(palette.orange().opacity(0.18))
-                    .text_size(pt(10.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(palette.orange())
-                    .child(files.to_string())
-                    .into_any_element()
+                let (staged, unstaged) = working.map_or((0, 0), |list| {
+                    (list.files.iter().filter(|file| file.staged).count(), list.files.iter().filter(|file| file.unstaged).count())
+                });
+                let counts = div().flex().items_center().gap(pt(4.0));
+                if staged + unstaged == 0 {
+                    counts.child(pill(files, palette.orange()))
+                } else {
+                    counts
+                        .children((staged > 0).then(|| pill(staged, palette.green())))
+                        .children((unstaged > 0).then(|| pill(unstaged, palette.orange())))
+                }
+                .into_any_element()
             });
             let path = worktree.path.clone();
             // View as a list or as a tree, the editor's toggle; here while the list shows.
@@ -1092,22 +1283,27 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 )],
                 false => Vec::new(),
             };
-            let built = row(
+            let built = frame(
                 palette,
                 id.clone(),
                 m::ONE_LINE_ROW,
-                1,
+                0,
                 Some(open),
                 icon("brush").size(pt(13.0)).text_color(palette.orange()).into_any_element(),
                 one_line(palette, "Changes", selected),
                 trailing,
                 selected,
             );
-            with_actions(built, palette, &id, actions)
+            with_actions(filled(built, palette, opened(open), selected), &id, ground(palette, selected, open), actions)
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::ToggleChanges { path: path.clone() }, window, cx)))
                 .into_any_element()
         }
         Item::ChangeGroup { worktree, side, title, count: files } => {
+            let (glyph, tint) = match side {
+                DiffSide::Staged => ("inbox", palette.green()),
+                DiffSide::Unstaged => ("brush", palette.orange()),
+                _ => ("branch", palette.purple()),
+            };
             let actions = match side {
                 DiffSide::Staged => {
                     vec![row_action(
@@ -1137,20 +1333,20 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 palette,
                 id.clone(),
                 m::ONE_LINE_ROW,
-                2,
+                0,
                 None,
-                div().into_any_element(),
-                small_caps(palette, title),
-                Some(count(palette, files)),
+                icon(glyph).size(pt(12.0)).text_color(tint).into_any_element(),
+                one_line(palette, title, false),
+                Some(pill(files, tint)),
                 false,
             );
-            with_actions(built, palette, &id, actions).cursor_default().into_any_element()
+            with_actions(built, &id, ground(palette, false, false), actions).cursor_default().into_any_element()
         }
         Item::ChangeNote(text) => row(
             palette,
             id,
             m::ONE_LINE_ROW,
-            2,
+            0,
             None,
             div().into_any_element(),
             div().truncate().text_size(pt(12.0)).text_color(palette.tertiary()).child(text).into_any_element(),
@@ -1165,10 +1361,10 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 palette,
                 id,
                 m::ONE_LINE_ROW,
-                2 + level,
+                level,
                 Some(open),
                 crate::files::entry_icon(shell, &name, true, open, 12.0, false),
-                one_line(palette, name, false),
+                div().truncate().text_color(palette.secondary()).child(name).into_any_element(),
                 None,
                 false,
             )
@@ -1276,14 +1472,14 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 palette,
                 id.clone(),
                 m::ONE_LINE_ROW,
-                2 + level,
+                level,
                 None,
                 crate::files::entry_icon(shell, file.path.rsplit('/').next().unwrap_or(&file.path), false, false, 12.0, false),
                 name,
-                Some(letter),
+                Some(slot(letter)),
                 picked,
             );
-            with_actions(built, palette, &id, actions)
+            with_actions(built, &id, ground(palette, picked, false), actions)
                 .pane_draggable(palette, Dragged::change(&at, file.clone(), side.clone()))
                 .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                     let beside = event.modifiers().alt;
@@ -1377,18 +1573,18 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                     cx,
                 ),
             ];
-            let built = row(
+            let built = frame(
                 palette,
                 id.clone(),
                 m::ONE_LINE_ROW,
-                1,
+                0,
                 Some(open),
                 icon("folder").size(pt(13.0)).text_color(palette.blue()).into_any_element(),
                 one_line(palette, "Files", false),
                 None,
                 false,
             );
-            with_actions(built, palette, &id, actions)
+            with_actions(filled(built, palette, opened(open), false), &id, ground(palette, false, open), actions)
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::ToggleFiles { path: path.clone() }, window, cx)))
                 .on_mouse_down(
                     MouseButton::Right,
@@ -1411,7 +1607,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
             palette,
             id,
             m::ONE_LINE_ROW,
-            2,
+            0,
             None,
             div().into_any_element(),
             div().truncate().text_size(pt(12.0)).text_color(palette.tertiary()).child(text).into_any_element(),
@@ -1430,7 +1626,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 palette,
                 id,
                 m::ONE_LINE_ROW,
-                2 + level,
+                level,
                 None,
                 glyph,
                 div()
@@ -1442,12 +1638,13 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                     .items_center()
                     .rounded(pt(4.0))
                     .border_1()
-                    .border_color(palette.accent.opacity(0.7))
+                    .border_color(palette.accent.opacity(0.5))
                     .children(field)
                     .into_any_element(),
                 None,
                 false,
             )
+            .bg(palette.accent.opacity(0.1))
             .cursor_default()
             .into_any_element()
         }
@@ -1502,8 +1699,8 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                     .collect(),
                 false => Vec::new(),
             };
-            let built = row(palette, id.clone(), m::ONE_LINE_ROW, 2 + file.level, file.open, glyph, name, trailing, selected);
-            with_actions(built, palette, &id, actions)
+            let built = row(palette, id.clone(), m::ONE_LINE_ROW, file.level, file.open, glyph, name, trailing.map(slot), selected);
+            with_actions(built, &id, ground(palette, selected, false), actions)
                 .when(!is_folder, |this| this.pane_draggable(palette, Dragged::page(Page::file(&path), file.entry.name.clone())))
                 .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                     let act = if is_folder {
@@ -1552,35 +1749,39 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
             } else {
                 "No package.json with scripts was found in this worktree".to_string()
             };
-            let body = div()
-                .flex()
-                .items_center()
-                .gap(pt(6.0))
-                .min_w_0()
-                .child(one_line(palette, "Scripts", false))
-                .children(runner.map(|runner| div().flex_none().text_size(pt(10.5)).text_color(palette.tertiary()).child(runner.title())))
-                .into_any_element();
-            row(
+            let trailing = (scripts > 0).then(|| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(pt(6.0))
+                    .children(
+                        runner.map(|runner| div().flex_none().text_size(pt(11.0)).text_color(palette.secondary()).child(runner.title())),
+                    )
+                    .child(pill(scripts, palette.green()))
+                    .into_any_element()
+            });
+            let built = frame(
                 palette,
                 id,
                 m::ONE_LINE_ROW,
-                1,
+                0,
                 Some(open),
                 icon("play").size(pt(12.0)).text_color(palette.green()).into_any_element(),
-                body,
-                (scripts > 0).then(|| count(palette, scripts)),
+                one_line(palette, "Scripts", false),
+                trailing,
                 false,
-            )
-            .tip(palette, help)
-            .on_click(toggle(fold_key("scripts", &worktree.path), cx))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, _, window, cx| {
-                    let items = vec![MenuItem::action("Read the package.json Files Again", Act::ReadScripts { path: path.clone() })];
-                    this.open_menu(window.mouse_position(), items, cx);
-                }),
-            )
-            .into_any_element()
+            );
+            filled(built, palette, opened(open), false)
+                .tip(palette, help)
+                .on_click(toggle(fold_key("scripts", &worktree.path), cx))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _, window, cx| {
+                        let items = vec![MenuItem::action("Read the package.json Files Again", Act::ReadScripts { path: path.clone() })];
+                        this.open_menu(window.mouse_position(), items, cx);
+                    }),
+                )
+                .into_any_element()
         }
         Item::ScriptPackage { package, open } => {
             let manifest = format!("{}/package.json", package.directory);
@@ -1605,11 +1806,11 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 palette,
                 id,
                 m::ONE_LINE_ROW,
-                2,
+                0,
                 Some(open),
                 icon("box").size(pt(11.0)).text_color(palette.secondary()).into_any_element(),
                 body,
-                Some(count(palette, package.scripts.len())),
+                Some(pill(package.scripts.len(), palette.secondary())),
                 false,
             )
             .tip(palette, help)
@@ -1660,7 +1861,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 palette,
                 id,
                 m::ONE_LINE_ROW,
-                if indented { 3 } else { 2 },
+                usize::from(indented),
                 None,
                 icon("play").size(pt(9.0)).text_color(palette.secondary()).into_any_element(),
                 body,
@@ -1685,38 +1886,84 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
             )
             .into_any_element()
         }
-        Item::PastHead { worktree, count: sessions, open } => row(
-            palette,
-            id,
-            m::ONE_LINE_ROW,
-            1,
-            Some(open),
-            icon("clock").size(pt(13.0)).text_color(palette.secondary()).into_any_element(),
-            one_line(palette, "Past Sessions", false),
-            Some(count(palette, sessions)),
-            false,
-        )
-        .on_click(toggle(fold_key("history", &worktree.path), cx))
-        .into_any_element(),
+        Item::PastHead { worktree, count: sessions, open } => {
+            let past = shell.snapshot.past.get(&worktree.path).map(Vec::as_slice).unwrap_or(&[]);
+            // Whose they are, each agent once, and how long since the last of them.
+            let mut agents: Vec<Provider> = Vec::new();
+            for session in past {
+                if !agents.contains(&session.provider) {
+                    agents.push(session.provider);
+                }
+            }
+            let trailing = div()
+                .flex()
+                .items_center()
+                .gap(pt(5.0))
+                .children(past.first().map(|session| {
+                    div()
+                        .flex_none()
+                        .text_size(pt(11.0))
+                        .text_color(palette.tertiary())
+                        .child(baboon_core::live::relative(session.last_activity, now))
+                }))
+                .children(agents.into_iter().take(3).map(|provider| provider_mark(provider, 11.0)))
+                .child(pill(sessions, palette.secondary()))
+                .into_any_element();
+            let built = frame(
+                palette,
+                id,
+                m::ONE_LINE_ROW,
+                0,
+                Some(open),
+                icon("clock").size(pt(13.0)).text_color(palette.secondary()).into_any_element(),
+                one_line(palette, "Past Sessions", false),
+                Some(trailing),
+                false,
+            );
+            filled(built, palette, opened(open), false).on_click(toggle(fold_key("history", &worktree.path), cx)).into_any_element()
+        }
         Item::PastSession(_, session) => {
             let page = Page::agent(&session.id());
             let selected = *showing == page;
-            let detail = format!("{} · {}", session.provider.title(), baboon_core::live::relative(session.last_activity, now));
+            let mut detail = baboon_core::live::relative(session.last_activity, now);
+            if let Some(prompt) = session.last_prompt.as_deref().map(baboon_core::live::one_line).filter(|prompt| !prompt.is_empty()) {
+                detail = format!("{detail} · {prompt}");
+            }
             let title = if session.title.is_empty() { "Untitled session".to_string() } else { session.title.clone() };
             let key = session.id();
             let menu_session = session.clone();
             let menu_page = page.clone();
+            let marked = shell.snapshot.attention.iter().any(|event| event.session_id == key);
+            // Picking it up again is what a past session is for, so the way in stays in sight.
+            let resume = row_action(
+                palette,
+                format!("{id}-continue"),
+                "play",
+                "Continue this session in a terminal inside Baboon.sh",
+                true,
+                move |_| Act::Session(crate::session_acts::SessionAct::ContinueHere(key.clone())),
+                cx,
+            );
+            let fraction = session.context.as_ref().and_then(|context| context.fraction());
+            let trailing = div()
+                .flex()
+                .items_center()
+                .h(pt(m::ACTION))
+                .children(fraction.map(|fraction| crate::indicators::ring(palette, fraction, 12.0)))
+                .child(resume)
+                .into_any_element();
             row(
                 palette,
                 id,
                 m::TWO_LINE_ROW,
-                2,
+                0,
                 None,
-                provider_mark(session.provider, 16.0).into_any_element(),
+                provider_mark(session.provider, 16.0).opacity(0.75).into_any_element(),
                 two_lines(palette, title.clone(), detail, selected),
-                shell.snapshot.attention.iter().any(|event| event.session_id == key).then(|| crate::motion::mark(shell).into_any_element()),
+                Some(trailing),
                 selected,
             )
+            .when(marked && !selected, |this| crate::motion::row_halo(this, shell, m::CORNER))
             .pane_draggable(palette, Dragged::page(page.clone(), title))
             .on_click(open(page, cx))
             .on_mouse_down(
@@ -1740,7 +1987,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 palette,
                 id,
                 m::ONE_LINE_ROW,
-                2,
+                0,
                 None,
                 div().into_any_element(),
                 div().truncate().text_size(pt(12.0)).text_color(palette.accent).child(title).into_any_element(),
@@ -1754,21 +2001,20 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
             let (title, glyph, key) = if hosted {
                 ("Running in Baboon.sh", "terminal", "hosted-closed")
             } else {
-                ("Running elsewhere on this Mac", "dock", "elsewhere")
+                ("Running elsewhere on this Mac", "window", "elsewhere")
             };
-            row(
+            let built = frame(
                 palette,
                 id,
                 m::ONE_LINE_ROW,
-                1,
+                0,
                 Some(open),
-                icon(glyph).size(pt(12.0)).text_color(palette.secondary()).into_any_element(),
-                small_caps(palette, title),
-                Some(count(palette, running)),
+                icon(glyph).size(pt(12.0)).text_color(palette.accent).into_any_element(),
+                div().truncate().text_color(palette.accent).child(title).into_any_element(),
+                Some(pill(running, palette.accent)),
                 false,
-            )
-            .on_click(toggle(fold_key(key, &worktree.path), cx))
-            .into_any_element()
+            );
+            filled(built, palette, Fill::Running, false).on_click(toggle(fold_key(key, &worktree.path), cx)).into_any_element()
         }
         Item::Live(_, item) => {
             let page = item.primary_page_preferring(shell.snapshot.prefs.terminal_first);
@@ -1782,11 +2028,14 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 Some(fraction) => crate::indicators::ring(palette, fraction, 12.0).into_any_element(),
                 None => div().size(pt(8.0)).rounded_full().border_2().border_color(state_tint(palette, session.state)).into_any_element(),
             });
-            let mut detail = item.subtitle(now);
-            if !item.servers.is_empty() {
-                let ports = item.servers.iter().map(|server| format!(":{}", server.port)).collect::<Vec<_>>().join(" ");
-                detail = if detail.is_empty() { ports } else { format!("{ports} · {detail}") };
-            }
+            let detail = item.subtitle(now);
+            let trailing = div()
+                .flex()
+                .items_center()
+                .gap(pt(4.0))
+                .children(item.servers.iter().take(2).map(|server| server_chip(palette, server.port)))
+                .children(ring.map(slot))
+                .into_any_element();
             let title = match item.title() {
                 title if title.is_empty() => "Untitled session".to_string(),
                 title => title,
@@ -1805,17 +2054,18 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                     help = format!("{help}\n{context}");
                 }
             }
-            let built = row(
+            let built = frame(
                 palette,
                 id.clone(),
                 m::TWO_LINE_ROW,
-                1,
+                0,
                 None,
                 live_glyph(palette, &shell.motion, &item, 13.0),
                 two_lines(palette, title.clone(), detail, selected),
-                ring,
+                Some(trailing),
                 selected,
             )
+            .map(|this| filled(this, palette, Fill::Running, selected))
             // A session that wants the user lights its whole row, not only the dot on it.
             .when(marked.is_some() && !selected, |this| crate::motion::row_halo(this, shell, m::CORNER))
             .map(|this| match page.clone() {
@@ -1868,7 +2118,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, now: f64, c
                 )],
                 None => Vec::new(),
             };
-            let built = with_actions(built, palette, &id, actions);
+            let built = with_actions(built, &id, ground(palette, selected, false), actions);
             match page {
                 Some(page) => built.on_click(open(page, cx)).into_any_element(),
                 None => built.into_any_element(),

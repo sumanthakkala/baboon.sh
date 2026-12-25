@@ -13,6 +13,12 @@ pub struct Segment {
     pub selected: bool,
 }
 
+/// The ground under a selected row: the theme's accent turned well down, one strength in every
+/// list, so a selection reads the same wherever it is.
+pub fn selection(palette: &Palette) -> Hsla {
+    palette.accent.opacity(0.22)
+}
+
 /// The capsule a segmented switch sits in; the caller adds each segment's click.
 pub fn segmented_well(palette: &Palette) -> Div {
     div()

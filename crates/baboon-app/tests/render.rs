@@ -7502,6 +7502,44 @@ fn tabs_commits_and_the_diff_head_have_their_menus() {
     );
 }
 
+/// Every row stands beside its repository's line, in the colour the repository's Overview card
+/// carries, and the rows of an open list beside a second one; a head is its own mark.
+#[test]
+fn a_repositorys_rows_carry_its_colour_down_the_sidebar() {
+    use baboon_app::workbench::sidebar::{fold_key, guides, items, repositories, repository_tint, Item};
+    let snapshot = busy("cursor-dark");
+    let target = pod_target(&snapshot);
+    let api = snapshot.groups[0].pods[0].members[0].worktree.path.clone();
+    let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| {
+        shell.selection.activate_workbench(&target);
+        shell.folds.insert(fold_key("history", &api));
+    });
+    window.read(|shell| {
+        let worktrees = baboon_app::workbench::worktrees(&shell.snapshot, shell.selection.workbench.as_ref().unwrap());
+        let items = items(shell, &worktrees);
+        let places = repositories(&items);
+        assert_eq!(repository_tint(1), baboon_app::theme::hex(baboon_core::overview::tint(1)));
+        let mut seen = std::collections::BTreeSet::new();
+        for (item, place) in items.iter().zip(&places) {
+            let lines = guides(&shell.palette, *place, item);
+            match item {
+                Item::SectionHead(worktree) => {
+                    assert_eq!(worktree.path, worktrees[*place].path);
+                    assert!(lines.is_empty());
+                }
+                Item::PastSession(worktree, _) => {
+                    assert_eq!(worktree.path, worktrees[*place].path);
+                    assert_eq!(lines, [repository_tint(*place), shell.palette.secondary()]);
+                }
+                Item::Graph(_) | Item::PastHead { .. } | Item::Live(..) => assert_eq!(lines, [repository_tint(*place)]),
+                _ => {}
+            }
+            seen.insert(*place);
+        }
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), [0, 1], "both repositories have rows");
+    });
+}
+
 /// The sidebar's own controls: the changes as a list (each file's folder beside it) or as a
 /// tree, the fold button beside Overview cycling through its three states, the file tree's
 /// fold cycling shut → top level → everything, and the actions a row offers under the pointer.
