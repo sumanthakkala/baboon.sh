@@ -11,6 +11,7 @@
 //! Past Sessions (folded), and last, because it changes on its own, what runs there, under
 //! heads that say where.
 
+use crate::app_icons::{app_mark, OpensIn};
 use crate::icons::icon;
 use crate::menu::MenuItem;
 use crate::pane_drag::{Dragged, PaneDraggable};
@@ -638,7 +639,7 @@ fn ground(palette: &Palette, selected: bool, open: bool) -> Hsla {
     window.blend(palette.surface.opacity(0.6)).blend(over)
 }
 
-/// A hover action: a 12-point glyph on a target the full height of its row and `ACTION` wide,
+/// A hover action: a 14-point glyph on a target the full height of its row and `ACTION` wide,
 /// a grab field rather than a ring around the glyph. The act is told whether ⌥ was held.
 fn row_action(
     palette: &Palette,
@@ -659,7 +660,7 @@ fn row_action(
         .h_full()
         .rounded(pt(5.0))
         .when(enabled, |this| this.hover(|style| style.bg(palette.primary(0.12))))
-        .child(icon(glyph).size(pt(12.0)).text_color(if enabled { palette.secondary() } else { palette.tertiary().opacity(0.6) }))
+        .child(icon(glyph).size(pt(14.0)).text_color(if enabled { palette.secondary() } else { palette.tertiary().opacity(0.6) }))
         .tip(palette, help)
         .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
             // The row under the action keeps its own click.
@@ -965,7 +966,7 @@ fn standing(palette: &Palette, status: &baboon_core::models::WorktreeStatus) -> 
     let mut line = div().flex().flex_none().items_center().gap(pt(5.0)).text_size(pt(12.0)).text_color(palette.secondary());
     if status.changed_files > 0 {
         line = line
-            .child(icon("pencil").size(pt(11.0)).text_color(palette.orange()))
+            .child(icon("pencil").size(pt(13.0)).text_color(palette.orange()))
             .child(div().text_color(palette.orange()).child(status.changed_files.to_string()));
     }
     if status.ahead > 0 {
@@ -975,7 +976,7 @@ fn standing(palette: &Palette, status: &baboon_core::models::WorktreeStatus) -> 
         line = line.child(format!("↓{}", status.behind));
     }
     if status.changed_files == 0 && status.ahead == 0 && status.behind == 0 && status.commits_on_branch == 0 {
-        line = line.child(icon("check-circle").size(pt(11.0)).text_color(palette.green().opacity(0.8)));
+        line = line.child(icon("check-circle").size(pt(13.0)).text_color(palette.green().opacity(0.8)));
     }
     line
 }
@@ -1037,7 +1038,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, repository:
             }
             marks = marks.child(mark(
                 format!("sidebar-shell-{index}"),
-                icon("terminal").size(pt(12.0)).text_color(palette.secondary()).into_any_element(),
+                icon("terminal").size(pt(14.0)).text_color(palette.secondary()).into_any_element(),
                 format!("New terminal in {}\nInside Baboon.sh", worktree.repo_name),
                 Act::NewTerminal { path: path.clone() },
                 cx,
@@ -1045,7 +1046,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, repository:
             let in_cursor = shell.snapshot.windows.get(&path).is_some_and(|state| state.open > 0);
             marks = marks.child(mark(
                 format!("sidebar-cursor-{index}"),
-                icon("code").size(pt(12.0)).text_color(palette.secondary()).into_any_element(),
+                app_mark(shell, OpensIn::Cursor, 16.0, None),
                 if in_cursor {
                     format!("Bring the Cursor window for {} to the front", worktree.repo_name)
                 } else {
@@ -1056,14 +1057,14 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, repository:
             ));
             marks = marks.child(mark(
                 format!("sidebar-reread-{index}"),
-                icon("refresh").size(pt(11.0)).text_color(palette.secondary()).into_any_element(),
+                icon("refresh").size(pt(13.0)).text_color(palette.secondary()).into_any_element(),
                 format!("Re-read {}: changes, files, history, what runs", worktree.repo_name),
                 Act::RefreshWorktree(path.clone()),
                 cx,
             ));
             let add = mark(
                 format!("sidebar-add-{index}"),
-                icon("plus").size(pt(12.0)).text_color(palette.text()).into_any_element(),
+                icon("plus").size(pt(14.0)).text_color(palette.text()).into_any_element(),
                 format!(
                     "Start something in {}: an agent session or a terminal inside Baboon.sh, Cursor, a terminal window",
                     worktree.repo_name
@@ -1167,7 +1168,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, repository:
                 .size_full()
                 .rounded(pt(5.0))
                 .hover(|style| style.bg(palette.primary(0.12)))
-                .child(icon("link").size(pt(11.0)).text_color(palette.secondary()))
+                .child(icon("link").size(pt(13.0)).text_color(palette.secondary()))
                 .tip(palette, "Copy the pull request's link")
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
@@ -1370,7 +1371,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, repository:
             let tint = crate::changes::status_tint(palette, file.status);
             // The status letter sits where another row's button would: one trailing column.
             let letter =
-                div().text_size(pt(11.0)).font_weight(FontWeight::BOLD).text_color(tint).child(file.status.letter()).into_any_element();
+                div().text_size(pt(12.5)).font_weight(FontWeight::BOLD).text_color(tint).child(file.status.letter()).into_any_element();
             let deleted = file.status == baboon_core::changes::Status::Deleted;
             let name = div()
                 .truncate()
@@ -1657,7 +1658,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, repository:
             let trailing = match status {
                 Some(status) => Some(
                     div()
-                        .text_size(pt(11.0))
+                        .text_size(pt(12.5))
                         .font_weight(FontWeight::BOLD)
                         .text_color(crate::changes::status_tint(palette, status))
                         .child(status.letter())
@@ -1794,7 +1795,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, repository:
                 m::ONE_LINE_ROW,
                 0,
                 Some(open),
-                icon("box").size(pt(11.0)).text_color(palette.secondary()).into_any_element(),
+                icon("box").size(pt(13.0)).text_color(palette.secondary()).into_any_element(),
                 body,
                 Some(pill(package.scripts.len(), palette.secondary())),
                 false,
@@ -1849,7 +1850,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, repository:
                 m::ONE_LINE_ROW,
                 usize::from(indented),
                 None,
-                icon("play").size(pt(9.0)).text_color(palette.secondary()).into_any_element(),
+                icon("play").size(pt(11.0)).text_color(palette.secondary()).into_any_element(),
                 body,
                 None,
                 false,
@@ -1892,7 +1893,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, repository:
                         .text_color(palette.tertiary())
                         .child(baboon_core::live::relative(session.last_activity, now))
                 }))
-                .children(agents.into_iter().take(3).map(|provider| provider_mark(provider, 11.0)))
+                .children(agents.into_iter().take(3).map(|provider| provider_mark(provider, 13.0)))
                 .child(pill(sessions, palette.secondary()))
                 .into_any_element();
             let built = frame(
@@ -1934,7 +1935,8 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, repository:
             let trailing = div()
                 .flex()
                 .items_center()
-                .h(pt(m::ACTION))
+                // The way in is as tall as the row, as the close of a running one is.
+                .h_full()
                 .children(fraction.map(|fraction| crate::indicators::ring(palette, fraction, 12.0)))
                 .child(resume)
                 .into_any_element();

@@ -2,6 +2,7 @@
 //! what is going on in it, and the ways to start something — each a button whose menu names
 //! the repository it will act in, so what starts where is never in doubt.
 
+use crate::app_icons::{app_mark, OpensIn};
 use crate::controls::{chip, icon_button, live_label};
 use crate::grotto::GrottoAct;
 use crate::icons::icon;
@@ -244,7 +245,7 @@ impl Shell {
 
 /// A glyph that copies something, saying what in its tip.
 fn copy_button(shell: &Shell, id: &'static str, glyph: &'static str, help: String, text: String, cx: &mut Context<Shell>) -> AnyElement {
-    icon_button(&shell.palette, id, glyph, 11.0)
+    icon_button(&shell.palette, id, glyph, 14.0)
         .tip(&shell.palette, help)
         .on_click(cx.listener(move |this, _, window, cx| this.run(Act::CopyText(text.clone()), window, cx)))
         .into_any_element()
@@ -273,10 +274,10 @@ fn start_button(
         .cursor_pointer()
         .text_size(pt(12.5))
         .hover(|style| style.bg(palette.primary(0.1)))
-        .child(div().flex().flex_none().items_center().justify_center().size(pt(16.0)).child(glyph))
+        .child(div().flex().flex_none().items_center().justify_center().size(pt(18.0)).child(glyph))
         .child(title)
         // It opens a menu, and says so.
-        .child(icon("chevron-down").size(pt(8.0)).text_color(palette.tertiary()))
+        .child(icon("chevron-down").size(pt(9.0)).text_color(palette.tertiary()))
         .tip(palette, help)
         .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Header(act.clone()), window, cx)))
         .into_any_element()
@@ -312,7 +313,7 @@ pub fn header(shell: &Shell, target: &Target, worktrees: &[Worktree], width: f32
         .items_center()
         .gap(pt(8.0))
         .min_w_0()
-        .child(icon(glyph).size(pt(14.0)).flex_none().text_color(palette.accent))
+        .child(icon(glyph).size(pt(16.0)).flex_none().text_color(palette.accent))
         // The title gives way first: a long name ends in an ellipsis while the tickets and
         // the copy buttons keep their place.
         .child(div().min_w_0().truncate().text_size(pt(16.0)).font_weight(FontWeight::SEMIBOLD).child(title.clone()));
@@ -329,7 +330,7 @@ pub fn header(shell: &Shell, target: &Target, worktrees: &[Worktree], width: f32
         );
     }
     if pinned {
-        name = name.child(icon("pin-fill").size(pt(10.0)).flex_none().text_color(palette.secondary()));
+        name = name.child(icon("pin-fill").size(pt(12.0)).flex_none().text_color(palette.secondary()));
     }
     let mut copies = div().flex().flex_none().items_center();
     copies = copies.child(copy_button(shell, "header-copy-name", "textformat", format!("Copy the name: {title}"), title.clone(), cx));
@@ -397,8 +398,7 @@ pub fn header(shell: &Shell, target: &Target, worktrees: &[Worktree], width: f32
             Some(baboon_core::windows::WindowState { open: sum.open + state.open, minimized: sum.minimized + state.minimized })
         });
     let act = |menu| HeaderAct { menu, target: target.clone() };
-    let accent = |name: &'static str| icon(name).size(pt(13.0)).text_color(palette.accent).into_any_element();
-    let quiet = |name: &'static str| icon(name).size(pt(13.0)).text_color(palette.secondary()).into_any_element();
+    let accent = |name: &'static str| icon(name).size(pt(15.0)).text_color(palette.accent).into_any_element();
     let show = |title: &'static str| if words { title } else { "" };
     let mut starts = div().flex().flex_none().items_center().gap(pt(2.0));
     if space.is_none() {
@@ -427,7 +427,7 @@ pub fn header(shell: &Shell, target: &Target, worktrees: &[Worktree], width: f32
         .child(start_button(
             shell,
             "header-cursor",
-            quiet("code"),
+            app_mark(shell, OpensIn::Cursor, 18.0, None),
             show("Cursor"),
             "Open in Cursor, or bring its window to the front — the menu says which repository",
             act(HeaderMenu::Cursor),
@@ -436,7 +436,7 @@ pub fn header(shell: &Shell, target: &Target, worktrees: &[Worktree], width: f32
         .child(start_button(
             shell,
             "header-terminal-app",
-            quiet("window"),
+            app_mark(shell, OpensIn::Terminal, 18.0, None),
             show("Terminal"),
             "Open a terminal window at a repository — the menu says which",
             act(HeaderMenu::TerminalApp),

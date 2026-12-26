@@ -5,6 +5,7 @@
 //! card's action row sits on the bottom edge, in the same place across the row.
 
 use super::sidebar::{live_glyph, provider_mark, server_chip};
+use crate::app_icons::{app_button, OpensIn};
 use crate::controls::{icon_button, pill_button};
 use crate::icons::icon;
 use crate::shell::{Act, Shell};
@@ -36,7 +37,7 @@ fn section(palette: &Palette, title: &'static str, glyph: &'static str, count: O
                 .text_size(pt(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(palette.secondary())
-                .child(icon(glyph).size(pt(10.5)).text_color(palette.secondary()))
+                .child(icon(glyph).size(pt(12.0)).text_color(palette.secondary()))
                 .child(title)
                 .children(count.filter(|count| *count > 0).map(|count| div().font_weight(FontWeight::MEDIUM).child(count.to_string()))),
         )
@@ -173,7 +174,7 @@ fn card(shell: &Shell, index: usize, worktree: &Worktree, cx: &mut Context<Shell
         )
         .children(pulls.first().map(|pr| {
             let url = pr.url.clone();
-            icon_button(palette, SharedString::from(format!("card-{index}-pull-link")), "link", 11.0)
+            icon_button(palette, SharedString::from(format!("card-{index}-pull-link")), "link", 13.0)
                 .tip(palette, "Copy the pull request’s link")
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::CopyText(url.clone()), window, cx)))
         }))
@@ -204,7 +205,7 @@ fn card(shell: &Shell, index: usize, worktree: &Worktree, cx: &mut Context<Shell
             .flex()
             .items_center()
             .gap(pt(8.0))
-            .child(icon(if worktree.is_repository { "branch" } else { "folder" }).size(pt(11.0)).text_color(palette.secondary()))
+            .child(icon(if worktree.is_repository { "branch" } else { "folder" }).size(pt(13.0)).text_color(palette.secondary()))
             .child(div().flex_1().min_w_0().truncate().font_family("Menlo").text_size(pt(11.5)).text_color(palette.secondary()).child(what))
             .children(crate::indicators::spend_label(palette, &crate::indicators::spend_in(shell, std::slice::from_ref(&path)), 11.5))
             .child(status_line(shell, status)),
@@ -219,7 +220,7 @@ fn card(shell: &Shell, index: usize, worktree: &Worktree, cx: &mut Context<Shell
                 .gap(pt(5.0))
                 .text_size(pt(11.5))
                 .text_color(palette.purple())
-                .child(icon("branch").size(pt(11.0)).text_color(palette.purple()))
+                .child(icon("branch").size(pt(13.0)).text_color(palette.purple()))
                 .child(line)
                 .tip(palette, format!("Committed on this branch and not in {base} yet. The Commit Graph lists them.")),
         );
@@ -242,7 +243,7 @@ fn card(shell: &Shell, index: usize, worktree: &Worktree, cx: &mut Context<Shell
                 .p(pt(8.0))
                 .rounded(pt(8.0))
                 .bg(palette.orange().opacity(0.08))
-                .child(icon("warning").size(pt(11.0)).text_color(palette.orange()))
+                .child(icon("warning").size(pt(13.0)).text_color(palette.orange()))
                 .child(
                     div()
                         .flex_1()
@@ -335,7 +336,7 @@ fn card(shell: &Shell, index: usize, worktree: &Worktree, cx: &mut Context<Shell
             start(
                 palette,
                 format!("card-{index}-start-{}", provider.raw()),
-                provider_mark(provider, 13.0).into_any_element(),
+                provider_mark(provider, 15.0).into_any_element(),
                 provider.title(),
             )
             .tip(palette, format!("Start a fresh {} session in {}\nIn a terminal inside Baboon.sh", provider.title(), worktree.repo_name))
@@ -348,7 +349,7 @@ fn card(shell: &Shell, index: usize, worktree: &Worktree, cx: &mut Context<Shell
             start(
                 palette,
                 format!("card-{index}-terminal"),
-                icon("terminal").size(pt(13.0)).text_color(palette.accent).into_any_element(),
+                icon("terminal").size(pt(15.0)).text_color(palette.accent).into_any_element(),
                 "Terminal",
             )
             .tip(palette, format!("Open a shell in {}, inside Baboon.sh", worktree.repo_name))
@@ -356,17 +357,21 @@ fn card(shell: &Shell, index: usize, worktree: &Worktree, cx: &mut Context<Shell
         )
         .child(div().flex_1())
         .child(
-            icon_button(palette, SharedString::from(format!("card-{index}-cursor")), "code", 13.0)
+            app_button(shell, format!("card-{index}-cursor"), OpensIn::Cursor, 27.0)
+                .cursor_pointer()
+                .hover(|style| style.bg(palette.primary(0.1)))
                 .tip(palette, format!("Open {} in Cursor", worktree.repo_name))
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenInCursor(vec![in_cursor.clone()]), window, cx))),
         )
         .child(
-            icon_button(palette, SharedString::from(format!("card-{index}-terminal-app")), "window", 13.0)
+            app_button(shell, format!("card-{index}-terminal-app"), OpensIn::Terminal, 27.0)
+                .cursor_pointer()
+                .hover(|style| style.bg(palette.primary(0.1)))
                 .tip(palette, format!("Open a terminal window in {}", worktree.repo_name))
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenInTerminal(vec![in_terminal.clone()]), window, cx))),
         )
         .child(
-            icon_button(palette, SharedString::from(format!("card-{index}-finder")), "folder", 13.0)
+            icon_button(palette, SharedString::from(format!("card-{index}-finder")), "folder", 15.0)
                 .tip(palette, "Reveal in Finder")
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::RevealInFinder(in_finder.clone()), window, cx))),
         );
@@ -425,7 +430,7 @@ pub fn page(shell: &Shell, worktrees: &[Worktree], width: f32, cx: &mut Context<
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(palette.secondary())
                 .cursor_pointer()
-                .child(icon("info").size(pt(11.0)).text_color(palette.secondary()))
+                .child(icon("info").size(pt(13.0)).text_color(palette.secondary()))
                 .child("How this works")
                 .child(icon(if open { "chevron-down" } else { "chevron-right" }).size(pt(9.0)).text_color(palette.secondary()))
                 .on_click(cx.listener(|this, _, window, cx| this.run(Act::OverviewNote, window, cx))),
@@ -470,7 +475,7 @@ fn status_line(shell: &Shell, status: Option<&baboon_core::models::WorktreeStatu
                 .items_center()
                 .gap(pt(4.0))
                 .text_color(palette.orange())
-                .child(icon("pencil").size(pt(11.0)).text_color(palette.orange()))
+                .child(icon("pencil").size(pt(13.0)).text_color(palette.orange()))
                 .child(status.changed_files.to_string())
                 .tip(palette, format!("{} uncommitted change{}", status.changed_files, if status.changed_files == 1 { "" } else { "s" })),
         );

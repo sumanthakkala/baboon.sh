@@ -13,7 +13,7 @@ use crate::icons::icon;
 use crate::shell::{Act, Shell};
 use crate::theme::pt;
 use crate::tip::Tipped;
-use gpui::{div, prelude::*, Context, Div, SharedString, Stateful};
+use gpui::{div, prelude::*, AnyElement, Context, Div, SharedString, Stateful};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -49,41 +49,45 @@ pub fn open_button(
     cx: &mut Context<Shell>,
 ) -> Stateful<Div> {
     let palette = &shell.palette;
+    let able = !paths.is_empty();
+    app_button(shell, id, app, side).tip(palette, help).when(!able, |this| this.opacity(0.35)).when(able, |this| {
+        this.cursor_pointer().hover(|style| style.bg(palette.primary(0.1))).on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            let act = match app {
+                OpensIn::Cursor => Act::OpenInCursor(paths.clone()),
+                OpensIn::Terminal => Act::OpenInTerminal(paths.clone()),
+            };
+            this.run(act, window, cx)
+        }))
+    })
+}
+
+/// The face of a button that opens `app`, `side` points across: what a click does, and what the
+/// button says of itself, are the caller's.
+pub fn app_button(shell: &Shell, id: impl Into<SharedString>, app: OpensIn, side: f32) -> Stateful<Div> {
     let id: SharedString = id.into();
     let lit = SharedString::from(format!("{id}-lit"));
-    let ink = palette.text();
-    let able = !paths.is_empty();
-    let glyph = (side - 12.0).clamp(13.0, 16.0);
-    let face = match shell.opening_app_icon(app) {
-        Some(image) => gpui::img(image).flex_none().size(pt(glyph + 2.0)).into_any_element(),
+    div().id(id).group(lit.clone()).flex().flex_none().items_center().justify_center().size(pt(side)).rounded_full().child(app_mark(
+        shell,
+        app,
+        (side - 10.0).clamp(15.0, 18.0),
+        Some(lit),
+    ))
+}
+
+/// The icon of the application folders are opened in, in a box `side` points across, or its plain
+/// glyph while there is none. The glyph comes up when the group it is in is under the pointer.
+pub fn app_mark(shell: &Shell, app: OpensIn, side: f32, lit: Option<SharedString>) -> AnyElement {
+    let ink = shell.palette.text();
+    match shell.opening_app_icon(app) {
+        Some(image) => gpui::img(image).flex_none().size(pt(side)).into_any_element(),
+        // An application's icon has a margin of its own; a glyph has none.
         None => icon(if app == OpensIn::Cursor { "code" } else { "terminal" })
-            .size(pt(glyph))
-            .text_color(palette.secondary())
-            .group_hover(lit.clone(), move |style| style.text_color(ink))
+            .size(pt(side - 2.0))
+            .text_color(shell.palette.secondary())
+            .when_some(lit, |this, lit| this.group_hover(lit, move |style| style.text_color(ink)))
             .into_any_element(),
-    };
-    div()
-        .id(id)
-        .group(lit)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(pt(side))
-        .rounded_full()
-        .tip(palette, help)
-        .child(face)
-        .when(!able, |this| this.opacity(0.35))
-        .when(able, |this| {
-            this.cursor_pointer().hover(|style| style.bg(palette.primary(0.1))).on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                let act = match app {
-                    OpensIn::Cursor => Act::OpenInCursor(paths.clone()),
-                    OpensIn::Terminal => Act::OpenInTerminal(paths.clone()),
-                };
-                this.run(act, window, cx)
-            }))
-        })
+    }
 }
 
 impl AppIcons {
