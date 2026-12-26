@@ -12,6 +12,7 @@
 //! heads that say where.
 
 use crate::app_icons::{app_mark, OpensIn};
+use crate::controls::glow;
 use crate::icons::icon;
 use crate::menu::MenuItem;
 use crate::pane_drag::{Dragged, PaneDraggable};
@@ -38,6 +39,8 @@ pub mod metrics {
     pub const GLYPH: f32 = 18.0;
     pub const GLYPH_GAP: f32 = 6.0;
     pub const ACTION: f32 = 24.0;
+    /// What lights up of an action under the pointer: less than the shortest row it is in.
+    pub const GLOW: f32 = 20.0;
     pub const TRAILING_GAP: f32 = 5.0;
     pub const EDGE: f32 = 4.0;
     pub const CORNER: f32 = 8.0;
@@ -640,7 +643,7 @@ fn ground(palette: &Palette, selected: bool, open: bool) -> Hsla {
 }
 
 /// A hover action: a 14-point glyph on a target the full height of its row and `ACTION` wide,
-/// a grab field rather than a ring around the glyph. The act is told whether ⌥ was held.
+/// lit in the middle with room above and below. The act is told whether ⌥ was held.
 fn row_action(
     palette: &Palette,
     id: String,
@@ -650,16 +653,18 @@ fn row_action(
     act: impl Fn(bool) -> Act + 'static,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
+    let id = SharedString::from(id);
     div()
-        .id(SharedString::from(id))
+        .id(id.clone())
+        .group(id.clone())
+        .relative()
         .flex()
         .flex_none()
         .items_center()
         .justify_center()
         .w(pt(m::ACTION))
         .h_full()
-        .rounded(pt(5.0))
-        .when(enabled, |this| this.hover(|style| style.bg(palette.primary(0.12))))
+        .when(enabled, |this| this.child(glow(palette, id, m::GLOW)))
         .child(icon(glyph).size(pt(14.0)).text_color(if enabled { palette.secondary() } else { palette.tertiary().opacity(0.6) }))
         .tip(palette, help)
         .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
@@ -695,7 +700,7 @@ fn with_actions(row: Stateful<Div>, id: &SharedString, ground: Hsla, actions: Ve
     )
 }
 
-/// A button of the sidebar's head, beside Overview: as tall as the row it stands next to.
+/// A button of the sidebar's head, beside Overview: a target as tall as the row it stands next to.
 fn head_button(
     palette: &Palette,
     id: &'static str,
@@ -706,14 +711,15 @@ fn head_button(
 ) -> AnyElement {
     div()
         .id(id)
+        .group(id)
+        .relative()
         .flex()
         .flex_none()
         .items_center()
         .justify_center()
         .size(pt(m::TWO_LINE_ROW))
-        .rounded(pt(m::CORNER))
         .cursor_pointer()
-        .hover(|style| style.bg(palette.primary(0.07)))
+        .child(glow(palette, id.into(), 28.0))
         .child(icon(glyph).size(pt(14.0)).text_color(palette.secondary()))
         .tip(palette, help)
         .on_click(cx.listener(move |this, _, window, cx| this.run(act.clone(), window, cx)))
@@ -1009,16 +1015,18 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, repository:
             // arrives under the pointer. With many agents each gives a little for the name.
             let wide = if shell.snapshot.providers.len() > 2 { 20.0 } else { m::ACTION };
             let mark = |id: String, glyph: AnyElement, help: String, act: Act, cx: &mut Context<Shell>| {
+                let id = SharedString::from(id);
                 div()
-                    .id(SharedString::from(id))
+                    .id(id.clone())
+                    .group(id.clone())
+                    .relative()
                     .flex()
                     .flex_none()
                     .items_center()
                     .justify_center()
                     .w(pt(wide))
                     .h_full()
-                    .rounded(pt(5.0))
-                    .hover(|style| style.bg(palette.primary(0.12)))
+                    .child(glow(palette, id, m::GLOW))
                     .child(glyph)
                     .tip(palette, help)
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1160,14 +1168,16 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, repository:
                 .child(div().w_full().truncate().text_size(pt(11.5)).text_color(palette.secondary()).child(pr.title.clone()))
                 .into_any_element();
             let (url, link) = (pr.url.clone(), pr.url.clone());
+            let copy_id = SharedString::from(format!("sidebar-pull-link-{index}"));
             let copy = div()
-                .id(SharedString::from(format!("sidebar-pull-link-{index}")))
+                .id(copy_id.clone())
+                .group(copy_id.clone())
+                .relative()
                 .flex()
                 .items_center()
                 .justify_center()
                 .size_full()
-                .rounded(pt(5.0))
-                .hover(|style| style.bg(palette.primary(0.12)))
+                .child(glow(palette, copy_id, m::GLOW))
                 .child(icon("link").size(pt(13.0)).text_color(palette.secondary()))
                 .tip(palette, "Copy the pull request's link")
                 .on_click(cx.listener(move |this, _, window, cx| {

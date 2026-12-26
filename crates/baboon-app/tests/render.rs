@@ -656,6 +656,15 @@ fn the_sidebar_opens_pages_and_the_strip_closes_and_splits_them() {
     window.click(120.0, 317.0);
     assert!(window.read(|shell| shell.folds.contains(&format!("history:{api}"))));
     window.picture("workbench-history-open");
+    // Under the pointer Continue lights up round its glyph, with room above it: the row's top
+    // edge there keeps the row's own ground.
+    window.hover(266.0, 360.0);
+    window.picture("sidebar-continue-hover");
+    let drawn = window.cx.capture_screenshot(window.window.into()).unwrap();
+    let scale = drawn.width() as f32 / 1400.0;
+    let ground = |x: f32, y: f32| drawn.get_pixel((x * scale) as u32, (y * scale) as u32).0;
+    assert_ne!(ground(258.5, 360.0), ground(240.0, 360.0), "lit beside the glyph");
+    assert_eq!(ground(266.0, 343.0), ground(240.0, 343.0), "and not up to the row's edge");
     // Continue is as tall as its row: a click just inside the row's top edge is on it, and does
     // not open the conversation under it.
     window.click(266.0, 341.0);

@@ -181,6 +181,20 @@ pub fn segment_led(palette: &Palette, segment: &Segment, icon_only: bool, height
 }
 
 /// A glyph that is a button: a round hover behind it, the pointer a hand.
+/// The light behind a glyph under the pointer: a small round-cornered square `side` points
+/// across, in the middle of a target that may be as tall as its row. The target is `relative`
+/// and names `group`, and takes this before its glyph.
+pub fn glow(palette: &Palette, group: SharedString, side: f32) -> Div {
+    let lit = palette.primary(0.12);
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(div().flex_none().size(pt(side)).rounded(pt(6.0)).group_hover(group, move |style| style.bg(lit)))
+}
+
 pub fn icon_button(palette: &Palette, id: impl Into<SharedString>, glyph: &'static str, size: f32) -> Stateful<Div> {
     icon_button_tinted(palette, id, glyph, size, None)
 }

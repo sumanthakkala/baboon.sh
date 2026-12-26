@@ -293,7 +293,20 @@ fn strip(
                 })
                 .border_b_1()
                 .when(selected, |this| this.border_color(gpui::transparent_black()).border_r_1())
-                .when(!selected, |this| this.hover(|style| style.bg(palette.primary(0.07))))
+                .when(!selected, |this| {
+                    // Lit inside its edges, clear of the strip's.
+                    let lit = palette.primary(0.07);
+                    this.child(
+                        div()
+                            .absolute()
+                            .top(pt(4.0))
+                            .bottom(pt(4.0))
+                            .left(pt(4.0))
+                            .right(pt(4.0))
+                            .rounded(pt(6.0))
+                            .group_hover("pane-tab", move |style| style.bg(lit)),
+                    )
+                })
                 .child(glyph)
                 .child(div().max_w(pt(200.0)).truncate().child(title))
                 .children(detail.map(|detail| {
