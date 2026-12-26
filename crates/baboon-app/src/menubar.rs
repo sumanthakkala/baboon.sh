@@ -694,16 +694,6 @@ fn worktree_row(shell: &Shell, worktree: &Worktree, show_repo: bool, cx: &mut Co
 
 // MARK: The panel's parts
 
-/// The app's own icon, at twice the size it is drawn.
-fn app_icon() -> std::sync::Arc<gpui::Image> {
-    static ICON: std::sync::OnceLock<std::sync::Arc<gpui::Image>> = std::sync::OnceLock::new();
-    ICON.get_or_init(|| {
-        let bytes = include_bytes!("../../../resources/AppIcon-88.png").to_vec();
-        std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes))
-    })
-    .clone()
-}
-
 fn header(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
     let project_name = shell.snapshot.selected().map(|project| project.name.clone()).unwrap_or_else(|| "Baboon.sh".to_string());
@@ -755,7 +745,7 @@ fn header(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         .gap(pt(8.0))
         .px(pt(14.0))
         .py(pt(8.0))
-        .child(gpui::img(app_icon()).flex_none().size(pt(24.0)))
+        .child(gpui::img(shell.snapshot.app_icon.small()).flex_none().size(pt(24.0)))
         .child(project)
         .child(div().flex_1())
         // The cup is a switch as much as a glyph: larger, so its fill can be read.

@@ -1,19 +1,117 @@
 //! The app's own art, drawn from shapes: there is no source picture.
 //!
-//! The mascot is a mandrill's mask — a sunburst of a mane, blue cheeks, a red stripe of a nose —
-//! on a 512-unit square whose origin is its top-left corner. `icon` puts it on a dark, rounded,
-//! macOS-style tile at any size; `glyph` is the same mask as a template (black and alpha) for
-//! the menu bar, which macOS tints for light and dark bars. Both are drawn at the size asked
-//! for rather than scaled down from a large one, so the 16-pixel icon keeps its edges.
+//! The mascot is a baboon's face in a big soft mane, on a 1024-unit square whose origin is its
+//! top-left corner. It comes in three looks (`Look`), each on a tile of its own colour; `icon`
+//! draws one at any size and `glyph` is the face as a template (black and alpha) for the menu
+//! bar, which macOS tints for light and dark bars. Both are drawn at the size asked for rather
+//! than scaled down from a large one, so the 16-pixel icon keeps its edges.
 
-use tiny_skia::{BlendMode, Color, FillRule, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke, Transform};
+use tiny_skia::{
+    BlendMode, Color, FillRule, GradientStop, LineCap, LinearGradient, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Point, Rect, Shader,
+    SpreadMode, Stroke, Transform,
+};
+
+/// The icons there are, by the id the app's setting keeps. The first is the bundle's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    Shades,
+    Silver,
+    Golden,
+}
+
+impl Look {
+    pub const ALL: [Look; 3] = [Look::Shades, Look::Silver, Look::Golden];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Look::Shades => "shades",
+            Look::Silver => "silver",
+            Look::Golden => "golden",
+        }
+    }
+
+    fn colours(self) -> Colours {
+        let silver = Colours {
+            tile: (0x5B6CFF, 0x2B2A8C),
+            mane: (0xFFFFFF, 0xC9D0E4),
+            crown: (0xD5DBEC, 0xAEB7D3),
+            skin: (0xFF9E8F, 0xF27A78),
+            muzzle: (0xFFC2B2, 0xFF9F95),
+            ink: 0x2A1530,
+        };
+        match self {
+            Look::Silver => silver,
+            Look::Shades => Colours { tile: (0xFF8F6B, 0xE8375F), skin: (0xFFB59B, 0xF58F80), muzzle: (0xFFD2BC, 0xFFB19F), ..silver },
+            Look::Golden => Colours {
+                tile: (0xFFD35C, 0xFF9838),
+                mane: (0x94603F, 0x5E3824),
+                crown: (0x7A4C31, 0x6B4029),
+                skin: (0xFFDDB8, 0xF5BC8E),
+                muzzle: (0xFFEAD0, 0xFFD2A8),
+                ink: 0x2C1710,
+            },
+        }
+    }
+}
+
+/// Each part's colour at its top and at its foot.
+#[derive(Clone, Copy)]
+struct Colours {
+    tile: (u32, u32),
+    mane: (u32, u32),
+    crown: (u32, u32),
+    skin: (u32, u32),
+    muzzle: (u32, u32),
+    ink: u32,
+}
+
+const MANE: &str = "M 512 182 C 640 182 748 226 790 318 C 846 342 872 404 852 456 C 892 504 890 574 846 612 C 850 676 806 726 744 736 \
+                    C 704 806 616 846 512 846 C 408 846 320 806 280 736 C 218 726 174 676 178 612 C 134 574 132 504 172 456 \
+                    C 152 404 178 342 234 318 C 276 226 384 182 512 182 Z";
+const CROWN: &str = "M 512 230 C 620 230 700 280 712 372 C 640 322 566 330 512 366 C 458 330 384 322 312 372 C 324 280 404 230 512 230 Z";
+const FACE: &str = "M 512 356 C 452 312 352 326 326 402 C 306 470 336 538 392 562 C 396 660 392 800 512 800 C 632 800 628 660 632 562 \
+                    C 688 538 718 470 698 402 C 672 326 572 312 512 356 Z";
+const MUZZLE: &str = "M 512 552 C 586 552 634 620 634 690 C 634 766 584 806 512 806 C 440 806 390 766 390 690 C 390 620 438 552 512 552 Z";
+const BROW: &str = "M 352 404 Q 418 364 486 404";
+const SMILE: &str = "M 448 736 Q 512 778 576 736";
+const SMIRK: &str = "M 462 748 Q 540 768 584 722";
+const SHADES: &str = "M 300 408 L 724 408 C 738 408 742 420 738 434 C 726 520 690 548 636 548 C 576 548 552 512 538 460 Q 512 442 486 460 \
+                      C 472 512 448 548 388 548 C 334 548 298 520 286 434 C 282 420 286 408 300 408 Z";
+const GLINTS: &str = "M 340 428 L 396 428 L 356 510 C 336 496 324 470 320 428 Z M 594 428 L 650 428 L 610 526 C 586 514 574 480 570 428 Z";
 
 fn rgb(hex: u32) -> Color {
     Color::from_rgba8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8, 255)
 }
 
-fn oval_path(x: f32, y: f32, w: f32, h: f32) -> Option<Path> {
+/// An outline written as SVG writes one: absolute M, L, C, Q and Z, spaces between everything.
+fn outline(drawn: &str) -> Option<Path> {
+    let mut words = drawn.split_whitespace();
+    let mut path = PathBuilder::new();
+    while let Some(word) = words.next() {
+        let mut next = || words.next()?.parse::<f32>().ok();
+        match word {
+            "M" => path.move_to(next()?, next()?),
+            "L" => path.line_to(next()?, next()?),
+            "Q" => path.quad_to(next()?, next()?, next()?, next()?),
+            "C" => path.cubic_to(next()?, next()?, next()?, next()?, next()?, next()?),
+            "Z" => path.close(),
+            _ => return None,
+        }
+    }
+    path.finish()
+}
+
+fn oval(x: f32, y: f32, w: f32, h: f32) -> Option<Path> {
     PathBuilder::from_oval(Rect::from_xywh(x - w / 2.0, y - h / 2.0, w, h)?)
+}
+
+/// A nostril: an oval leaning in at its foot.
+fn nostril() -> Option<Path> {
+    oval(476.0, 640.0, 34.0, 52.0)?.transform(Transform::from_rotate_at(26.0, 476.0, 640.0))
+}
+
+fn mirrored(path: Path) -> Option<Path> {
+    path.transform(Transform::from_row(-1.0, 0.0, 0.0, 1.0, 1024.0, 0.0))
 }
 
 /// A rectangle with round corners, centred on a point.
@@ -44,152 +142,89 @@ struct Brush<'a> {
 }
 
 impl Brush<'_> {
-    fn fill(&mut self, path: Option<Path>, color: Color) {
+    fn shade(&mut self, path: Option<Path>, shader: Shader) {
         let Some(path) = path else { return };
-        let mut paint = Paint::default();
-        paint.set_color(color);
-        paint.anti_alias = true;
-        paint.blend_mode = self.blend;
+        let paint = Paint { shader, anti_alias: true, blend_mode: self.blend, ..Paint::default() };
         self.pixmap.fill_path(&path, &paint, FillRule::Winding, self.transform, None);
     }
 
-    fn oval(&mut self, x: f32, y: f32, w: f32, h: f32, color: Color) {
-        self.fill(oval_path(x, y, w, h), color);
-    }
-}
-
-/// The 512-unit square onto a square of `side` pixels whose top-left corner is at (`x`, `y`).
-fn placed(x: f32, y: f32, side: f32) -> Transform {
-    let scale = side / 512.0;
-    Transform::from_row(scale, 0.0, 0.0, scale, x, y)
-}
-
-/// A step of an outline: a straight line to a point, or a curve through a handle to one.
-enum To {
-    Line(f32, f32),
-    Curve(f32, f32, f32, f32),
-}
-
-/// A closed outline on the left of the face, or its reflection on the right.
-fn outline(from: (f32, f32), steps: &[To], mirrored: bool) -> Option<Path> {
-    let x = |x: f32| if mirrored { 512.0 - x } else { x };
-    let mut path = PathBuilder::new();
-    path.move_to(x(from.0), from.1);
-    for step in steps {
-        match *step {
-            To::Line(to, y) => path.line_to(x(to), y),
-            To::Curve(by, by_y, to, y) => path.quad_to(x(by), by_y, x(to), y),
-        }
-    }
-    path.close();
-    path.finish()
-}
-
-/// One blade of the mane, its tip `reach` from the middle of the face at `turn` degrees from up.
-fn blade(turn: f32, reach: f32) -> Option<Path> {
-    let at = |reach: f32, turn: f32| {
-        let turn = turn.to_radians();
-        (256.0 + reach * turn.sin(), 246.0 - reach * turn.cos())
-    };
-    let (tip, right, root, left) = (at(reach, turn), at(128.0, turn + 17.0), at(60.0, turn), at(128.0, turn - 17.0));
-    outline(tip, &[To::Line(right.0, right.1), To::Line(root.0, root.1), To::Line(left.0, left.1)], false)
-}
-
-/// How far apart the blades stand, in degrees.
-const STEP: f32 = 26.0;
-
-impl Brush<'_> {
-    fn both(&mut self, from: (f32, f32), steps: &[To], color: Color) {
-        self.fill(outline(from, steps, false), color);
-        self.fill(outline(from, steps, true), color);
+    fn fill(&mut self, path: Option<Path>, color: Color) {
+        self.shade(path, Shader::SolidColor(color));
     }
 
-    /// The mane: short blades behind, long ones over them, open under the chin.
-    fn mane(&mut self, long: Color, short: Color) {
-        for (turns, reach, color) in
-            [(&[-5.0, -3.0, -1.0, 1.0, 3.0, 5.0][..], 196.0, short), (&[-4.0, -2.0, 0.0, 2.0, 4.0][..], 212.0, long)]
-        {
-            for turn in turns {
-                self.fill(blade(turn * STEP, reach), color);
-            }
+    /// Filled from one colour at the shape's top to another at its foot.
+    fn fade(&mut self, path: Option<Path>, (top, foot): (u32, u32)) {
+        let Some(bounds) = path.as_ref().map(|path| path.bounds()) else { return };
+        let stops = vec![GradientStop::new(0.0, rgb(top)), GradientStop::new(1.0, rgb(foot))];
+        let (from, to) = (Point::from_xy(0.0, bounds.top()), Point::from_xy(0.0, bounds.bottom()));
+        if let Some(shader) = LinearGradient::new(from, to, stops, SpreadMode::Pad, Transform::identity()) {
+            self.shade(path, shader);
         }
     }
 
-    fn head(&mut self, color: Color) {
-        use To::{Curve, Line};
-        // Each half a hair past the middle, so no seam shows between them.
-        let half =
-            [Curve(200.0, 140.0, 166.0, 166.0), Curve(136.0, 194.0, 144.0, 246.0), Curve(152.0, 296.0, 182.0, 330.0), Line(192.0, 404.0)];
-        let chin = [Curve(206.0, 448.0, 256.0, 448.0), Line(257.0, 448.0), Line(257.0, 140.0)];
-        self.both((256.0, 140.0), &half.into_iter().chain(chin).collect::<Vec<_>>(), color);
+    fn both(&mut self, path: Option<Path>, color: Color) {
+        self.fill(path.clone(), color);
+        self.fill(path.and_then(mirrored), color);
     }
 
-    fn cheeks(&mut self, color: Color) {
-        use To::{Curve, Line};
-        self.both((230.0, 268.0), &[Curve(194.0, 262.0, 172.0, 284.0), Curve(166.0, 336.0, 196.0, 392.0), Line(228.0, 396.0)], color);
-    }
-
-    fn eyes(&mut self, color: Color) {
-        use To::{Curve, Line};
-        self.both((162.0, 226.0), &[Line(234.0, 246.0), Curve(228.0, 286.0, 196.0, 284.0), Curve(164.0, 278.0, 162.0, 226.0)], color);
-    }
-
-    fn nose(&mut self, color: Color) {
-        use To::{Curve, Line};
-        let stripe = [
-            Line(234.0, 210.0),
-            Line(229.0, 346.0),
-            Curve(188.0, 366.0, 198.0, 404.0),
-            Curve(214.0, 430.0, 256.0, 426.0),
-            Curve(298.0, 430.0, 314.0, 404.0),
-            Curve(324.0, 366.0, 283.0, 346.0),
-            Line(278.0, 210.0),
-        ];
-        self.fill(outline((256.0, 178.0), &stripe, false), color);
-    }
-
-    fn nostrils(&mut self, color: Color) {
-        use To::Curve;
-        self.both((242.0, 396.0), &[Curve(222.0, 376.0, 210.0, 392.0), Curve(214.0, 410.0, 238.0, 410.0)], color);
+    fn line(&mut self, path: Option<Path>, width: f32, color: Color) {
+        let Some(path) = path else { return };
+        let paint = Paint { shader: Shader::SolidColor(color), anti_alias: true, ..Paint::default() };
+        let stroke = Stroke { width, line_cap: LineCap::Round, ..Stroke::default() };
+        self.pixmap.stroke_path(&path, &paint, &stroke, self.transform, None);
     }
 }
 
-/// The mascot in colour.
-pub fn mascot(pixmap: &mut Pixmap, x: f32, y: f32, side: f32) {
-    use To::{Curve, Line};
-    let mut brush = Brush { pixmap, transform: placed(x, y, side), blend: BlendMode::SourceOver };
-    let (gold, amber, skin, dark) = (rgb(0xFFC61A), rgb(0xFF8A00), rgb(0x43307A), rgb(0x120D22));
-    brush.mane(gold, amber);
-    brush.head(skin);
-    brush.cheeks(rgb(0x36BEFF));
-    // The groove down each cheek.
-    let groove = [Curve(196.0, 294.0, 190.0, 304.0), Line(207.0, 368.0), Line(214.0, 368.0)];
-    brush.both((210.0, 292.0), &groove, rgb(0x0B63DB));
-    // The brow, heavy and low, and the eyes looking out from under it.
-    let brow = [Line(182.0, 192.0), Curve(156.0, 190.0, 150.0, 222.0), Line(236.0, 246.0), Line(257.0, 246.0)];
-    brush.both((257.0, 218.0), &brow, dark);
-    brush.eyes(rgb(0xFFF6D8));
-    brush.oval(205.0, 259.0, 26.0, 26.0, dark);
-    brush.oval(307.0, 259.0, 26.0, 26.0, dark);
-    brush.nose(rgb(0xFF3B45));
-    brush.nostrils(dark);
+/// One look's icon at one size: the face on its tile, with the margin macOS icons leave round it.
+pub fn icon(look: Look, pixels: u32) -> Option<Pixmap> {
+    let scale = pixels as f32 / 1024.0;
+    let transform = Transform::from_scale(scale, scale);
+    let colours = look.colours();
+    let ink = rgb(colours.ink);
+    let mut picture = Pixmap::new(pixels, pixels)?;
+    Brush { pixmap: &mut picture, transform, blend: BlendMode::SourceOver }
+        .fade(pill_path(512.0, 512.0, 840.0, 840.0, 200.0), colours.tile);
+    // The mane and the face each lie on what is behind them, with a shadow of their own.
+    for (drawn, colour, blur, down, opacity) in [(MANE, colours.mane, 44.0, 16.0, 0.3), (FACE, colours.skin, 20.0, 8.0, 0.18)] {
+        let mut part = Pixmap::new(pixels, pixels)?;
+        Brush { pixmap: &mut part, transform, blend: BlendMode::SourceOver }.fade(outline(drawn), colour);
+        for layer in [shadow(&part, blur * scale, down * scale, opacity)?, part] {
+            picture.draw_pixmap(0, 0, layer.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        }
+    }
+    let mut brush = Brush { pixmap: &mut picture, transform, blend: BlendMode::SourceOver };
+    brush.fade(outline(CROWN), colours.crown);
+    brush.fade(outline(MUZZLE), colours.muzzle);
+    if look == Look::Shades {
+        brush.fill(outline(SHADES), rgb(0x15131F));
+        brush.fill(outline(GLINTS), Color::from_rgba(1.0, 1.0, 1.0, 0.28)?);
+        brush.line(outline(SMIRK), 18.0, ink);
+    } else {
+        brush.both(oval(424.0, 456.0, 66.0, 78.0), ink);
+        brush.both(oval(436.0, 441.0, 24.0, 24.0), Color::WHITE);
+        brush.line(outline(BROW), 30.0, rgb(colours.crown.1));
+        brush.line(outline(BROW).and_then(mirrored), 30.0, rgb(colours.crown.1));
+        brush.line(outline(SMILE), 18.0, ink);
+    }
+    brush.both(nostril(), ink);
+    Some(picture)
 }
 
-/// The menu bar glyph: the same mask as a template (black and alpha), drawn for 18 points: the
-/// mane and the head solid, the eyes, the cheeks and the nostrils cut out of them.
+/// The menu bar glyph: the mane solid, the face cut out of it, the shades and the nostrils left
+/// in, drawn for 18 points.
 pub fn glyph(pixels: u32) -> Option<Pixmap> {
     let mut pixmap = Pixmap::new(pixels, pixels)?;
-    let ink = Color::BLACK;
     // Larger than in the icon: there is no tile round it.
-    let (side, s) = (pixels as f32 * 1.16, pixels as f32);
-    let mut brush = Brush { pixmap: &mut pixmap, transform: placed((s - side) / 2.0, s * -0.035, side), blend: BlendMode::SourceOver };
-    brush.mane(ink, ink);
-    brush.head(ink);
+    let scale = pixels as f32 / 780.0;
+    let transform = Transform::from_row(scale, 0.0, 0.0, scale, (390.0 - 512.0) * scale, (390.0 - 514.0) * scale);
+    let ink = Color::BLACK;
+    let mut brush = Brush { pixmap: &mut pixmap, transform, blend: BlendMode::SourceOver };
+    brush.fill(outline(MANE), ink);
     brush.blend = BlendMode::Clear;
-    brush.eyes(ink);
-    brush.cheeks(ink);
+    brush.fill(outline(FACE), ink);
     brush.blend = BlendMode::SourceOver;
-    brush.nose(ink);
+    brush.fill(outline(SHADES), ink);
+    brush.both(oval(470.0, 676.0, 48.0, 66.0), ink);
     Some(pixmap)
 }
 
@@ -241,32 +276,6 @@ fn shadow(of: &Pixmap, blur: f32, down: f32, opacity: f32) -> Option<Pixmap> {
     Some(out)
 }
 
-/// The app icon at one size: the mascot on a near-black tile, with the margin macOS icons leave
-/// round the tile.
-pub fn icon(pixels: u32) -> Option<Pixmap> {
-    let s = pixels as f32;
-    let mut pixmap = Pixmap::new(pixels, pixels)?;
-    let inset = s * 0.09;
-    let tile = s - inset * 2.0;
-    let path = pill_path(s / 2.0, s / 2.0, tile, tile, s * 0.2)?;
-    let mut paint = Paint { anti_alias: true, ..Paint::default() };
-    paint.set_color(rgb(0x17122B));
-    pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
-    // A hairline edge, so the dark tile still reads on a black ground.
-    paint.set_color(rgb(0x3A2F66));
-    let stroke = Stroke { width: (s * 0.005).max(1.0), ..Stroke::default() };
-    pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
-    // The mask nearly fills the tile: its blades reach for the edge.
-    let side = s * 0.93;
-    let mut face = Pixmap::new(pixels, pixels)?;
-    mascot(&mut face, (s - side) / 2.0, s * 0.05, side);
-    if let Some(shade) = shadow(&face, s * 0.03, s * 0.015, 0.4) {
-        pixmap.draw_pixmap(0, 0, shade.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
-    }
-    pixmap.draw_pixmap(0, 0, face.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
-    Some(pixmap)
-}
-
 /// The pictures an `.iconset` holds, by name and pixel size.
 pub const ICONSET: [(&str, u32); 10] = [
     ("icon_16x16", 16),
@@ -281,29 +290,37 @@ pub const ICONSET: [(&str, u32); 10] = [
     ("icon_512x512@2x", 1024),
 ];
 
-/// Writes the menu bar pictures, the previews and the iconset's pictures into `folder`, and
-/// returns the iconset's folder for `iconutil`.
+/// How large the pictures the app carries of each look are: the Dock's, and the small one of
+/// Settings and the menu bar's panel.
+pub const CARRIED: [u32; 2] = [512, 128];
+
+/// Writes the menu bar pictures, the looks, the previews and the iconset's pictures into
+/// `folder`, and returns the iconset's folder for `iconutil`.
 pub fn write_all(folder: &std::path::Path) -> Result<std::path::PathBuf, String> {
     let save = |pixmap: Option<Pixmap>, path: std::path::PathBuf| {
         let pixmap = pixmap.ok_or_else(|| format!("{} could not be drawn", path.display()))?;
         pixmap.save_png(&path).map_err(|error| format!("{}: {error}", path.display()))
     };
     let iconset = folder.join("AppIcon.iconset");
+    let looks = folder.join("icons");
     let previews = folder.join("art");
     let _ = std::fs::remove_dir_all(&iconset);
-    for made in [&iconset, &previews] {
+    for made in [&iconset, &looks, &previews] {
         std::fs::create_dir_all(made).map_err(|error| format!("{}: {error}", made.display()))?;
     }
     for (name, pixels) in ICONSET {
-        save(icon(pixels), iconset.join(format!("{name}.png")))?;
+        save(icon(Look::ALL[0], pixels), iconset.join(format!("{name}.png")))?;
+    }
+    for look in Look::ALL {
+        for pixels in CARRIED {
+            save(icon(look, pixels), looks.join(format!("{}-{pixels}.png", look.id())))?;
+        }
     }
     save(glyph(18), folder.join("MenuBarIcon.png"))?;
     save(glyph(36), folder.join("MenuBarIcon@2x.png"))?;
-    // The head of the menu bar's panel, at twice the size it is drawn.
-    save(icon(88), folder.join("AppIcon-88.png"))?;
     // Kept for the documents and the disk image; outside the names the bundle copies.
     save(glyph(144), previews.join("MenuBarIcon-preview.png"))?;
-    save(icon(1024), previews.join("AppIcon-1024.png"))?;
+    save(icon(Look::ALL[0], 1024), previews.join("AppIcon-1024.png"))?;
     Ok(iconset)
 }
 
@@ -317,27 +334,33 @@ mod tests {
     }
 
     #[test]
-    fn the_icon_is_the_mascot_on_a_tile_with_a_margin() {
-        let icon = icon(256).unwrap();
-        assert_eq!(at(&icon, 2, 2).3, 0, "the corner is outside the tile");
-        assert_eq!(at(&icon, 128, 8).3, 0, "and so is the margin");
-        assert_eq!(at(&icon, 128, 25), (0x17, 0x12, 0x2B, 255), "the tile shows above the mane");
-        assert_eq!(at(&icon, 128, 40), (0xFF, 0xC6, 0x1A, 255), "the mane's first blade stands straight up");
-        // Down the middle, the nose, with a cheek beside it.
-        assert_eq!(at(&icon, 128, 150), (0xFF, 0x3B, 0x45, 255));
-        assert_eq!(at(&icon, 95, 165), (0x36, 0xBE, 0xFF, 255));
+    fn every_look_is_a_face_on_a_tile_with_a_margin() {
+        let pictures = Look::ALL.map(|look| icon(look, 256).unwrap());
+        for picture in &pictures {
+            assert_eq!(at(picture, 2, 2).3, 0, "the corner is outside the tile");
+            assert_eq!(at(picture, 128, 8).3, 0, "and so is the margin");
+            assert_eq!(at(picture, 128, 30).3, 255, "the tile shows above the mane");
+        }
+        // The first wears its shades over the eyes; the others look out, each on its own tile.
+        let [shades, silver, golden] = &pictures;
+        assert_eq!(at(shades, 106, 128), (0x15, 0x13, 0x1F, 255));
+        assert_eq!(at(silver, 106, 118), (0x2A, 0x15, 0x30, 255));
+        assert_eq!(at(golden, 106, 118), (0x2C, 0x17, 0x10, 255));
+        let tiles = pictures.each_ref().map(|picture| at(picture, 128, 30));
+        assert!(tiles[0] != tiles[1] && tiles[1] != tiles[2] && tiles[0] != tiles[2], "{tiles:?}");
         // Every size of the set draws, down to the smallest.
-        assert!(ICONSET.iter().all(|(_, pixels)| super::icon(*pixels).is_some_and(|icon| icon.width() == *pixels)));
+        assert!(ICONSET.iter().all(|(_, pixels)| icon(Look::Shades, *pixels).is_some_and(|icon| icon.width() == *pixels)));
     }
 
     #[test]
     fn the_glyph_is_black_and_alpha_with_the_face_cut_out() {
-        let glyph = glyph(144).unwrap();
+        let glyph = glyph(156).unwrap();
         assert!(glyph.pixels().iter().all(|pixel| pixel.red() == 0 && pixel.green() == 0 && pixel.blue() == 0), "a template: black only");
         assert_eq!(at(&glyph, 2, 2).3, 0);
-        assert_eq!(at(&glyph, 72, 20).3, 255, "the mane is solid");
-        assert_eq!(at(&glyph, 56, 80).3, 0, "an eye and the cheek under it are cut out");
-        assert_eq!(at(&glyph, 72, 75).3, 255, "with the nose left between them");
+        // A fifth of the drawing's units a pixel, from (122, 124).
+        assert_eq!(at(&glyph, 78, 24).3, 255, "the mane is solid");
+        assert_eq!(at(&glyph, 78, 87).3, 0, "the nose is cut out");
+        assert_eq!(at(&glyph, 56, 68).3, 255, "and the shades are left in");
     }
 
     #[test]

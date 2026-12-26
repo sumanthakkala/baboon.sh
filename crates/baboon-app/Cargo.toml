@@ -31,7 +31,7 @@ uuid.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3.2", features = ["NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSControl", "NSView", "NSResponder", "NSImage", "NSWindow", "NSScreen", "NSGraphics", "NSPasteboard", "NSWorkspace", "NSBitmapImageRep", "NSImageRep", "NSDragging", "NSDraggingSession", "NSDraggingItem"] }
+objc2-app-kit = { version = "0.3.2", features = ["NSApplication", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSControl", "NSView", "NSResponder", "NSImage", "NSWindow", "NSScreen", "NSGraphics", "NSPasteboard", "NSWorkspace", "NSBitmapImageRep", "NSImageRep", "NSDragging", "NSDraggingSession", "NSDraggingItem"] }
 objc2-foundation = { version = "0.3.2", features = ["NSString", "NSGeometry", "NSObject", "NSArray", "NSURL", "NSError", "NSSet", "NSData", "NSDictionary"] }
 objc2-user-notifications = { version = "0.3.2", features = ["UNUserNotificationCenter", "UNNotification", "UNNotificationRequest", "UNNotificationContent", "UNNotificationResponse", "UNNotificationAction", "UNNotificationCategory", "UNNotificationTrigger", "block2", "bitflags"] }
 block2 = "0.6"

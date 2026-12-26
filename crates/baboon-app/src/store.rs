@@ -26,6 +26,7 @@ pub struct Snapshot {
     pub selected_project: Option<Uuid>,
     pub theme_id: String,
     pub favorite_themes: Vec<String>,
+    pub app_icon: crate::app_icon::AppIcon,
     pub zoom: f64,
     /// The settings the window reads as it draws.
     pub prefs: baboon_core::window::WindowPrefs,
@@ -163,6 +164,7 @@ impl Snapshot {
             selected_project: engine.selected_project().map(|project| project.id),
             theme_id: engine.theme().id.to_string(),
             favorite_themes: engine.favorite_theme_ids(),
+            app_icon: crate::app_icon::AppIcon::chosen(engine),
             zoom: engine.ui_zoom(),
             prefs: engine.window_prefs(),
             pets: engine.pet_settings(),

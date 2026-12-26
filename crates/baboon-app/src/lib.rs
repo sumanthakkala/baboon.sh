@@ -6,6 +6,7 @@
 //! a scan or the network.
 
 pub mod alerts;
+pub mod app_icon;
 #[cfg(target_os = "macos")]
 pub mod app_icon_native;
 pub mod app_icons;
@@ -20,6 +21,8 @@ pub mod changes;
 pub mod columns;
 pub mod controls;
 pub mod conversation;
+#[cfg(target_os = "macos")]
+pub mod dock_icon_native;
 pub mod docked;
 pub mod docked_control;
 pub mod docked_overlay;

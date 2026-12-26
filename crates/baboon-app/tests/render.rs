@@ -4813,6 +4813,29 @@ fn settings_find_a_setting_by_name_and_write_it_where_the_state_file_keeps_it() 
         shell.snapshot.theme_id == "ember" && !shell.snapshot.favorite_themes.iter().any(|id| id == "ember")
     });
     window.picture("settings-appearance");
+    // The app's icon: the one picked is on the Dock's tile and in the state file; the bundle's
+    // own is asked for by handing the Dock nothing.
+    use baboon_app::app_icon::AppIcon;
+    assert_eq!(window.read(|shell| shell.snapshot.app_icon), AppIcon::Shades);
+    let worn = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = worn.clone();
+    window.update(move |shell, _| {
+        shell.dock_icon = Some(std::rc::Rc::new(move |picture: Option<&'static [u8]>| seen.borrow_mut().push(picture.map(<[u8]>::len))))
+    });
+    let icon_kept = || -> serde_json::Value {
+        serde_json::from_slice::<serde_json::Value>(&std::fs::read(base.join("home/state.json")).unwrap()).unwrap()["settings"]["appIcon"]
+            .clone()
+    };
+    window.run(baboon_app::Act::Settings(SettingsAct::AppIcon(AppIcon::Golden)));
+    window.settle();
+    window.until("the icon kept", |_| icon_kept() == json!("golden"));
+    window.picture("settings-appearance-icon");
+    assert_eq!(window.read(|shell| shell.snapshot.app_icon), AppIcon::Golden);
+    window.run(baboon_app::Act::Settings(SettingsAct::AppIcon(AppIcon::Shades)));
+    window.until("the first icon again", |_| icon_kept() == json!("shades"));
+    let worn = worn.borrow();
+    assert!(matches!(worn[..], [Some(1000..), None]), "one picture, then the bundle's own: {worn:?}");
+    drop(worn);
     // The brush's menu: the favourites in their order, the current one ticked, then the way to
     // edit them; and a pick from it is the theme.
     let favourites = window.read(|shell| shell.snapshot.favorite_themes.clone());

@@ -71,8 +71,8 @@ pub const PANES: [Pane; 19] = [
         tab: Tab::Appearance,
         group: Group::App,
         title: "Appearance",
-        summary: "Themes, the favourites the brush cycles through, and zoom.",
-        settings: &["Theme", "Favourites", "Next favourite", "Zoom", "Actual size", "Dark", "Light"],
+        summary: "The app's icon, themes, the favourites the brush cycles through, and zoom.",
+        settings: &["App icon", "Dock icon", "Theme", "Favourites", "Next favourite", "Zoom", "Actual size", "Dark", "Light"],
     },
     Pane {
         tab: Tab::Shortcuts,

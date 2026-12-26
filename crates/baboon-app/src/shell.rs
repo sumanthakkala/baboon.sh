@@ -632,6 +632,8 @@ pub struct Shell {
     pub notifier: std::rc::Rc<dyn crate::notify::Notifier>,
     /// Applications' icons, read once each and off the main thread.
     pub app_icons: crate::app_icons::AppIcons,
+    /// Puts the look chosen on the app's tile in the Dock; only the running app has one.
+    pub dock_icon: Option<crate::app_icon::DockIcon>,
     /// The commit graphs read so far, by worktree.
     pub graphs: std::collections::HashMap<String, crate::graph::Graph>,
     /// What processes started elsewhere print, by pid, while their page has a tab.
@@ -763,6 +765,7 @@ impl Shell {
             talks: Default::default(),
             notifier: std::rc::Rc::new(crate::notify::Silent),
             app_icons: Default::default(),
+            dock_icon: None,
             graphs: Default::default(),
             outputs: Default::default(),
             menu: None,
@@ -812,7 +815,11 @@ impl Shell {
         if !gone.is_empty() {
             self.keep_selection();
         }
+        let worn = self.snapshot.app_icon;
         self.snapshot = Arc::new(snapshot);
+        if self.snapshot.app_icon != worn {
+            self.wear_icon();
+        }
         self.sync_pets(cx);
         self.sync_watching();
         self.repaint();

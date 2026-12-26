@@ -5,6 +5,7 @@
 //! through `Engine::set_setting`, on the worker; a change shows at once and the copy is what
 //! the engine kept afterwards. Every key is the one the state file has always used.
 
+use crate::app_icon::AppIcon;
 use crate::controls::{icon_button_tinted, pill_button};
 use crate::forms;
 use crate::icons::icon;
@@ -33,6 +34,7 @@ pub enum SettingsAct {
         path: Vec<String>,
     },
     FavoriteTheme(String),
+    AppIcon(AppIcon),
 }
 
 #[derive(Default)]
@@ -481,6 +483,7 @@ impl Shell {
                 self.open_menu(window.mouse_position(), items, cx);
                 return;
             }
+            SettingsAct::AppIcon(icon) => self.choose_icon(icon),
             SettingsAct::FavoriteTheme(id) => {
                 self.ask(move |api| api.engine.toggle_favorite_theme(&id));
             }
@@ -1008,9 +1011,48 @@ fn theme_card(shell: &Shell, theme: &'static baboon_core::themes::Theme, cx: &mu
         .on_click(cx.listener(move |this, _, window, cx| this.run(Act::SetTheme(theme.id.to_string()), window, cx)))
 }
 
+/// The app's icon, as one of the looks it comes in.
+fn icon_card(shell: &Shell, look: AppIcon, cx: &mut Context<Shell>) -> Stateful<Div> {
+    let palette = &shell.palette;
+    let selected = shell.snapshot.app_icon == look;
+    let edge = if selected { 2.0 } else { 1.0 };
+    div()
+        .id(SharedString::from(format!("app-icon-{}", look.id())))
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(pt(4.0))
+        .min_w_0()
+        // The thicker edge takes its room from the padding: a card chosen does not move.
+        .p(pt(9.0 - edge))
+        .rounded(pt(10.0))
+        .border(pt(edge))
+        .border_color(if selected { palette.accent } else { palette.primary(0.1) })
+        .when(selected, |this| this.bg(palette.accent.opacity(0.15)))
+        .cursor_pointer()
+        .hover(|style| if selected { style } else { style.bg(palette.primary(0.05)) })
+        .child(gpui::img(look.small()).flex_none().size(pt(64.0)))
+        .child(div().text_size(pt(12.0)).font_weight(FontWeight::SEMIBOLD).child(look.name()))
+        .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Settings(SettingsAct::AppIcon(look)), window, cx)))
+}
+
+fn icons(shell: &Shell, cx: &mut Context<Shell>) -> Div {
+    let palette = &shell.palette;
+    let mut grid = div().grid().grid_cols(3).gap(pt(10.0)).w_full();
+    for look in AppIcon::ALL {
+        grid = grid.child(icon_card(shell, look, cx));
+    }
+    div().flex().flex_col().gap(pt(8.0)).w_full().child(forms::heading(palette, "App Icon")).child(grid).child(
+        div().text_size(pt(11.0)).text_color(palette.secondary()).child(format!(
+            "Worn in the Dock while Baboon.sh is open. The Finder, and the Dock once it has quit, keep {}.",
+            AppIcon::default().name()
+        )),
+    )
+}
+
 fn appearance(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let palette = &shell.palette;
-    let mut body = forms::form().child(favourites(shell, cx));
+    let mut body = forms::form().child(icons(shell, cx)).child(favourites(shell, cx));
     for group in baboon_core::themes::Group::ALL {
         let mut grid = div().grid().grid_cols(3).gap(pt(10.0)).w_full();
         for theme in baboon_core::themes::ALL.iter().filter(|theme| theme.group == group) {
