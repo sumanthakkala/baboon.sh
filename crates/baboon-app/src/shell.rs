@@ -343,6 +343,8 @@ pub enum Act {
     Backup(crate::backup_sheets::BackupAct),
     Jump(crate::jump::JumpAct),
     Project(crate::project_sheet::ProjectAct),
+    /// The top bar's projects: the list to pick from, and the sheet that manages them.
+    Projects(crate::projects::ProjectsAct),
     /// Shows an account of a session's context or spend, or puts the one showing away.
     Popover(Option<crate::indicators::Popover>),
     /// Opens folders in Cursor, or brings their windows forward.
@@ -598,6 +600,7 @@ pub struct Shell {
     /// Jump to Anything, while it is open.
     pub jump: Option<crate::jump::Jump>,
     pub project_sheet: Option<crate::project_sheet::ProjectSheet>,
+    pub projects: crate::projects::ProjectsView,
     pub popover: Option<crate::indicators::Popover>,
     /// How many answers have been asked of the worker, how many applied, and those that
     /// came back ahead of their turn (see `ask_then`).
@@ -640,7 +643,7 @@ pub struct Shell {
     pub filter: Entity<TextInput>,
     /// The theme was changed by a click here: the fields take its colours at the next draw.
     theme_changed: bool,
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
 }
 
 impl Shell {
@@ -749,6 +752,7 @@ impl Shell {
             backup_setup: None,
             jump: None,
             project_sheet: None,
+            projects: Default::default(),
             popover: None,
             asked: std::cell::Cell::new(0),
             answered: 0,
@@ -1219,7 +1223,14 @@ impl Shell {
             return;
         }
         // Going anywhere else in the window puts the settings away, unless they have a window.
-        self.acting_window = Some(window.window_handle());
+        // The clock's beat is nobody's click: an open menu stays open through it.
+        if !matches!(act, Act::Tick) {
+            self.acting_window = Some(window.window_handle());
+            self.menu = None;
+            if !matches!(act, Act::Projects(_)) {
+                self.projects.menu = false;
+            }
+        }
         if self.settings_cover()
             && matches!(
                 act,
@@ -1236,7 +1247,6 @@ impl Shell {
         {
             self.settings.open = false;
         }
-        self.menu = None;
         match act {
             Act::DismissMenu => {}
             Act::FocusFilter => {
@@ -1879,6 +1889,10 @@ impl Shell {
                     }
                 });
             }
+            Act::Projects(act) => {
+                self.projects_act(act, window, cx);
+                return;
+            }
             Act::SetScope(scope) => {
                 self.edit(|snapshot| snapshot.scope = scope);
                 self.ask(move |api| {
@@ -2118,6 +2132,10 @@ impl Render for Shell {
                     }
                     return;
                 }
+                if event.keystroke.key == "escape" && this.projects.shown() && this.project_sheet.is_none() {
+                    this.run(Act::Projects(crate::projects::ProjectsAct::Back), window, cx);
+                    return;
+                }
                 if this.sheet.is_none() {
                     // Escape lets a selected block of the conversation go, and stops choosing pods.
                     if event.keystroke.key == "escape" && (this.release_block() || this.pod_selection.end()) {
@@ -2173,12 +2191,14 @@ impl Render for Shell {
             .children(crate::repo_sheets::overlay(self, cx))
             .children(crate::grotto::overlay(self, cx))
             .children(crate::backup_sheets::overlay(self, cx))
+            .children(crate::projects::manager(self, cx))
             .children(crate::project_sheet::overlay(self, cx))
             .children(crate::jump::overlay(self, cx))
             .children(crate::indicators::overlay(self, cx))
             .children(crate::motion::splash_overlay(self))
             .children(crate::pod_menu::overlay(self, cx))
             .children(crate::app_menu::overlay(self, cx))
+            .children(crate::projects::menu(self, cx))
             // A menu opened in the menu bar's panel is drawn there.
             .children(
                 self.menu

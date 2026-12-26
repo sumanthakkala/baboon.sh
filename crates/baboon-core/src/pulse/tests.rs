@@ -117,6 +117,7 @@ fn settings_decode_validate_and_stay_in_range() {
     settings.clock_time_zone_id = Some("Asia/Kolkata".into());
     assert_eq!(Settings::from_json(&settings.to_json()), settings);
     assert_eq!(Settings::from_json(&json!({})), Settings::default());
+    assert!(Settings::default().enabled && !Settings::from_json(&json!({ "enabled": false })).enabled, "on until it is switched off");
     assert!(Settings::default().to_json().get("clockTimeZoneID").is_none());
 
     // The top bar's readings: kept in the list's own order, unknown names dropped, none at first.

@@ -124,7 +124,10 @@ impl Shell {
                 // Esc backs out of the question first.
                 match &mut self.project_sheet {
                     Some(sheet) if sheet.confirming_remove => sheet.confirming_remove = false,
-                    _ => self.project_sheet = None,
+                    _ => {
+                        self.project_sheet = None;
+                        window.focus(&self.focus, cx);
+                    }
                 }
             }
             ProjectAct::Choose => {
@@ -205,8 +208,17 @@ impl Shell {
                     return;
                 }
                 self.project_sheet = None;
+                window.focus(&self.focus, cx);
+                // Edited from the list of them all, a project does not become the current one.
+                let current = self
+                    .snapshot
+                    .selected_project
+                    .filter(|_| self.projects.managing && self.snapshot.projects.iter().any(|known| known.id == project.id));
                 self.ask(move |api| {
                     api.engine.upsert_project(project);
+                    if let Some(current) = current {
+                        api.engine.select_project(current);
+                    }
                 });
             }
             ProjectAct::AskRemove => {
@@ -216,10 +228,8 @@ impl Shell {
             }
             ProjectAct::Remove => {
                 let Some(sheet) = self.project_sheet.take() else { return };
-                let id = sheet.project.id;
-                self.ask(move |api| {
-                    api.engine.remove_project(id);
-                });
+                window.focus(&self.focus, cx);
+                self.forget_project(sheet.project.id);
             }
         }
         cx.notify();

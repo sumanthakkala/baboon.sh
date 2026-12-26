@@ -127,7 +127,7 @@ fn rows(tab: Tab, view: &SettingsView) -> Vec<Row> {
     // A page's switch, when on, carries the way to it.
     let page = match tab {
         Tab::Grotto => Some((MainView::Grotto, &["grotto", "enabled"][..], true)),
-        Tab::PulseDeck => Some((MainView::PulseDeck, &["pulseDeck", "enabled"][..], false)),
+        Tab::PulseDeck => Some((MainView::PulseDeck, &["pulseDeck", "enabled"][..], true)),
         Tab::DockedApps => Some((MainView::DockedApps, &["dockedApps", "showTab"][..], true)),
         _ => None,
     };
@@ -235,7 +235,7 @@ fn pane_rows(tab: Tab, view: &SettingsView) -> Vec<Row> {
             Row::Button { title: "Reveal the Stash in Finder", act: Act::RevealInFinder(format!("{}/Stash", view.data_folder)) },
         ],
         Tab::PulseDeck => vec![
-            toggle("Show the Pulse Deck tab", &["pulseDeck", "enabled"], false),
+            toggle("Show the Pulse Deck tab", &["pulseDeck", "enabled"], true),
             Row::Head("Clock"),
             toggle("Show clock and date", &["pulseDeck", "showClock"], true),
             toggle("Show seconds", &["pulseDeck", "showSeconds"], true),
@@ -277,7 +277,7 @@ fn pane_rows(tab: Tab, view: &SettingsView) -> Vec<Row> {
         Tab::Reviews => vec![Row::Note("Whose review requests notify you, and the skills a review uses, are set from Git Ops for now.".into())],
         Tab::DockedApps => vec![
             toggle("Show the Docked Apps tab", &["dockedApps", "showTab"], true),
-            Row::Note("The tab appears once an app is docked: its own window is kept over the tab while the tab shows.".into()),
+            Row::Note("Any app on this Mac can sit in this tab: its own window is kept over it while the tab shows.".into()),
             Row::Toggle {
                 title: "Keep docked windows in place",
                 path: &["dockedApps", "locked"],
@@ -681,9 +681,9 @@ fn idle(values: &Value, path: &[&str]) -> bool {
         // The fans are looked after whether or not the deck has a tab.
         ["pulseDeck", "enabled"] | ["pulseDeck", "cooling", ..] => false,
         ["pulseDeck", "showSeconds" | "use24HourClock" | "showWeather"] => {
-            !on(&["pulseDeck", "enabled"], false) || !on(&["pulseDeck", "showClock"], true)
+            !on(&["pulseDeck", "enabled"], true) || !on(&["pulseDeck", "showClock"], true)
         }
-        ["pulseDeck", ..] => !on(&["pulseDeck", "enabled"], false),
+        ["pulseDeck", ..] => !on(&["pulseDeck", "enabled"], true),
         _ => false,
     }
 }
@@ -912,7 +912,7 @@ fn favourites(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     for (index, theme) in list.iter().enumerate() {
         let current = theme.id == snapshot.theme_id;
         if index > 0 {
-            chain = chain.child(icon("arrow-right").size(pt(10.0)).text_color(palette.tertiary()));
+            chain = chain.child(icon("arrow-right").size(pt(12.0)).text_color(palette.tertiary()));
         }
         chain = chain.child(
             div()
@@ -1159,9 +1159,11 @@ mod tests {
         let fresh = json!({});
         assert!(!idle(&fresh, &["agentAlertSoundName"]) && !idle(&fresh, &["launchAtLogin"]));
         assert!(idle(&json!({ "agentAlertSound": false }), &["agentAlertSoundName"]));
-        // The deck is off until it is asked for: its own switch and the fans still answer.
-        assert!(idle(&fresh, &["pulseDeck", "showClock"]) && idle(&fresh, &["pulseDeck", "toolbarStats"]));
-        assert!(!idle(&fresh, &["pulseDeck", "enabled"]) && !idle(&fresh, &["pulseDeck", "cooling", "enabled"]));
+        // The deck is on until it is switched off; then its own switch and the fans still answer.
+        assert!(!idle(&fresh, &["pulseDeck", "showClock"]) && !idle(&fresh, &["pulseDeck", "toolbarStats"]));
+        let deckless = json!({ "pulseDeck": { "enabled": false } });
+        assert!(idle(&deckless, &["pulseDeck", "showClock"]) && idle(&deckless, &["pulseDeck", "toolbarStats"]));
+        assert!(!idle(&deckless, &["pulseDeck", "enabled"]) && !idle(&deckless, &["pulseDeck", "cooling", "enabled"]));
         let clockless = json!({ "pulseDeck": { "enabled": true, "showClock": false } });
         assert!(idle(&clockless, &["pulseDeck", "showSeconds"]) && !idle(&clockless, &["pulseDeck", "showClock"]));
     }

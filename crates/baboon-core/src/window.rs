@@ -614,8 +614,8 @@ impl Window {
 }
 
 impl crate::Engine {
-    /// The main pages in the bar: Pulse Deck when it is switched on, the Grotto unless it is
-    /// switched off, Docked Apps when the tab is wanted and there is an app to show.
+    /// The main pages in the bar: every one, so what the app can do is seen from the first
+    /// launch, less those switched off in Settings (Pulse Deck, the Grotto, Docked Apps).
     pub fn available_main_views(&self) -> Vec<MainView> {
         let settings = self.state.extra.get("settings");
         let flag = |pane: &str, key: &str, default: bool| {
@@ -624,7 +624,7 @@ impl crate::Engine {
         MainView::ALL
             .into_iter()
             .filter(|view| match view {
-                MainView::PulseDeck => flag("pulseDeck", "enabled", false),
+                MainView::PulseDeck => flag("pulseDeck", "enabled", true),
                 MainView::Grotto => self.grotto_settings().enabled,
                 MainView::DockedApps => self.docked_apps_settings().available(),
                 _ => true,
@@ -971,10 +971,7 @@ mod tests {
     #[test]
     fn the_window_survives_a_relaunch() {
         let (mut engine, _home) = crate::board::tests::engine("window", false);
-        assert_eq!(
-            engine.available_main_views(),
-            [MainView::Pods, MainView::Repos, MainView::GitOps, MainView::SiliconBurn, MainView::Grotto]
-        );
+        assert_eq!(engine.available_main_views(), MainView::ALL);
         let fresh = engine.window();
         assert_eq!((fresh.open.len(), fresh.workbench.clone(), fresh.main_view, fresh.is_split()), (0, None, MainView::Pods, false));
 

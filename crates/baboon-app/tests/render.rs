@@ -411,6 +411,11 @@ impl Driven {
         self.cx.update(|cx| read(self.window.read(cx).unwrap()))
     }
 
+    fn shot(&mut self) -> image::RgbaImage {
+        self.settle();
+        self.cx.capture_screenshot(self.window.into()).unwrap()
+    }
+
     fn picture(&mut self, name: &str) {
         self.settle();
         let image = self.cx.capture_screenshot(self.window.into()).unwrap();
@@ -651,6 +656,10 @@ fn the_sidebar_opens_pages_and_the_strip_closes_and_splits_them() {
     window.click(120.0, 317.0);
     assert!(window.read(|shell| shell.folds.contains(&format!("history:{api}"))));
     window.picture("workbench-history-open");
+    // Continue is as tall as its row: a click just inside the row's top edge is on it, and does
+    // not open the conversation under it.
+    window.click(266.0, 341.0);
+    assert_eq!(window.read(showing), Page::changes(&api), "the button's, not the row's");
     window.click(140.0, 351.0);
     assert!(matches!(window.read(showing), Page::Agent { .. }));
     // The Overview row at the top goes back.
@@ -4765,9 +4774,11 @@ fn settings_find_a_setting_by_name_and_write_it_where_the_state_file_keeps_it() 
     window.run(baboon_app::Act::Settings(SettingsAct::Set { path: vec!["headroom".into(), "minimumFreeDiskGB".into()], value: json!(30) }));
     window.picture("settings-headroom");
 
-    // The Pulse Deck's switch puts its tab in the bar; the Grotto's takes its tab out.
-    assert!(window
-        .read(|shell| !shell.snapshot.available.contains(&MainView::PulseDeck) && shell.snapshot.available.contains(&MainView::Grotto)));
+    // Every page has its tab to begin with. The Pulse Deck's switch takes its tab out of the bar
+    // and puts it back; the Grotto's takes its tab out.
+    assert_eq!(window.read(|shell| shell.snapshot.available.clone()), MainView::ALL);
+    window.run(baboon_app::Act::Settings(SettingsAct::Set { path: vec!["pulseDeck".into(), "enabled".into()], value: json!(false) }));
+    window.until("the deck's tab to go", |shell| !shell.snapshot.available.contains(&MainView::PulseDeck));
     window.update(|shell, cx| shell.settings.search.clone().unwrap().update(cx, |input, cx| input.set_text("", cx)));
     window.update(|shell, _| shell.settings.query.clear());
     window.run(baboon_app::Act::Settings(SettingsAct::Show(Tab::PulseDeck)));
@@ -5921,11 +5932,15 @@ fn docked_apps_keep_their_windows_over_their_panes_only_while_locked_and_showing
         asked.lock().unwrap().iter().filter(|line| line.starts_with(start)).count()
     };
 
-    // No tab until an app is docked; docking one brings the tab and shows the app.
-    assert!(window.read(|shell| !shell.snapshot.available.contains(&MainView::DockedApps)));
+    // The tab is there before any app is docked, and its page says how to add one.
+    assert!(window.read(|shell| shell.snapshot.available.contains(&MainView::DockedApps)));
+    window.run(baboon_app::Act::ShowMainView(MainView::DockedApps));
+    assert_eq!(window.read(|shell| shell.selection.main_view), MainView::DockedApps);
+    window.picture("docked-empty");
+    window.run(baboon_app::Act::ShowMainView(MainView::Pods));
     window.run(baboon_app::Act::Docked(DockedAct::Add(made_up_app(&base, "Notes", "test.notes"))));
     window.run(baboon_app::Act::Docked(DockedAct::Add(made_up_app(&base, "Mail", "test.mail"))));
-    window.until("the tab", |shell| shell.snapshot.available.contains(&MainView::DockedApps) && shell.docked.settings.apps.len() == 2);
+    window.until("the apps", |shell| shell.docked.settings.apps.len() == 2);
     assert_eq!(window.read(|shell| shell.docked.settings.selected_id.clone()), Some("test.mail".to_string()));
     window.until("both to be shown", |_| said(&asked, "show") == 2);
     // Nothing was placed: the page is not showing.
@@ -6012,7 +6027,7 @@ fn docked_apps_keep_their_windows_over_their_panes_only_while_locked_and_showing
         reads.lock().unwrap().iter().filter(|path| path.ends_with("Notes.app") || path.ends_with("Mail.app")).cloned().collect();
     assert_eq!(read_paths.len(), 2, "each app's icon is read once: {read_paths:?}");
 
-    // The top bar choice, Quit and Remove; the last app gone takes the tab with it.
+    // The top bar choice, Quit and Remove; the last app gone leaves the page and its tab.
     window.run(baboon_app::Act::Docked(DockedAct::TopBar { id: "test.mail".into(), on: true }));
     window.run(baboon_app::Act::Docked(DockedAct::Quit { id: "test.mail".into(), force: false }));
     window.until("the quit", |_| said(&asked, "quit Mail false") == 1);
@@ -6027,7 +6042,8 @@ fn docked_apps_keep_their_windows_over_their_panes_only_while_locked_and_showing
     assert_eq!(docked["apps"].as_array().map(Vec::len), Some(2));
     window.run(baboon_app::Act::Docked(DockedAct::Remove("test.mail".into())));
     window.run(baboon_app::Act::Docked(DockedAct::Remove("test.notes".into())));
-    window.until("the tab to go", |shell| !shell.snapshot.available.contains(&MainView::DockedApps));
+    window.until("the apps to go", |shell| shell.docked.settings.apps.is_empty());
+    assert!(window.read(|shell| shell.snapshot.available.contains(&MainView::DockedApps)));
     let _ = std::fs::remove_dir_all(&base);
 }
 
@@ -6885,10 +6901,84 @@ fn a_tiles_buttons_wear_the_icons_of_the_apps_they_open() {
             window.until("Cursor's icon", move |shell| shell.app_icons.image(&path).is_some());
             window.hover(200.0, 265.0);
             window.picture("pods-app-icons");
+            // A pod's own page wears them too: its head, its repository's row and its card.
+            let project_id = window.read(|shell| shell.snapshot.projects[0].id);
+            let slug = window.read(|shell| shell.snapshot.groups[0].pods[0].slug.clone());
+            let target = Target::Pod { project_id, slug };
+            window.update(move |shell, cx| {
+                let app = shell.terminals.as_ref().and_then(|choices| choices.apps.first()).map(|app| app.bundle_id.clone());
+                if let Some(choices) = &mut shell.terminals {
+                    choices.default = app;
+                }
+                shell.selection.activate_workbench(&target);
+                cx.notify();
+            });
+            window.settle();
+            let drawn = window.shot();
+            window.picture("workbench-app-icons");
+            let worn = |x: std::ops::Range<u32>, y: std::ops::Range<u32>| {
+                let scale = drawn.width() / 1000;
+                x.flat_map(|x| y.clone().map(move |y| (x * scale, y * scale)))
+                    .filter(|(x, y)| drawn.get_pixel(*x, *y).0[..3] == [0xF5, 0xB3, 0x01])
+                    .count()
+            };
+            assert!(worn(500..1000, 80..136) > 100, "the head's Cursor and Terminal");
+            assert!(worn(0..360, 136..500) > 100, "the sidebar's Cursor");
+            assert!(worn(361..1000, 136..500) > 100, "the card's Cursor and Terminal");
         }
         assert_eq!(window.read(|shell| shell.app_icons.cursor.clone()), installed.then_some(path));
         let _ = std::fs::remove_dir_all(&base);
     }
+}
+
+/// The Projects dropdown stays open until something is picked, shows one project or all of them,
+/// and leads to the sheet where projects are edited and taken off the list.
+#[test]
+fn the_projects_dropdown_stays_open_picks_one_or_all_and_leads_to_managing_them() {
+    use baboon_app::projects::ProjectsAct;
+    let act = |act| baboon_app::Act::Projects(act);
+    let (mut api, base) = live_project("projects");
+    std::fs::create_dir_all(base.join("second")).unwrap();
+    let first = api.engine.selected_project().unwrap().id;
+    let second = api.engine.add_project("Second", base.join("second").to_str().unwrap());
+    api.engine.select_project(first);
+    api.refresh();
+    let mut window = Driven::open_live(1400.0, 900.0, api);
+    window.until("both projects", |shell| shell.snapshot.projects.len() == 2);
+
+    // Open, it is still there after the app's beat, which comes every few seconds.
+    window.run(act(ProjectsAct::Menu));
+    window.run(baboon_app::Act::Tick);
+    window.settle();
+    assert!(window.read(|shell| shell.projects.shown()));
+    window.picture("projects-dropdown");
+    window.keys("escape");
+    assert!(!window.read(|shell| shell.projects.shown()));
+
+    window.run(act(ProjectsAct::Pick(None)));
+    window.until("every project", |shell| shell.snapshot.scope == ProjectScope::All && !shell.projects.shown());
+    assert_eq!(window.read(|shell| baboon_app::projects::showing(&shell.snapshot)), ProjectScope::All.title());
+    window.run(act(ProjectsAct::Pick(Some(second))));
+    window.until("the second project", move |shell| {
+        shell.snapshot.scope == ProjectScope::Current && shell.snapshot.selected_project == Some(second)
+    });
+    window.settle();
+    window.ask(move |api| assert_eq!(api.engine.selected_project().map(|project| project.id), Some(second)));
+
+    // Managing: a removal is asked about first, and can be kept from.
+    window.run(act(ProjectsAct::Manage));
+    window.picture("projects-manage");
+    window.run(act(ProjectsAct::AskRemove(second)));
+    window.picture("projects-manage-remove");
+    window.run(act(ProjectsAct::Keep));
+    assert_eq!(window.read(|shell| shell.snapshot.projects.len()), 2);
+    window.run(act(ProjectsAct::AskRemove(second)));
+    window.run(act(ProjectsAct::Remove(second)));
+    window.until("the project to go", move |shell| shell.snapshot.projects.iter().all(|project| project.id != second));
+    assert!(base.join("second").is_dir(), "its folder is not touched");
+    window.run(act(ProjectsAct::Done));
+    assert!(!window.read(|shell| shell.projects.shown()));
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 fn render(name: &str, width: f32, height: f32, snapshot: Snapshot, prepare: impl FnOnce(&mut Shell) + 'static) {
@@ -9026,7 +9116,24 @@ fn settings_open_in_a_window_of_their_own_and_go_with_it() {
     window.settle();
     assert!(window.read(|shell| shell.menu.is_some() && shell.settings.menu_here));
     shot(&mut window, "settings-window-menu");
+    // The beat leaves an open menu where it is.
+    window.run(baboon_app::Act::Tick);
+    assert!(window.read(|shell| shell.menu.is_some() && shell.settings.menu_here));
     window.run(baboon_app::Act::DismissMenu);
+
+    // Beside the menu bar's panel, as the running app is: a pane picked in the settings window
+    // shows there, and the settings stay open.
+    let main: gpui::AnyWindowHandle = window.window.into();
+    window.update(move |shell, _| shell.menu_bar.main_window = Some(main));
+    let shell = window.window.entity(&window.cx).unwrap();
+    for pane in [Tab::DockedApps, Tab::Appearance, Tab::Headroom] {
+        let pick = baboon_app::Act::Settings(SettingsAct::Show(pane));
+        window.cx.update_window(settings, |_, settings, cx| shell.update(cx, |shell, cx| shell.run(pick, settings, cx))).unwrap();
+        window.settle();
+        assert_eq!(window.read(|shell| (shell.settings.open, shell.settings_window())), (true, Some(settings)));
+    }
+    assert_eq!(window.read(|shell| shell.settings_title()), "Headroom");
+    window.update(|shell, _| shell.menu_bar.main_window = None);
 
     // Going elsewhere in the main window leaves the settings window open.
     window.run(baboon_app::Act::ShowMainView(MainView::Repos));

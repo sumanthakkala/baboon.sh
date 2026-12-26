@@ -57,6 +57,7 @@ pub mod pod_menu;
 pub mod pods;
 pub mod process;
 pub mod project_sheet;
+pub mod projects;
 pub mod pulls;
 pub mod pulse;
 pub mod pulse_bluetooth;

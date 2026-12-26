@@ -35,7 +35,7 @@ pub fn inventory(shell: &Shell) -> Inventory {
     let now = shell.pulse.now() as i64;
     let bar_apps = if shell.selection.available.contains(&MainView::DockedApps) { shell.docked.settings.top_bar_apps().len() } else { 0 };
     Inventory {
-        project_name: shell.snapshot.selected().map(|project| project.name.clone()).unwrap_or_else(|| "Baboon.sh".to_string()),
+        project_name: crate::projects::showing(&shell.snapshot),
         clocks: crate::pulse::bar_faces(shell).iter().map(|face| crate::pulse::bar_clock_width(face, now)).collect(),
         stats: crate::pulse::bar_stats(shell).iter().map(|stat| crate::pulse::bar_stat_width(shell, *stat)).collect(),
         tab_titles: shell
@@ -120,6 +120,7 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
     // the zoom, as many of each as their side has room for.
     let layout = layout(shell, f32::from(window.viewport_size().width));
     let (folds, tight) = (layout.folds(), layout.density == Density::Tight);
+    let folds_buttons = layout.folds_buttons();
     let has_filter = shell.selection.workbench.is_none() && shell.selection.main_view.has_filter();
     let faces = crate::pulse::bar_faces(shell);
     let stats = crate::pulse::bar_stats(shell);
@@ -127,51 +128,8 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
     let clocks = layout.clock_limit().min(faces.len());
     let readings = layout.stat_limit(stats.len());
 
-    // The project, with the menu of every project behind it.
-    let project_name = shell.snapshot.selected().map(|project| project.name.clone()).unwrap_or_else(|| "Baboon.sh".to_string());
-    let project = div()
-        .id("project-switcher")
-        .tip(palette, "Switch project\nEdit this one, or make a new one")
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(pt(6.0))
-        .h(pt(28.0))
-        .px(pt(11.0))
-        .max_w(pt(240.0))
-        .rounded_full()
-        .bg(palette.primary(0.06))
-        .border_1()
-        .border_color(palette.primary(0.1))
-        .cursor_pointer()
-        .hover(|style| style.bg(palette.primary(0.1)))
-        .child(icon("folder").size(pt(13.0)).text_color(palette.accent))
-        .child(div().truncate().text_size(pt(13.0)).font_weight(FontWeight::SEMIBOLD).child(project_name))
-        .child(icon("chevron-updown").size(pt(10.0)).text_color(palette.secondary()))
-        .on_click(cx.listener(|this, _, window, cx| {
-            let mut items: Vec<MenuItem> = this
-                .snapshot
-                .projects
-                .iter()
-                .map(|project| {
-                    MenuItem::checked(
-                        project.name.clone(),
-                        Some(project.id) == this.snapshot.selected_project,
-                        Act::SelectProject(project.id),
-                    )
-                })
-                .collect();
-            if !items.is_empty() {
-                items.push(MenuItem::Separator);
-            }
-            if let Some(id) = this.snapshot.selected_project {
-                items.push(MenuItem::action("Edit Project…", Act::Project(crate::project_sheet::ProjectAct::Edit(id))));
-            }
-            items.push(MenuItem::action("New Project…", Act::Project(crate::project_sheet::ProjectAct::New)));
-            items.push(MenuItem::Separator);
-            items.push(MenuItem::action("Refresh", Act::Refresh));
-            this.open_menu(window.mouse_position(), items, cx);
-        }));
+    // The project, or all of them, with the list to pick from behind it.
+    let project = crate::projects::button(shell, cx);
 
     // The pages.
     let bar_apps = crate::docked::bar_apps(shell, cx);
@@ -248,7 +206,7 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
     if !stats.is_empty() && (readings > 0 || !tight) {
         actions = actions.child(crate::pulse::bar_readings(shell, &stats, readings, cx));
     }
-    if has_filter && tight {
+    if has_filter && layout.filter_width().is_none() {
         actions = actions.child(
             icon_button(palette, "filter-button", "search", 15.0)
                 .tip(palette, "Filter this page\n⌘F")
@@ -393,7 +351,7 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
             .tip(palette, format!("Refresh\n{} · ⌘R", shell.refresh_help()))
             .on_click(cx.listener(|this, _, window, cx| this.run(Act::Refresh, window, cx))),
     );
-    if folds {
+    if folds_buttons {
         // Drawn as its neighbours are, so the folded bar is still one row of the same buttons.
         actions = actions.child(
             icon_button(palette, "more-button", "more", 16.0)
@@ -407,7 +365,7 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
                 })),
         );
     }
-    if !folds {
+    if !folds_buttons {
         // The cup is drawn larger than its neighbours: how full it is says whether the Mac is kept awake.
         actions = actions
             .child(crate::awake_controls::button(shell, "awake-button", baboon_core::toolbar::CUP, false, cx))

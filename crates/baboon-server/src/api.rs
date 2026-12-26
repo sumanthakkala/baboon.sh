@@ -1202,7 +1202,8 @@ impl Api {
             .iter()
             .filter(|tab| match tab {
                 Target::Pod { project_id, slug } => {
-                    self.engine.scan_of(*project_id).is_some_and(|scan| !scan.pods.iter().any(|pod| pod.slug == *slug))
+                    !self.engine.state.projects.iter().any(|project| project.id == *project_id)
+                        || self.engine.scan_of(*project_id).is_some_and(|scan| !scan.pods.iter().any(|pod| pod.slug == *slug))
                 }
                 Target::Worktree { path } => !std::path::Path::new(path).exists(),
                 Target::Space { id } => self.engine.stash.is_some() && self.engine.space(id).is_none(),

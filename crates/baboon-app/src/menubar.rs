@@ -10,6 +10,7 @@
 //! window forward first unless the act is one that needs no window (`is_quiet`). Under test
 //! there is one window and it draws the panel alone (`MenuBar::alone`).
 
+use crate::app_icons::{app_button, OpensIn};
 use crate::controls::{divider, icon_button, selection, selection_edge};
 use crate::icons::icon;
 use crate::menu::MenuItem;
@@ -122,6 +123,31 @@ pub fn is_quiet(act: &Act) -> bool {
     )
 }
 
+/// What the settings window does itself. The docked apps' own acts are the app's window's to do,
+/// behind the settings; anything else opens a sheet or a page there, and it comes forward.
+fn stays_in_settings(act: &Act) -> bool {
+    matches!(
+        act,
+        Act::Settings(_)
+            | Act::DismissMenu
+            | Act::GitHubPane(_)
+            | Act::Setup(_)
+            | Act::Tickets(_)
+            | Act::ReviewPane(_)
+            | Act::Update(_)
+            | Act::Burn(_)
+            | Act::Pets(_)
+            | Act::Pulse(_)
+            | Act::SetTheme(_)
+            | Act::CycleTheme
+            | Act::SetZoom(_)
+            | Act::RequestAccessibility
+            | Act::RevealInFinder(_)
+            | Act::CopyText(_)
+            | Act::OpenUrl(_)
+    )
+}
+
 impl MenuBar {
     /// Whether the panel is being looked at: in its window, or as the one thing a test draws.
     pub fn on_screen(&self) -> bool {
@@ -144,6 +170,12 @@ impl Shell {
     /// handed over and the caller has nothing left to do.
     pub(crate) fn hand_to_window(&mut self, act: &Act, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(main) = self.menu_bar.main_window.filter(|main| *main != window.window_handle()) else { return false };
+        // The settings window is not the panel: what a pane does is seen in the pane, and the
+        // app's window must not come forward over it.
+        let settings = self.settings.window.is_some_and(|settings| gpui::AnyWindowHandle::from(settings) == window.window_handle());
+        if settings && stays_in_settings(act) {
+            return false;
+        }
         // The panel's own page is the panel's: nothing to hand over.
         // So is the question asked before a deploy, which is drawn where it was asked.
         // So is the one before a worktree goes, and the panel's own filters.
@@ -158,7 +190,7 @@ impl Shell {
         self.menu = None;
         self.menu_bar.menu_here = false;
         cx.notify();
-        let show = !is_quiet(act);
+        let show = !is_quiet(act) && !(settings && matches!(act, Act::Docked(_)));
         let dismiss = self.menu_bar.dismiss.clone().filter(|_| show);
         let act = act.clone();
         cx.defer(move |cx| {
@@ -264,7 +296,7 @@ pub(crate) fn section_label(palette: &Palette, glyph: &'static str, title: &str,
         .px(pt(8.0))
         .pt(pt(8.0))
         .pb(pt(3.0))
-        .child(icon(glyph).size(pt(10.0)).text_color(palette.accent))
+        .child(icon(glyph).size(pt(12.0)).text_color(palette.accent))
         .child(div().text_size(pt(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(palette.secondary()).child(title.to_uppercase()))
         .child(div().min_w_0().truncate().text_size(pt(10.5)).text_color(palette.tertiary()).child(detail.to_string()))
 }
@@ -383,14 +415,16 @@ fn row_controls(
         .gap(pt(1.0))
         .children(trash)
         .child(
-            icon_button(palette, SharedString::from(format!("bar-cursor-{key}")), "code", 14.0)
-                .size(pt(SLOT))
+            app_button(shell, format!("bar-cursor-{key}"), OpensIn::Cursor, SLOT)
+                .cursor_pointer()
+                .hover(|style| style.bg(palette.primary(0.1)))
                 .tip(palette, if many { "Open each worktree in Cursor" } else { "Open this worktree in Cursor" })
                 .on_click(click(Act::OpenInCursor(paths.clone()), cx)),
         )
         .child(
-            icon_button(palette, SharedString::from(format!("bar-terminal-{key}")), "terminal", 14.0)
-                .size(pt(SLOT))
+            app_button(shell, format!("bar-terminal-{key}"), OpensIn::Terminal, SLOT)
+                .cursor_pointer()
+                .hover(|style| style.bg(palette.primary(0.1)))
                 .tip(palette, if many { "Open a terminal in each worktree" } else { "Open a terminal in this worktree" })
                 .on_click(click(Act::OpenInTerminal(paths.clone()), cx)),
         )
@@ -557,7 +591,7 @@ fn pod_row(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
                     state.as_ref(),
                     snapshot.windows_readable,
                 )))
-                .when(pod.is_pinned(), |this| this.child(icon("pin-fill").size(pt(10.0)).text_color(palette.secondary())))
+                .when(pod.is_pinned(), |this| this.child(icon("pin-fill").size(pt(12.0)).text_color(palette.secondary())))
                 .when(shell.wants_attention(&pod.member_paths()), |this| this.child(crate::motion::mark(shell)))
                 .child(div().flex_1().min_w_0().truncate().text_size(pt(13.0)).font_weight(FontWeight::MEDIUM).child(pod.name()))
                 .child(row_controls(
@@ -625,7 +659,7 @@ fn worktree_row(shell: &Shell, worktree: &Worktree, show_repo: bool, cx: &mut Co
                     state.as_ref(),
                     snapshot.windows_readable,
                 )))
-                .child(icon(if worktree.is_main { "home" } else { "branch" }).size(pt(11.0)).text_color(if worktree.is_main {
+                .child(icon(if worktree.is_main { "home" } else { "branch" }).size(pt(13.0)).text_color(if worktree.is_main {
                     palette.accent
                 } else {
                     palette.secondary()
@@ -712,6 +746,7 @@ fn header(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                 items.push(MenuItem::action("Edit Project…", Act::Project(crate::project_sheet::ProjectAct::Edit(id))));
             }
             items.push(MenuItem::action("New Project…", Act::Project(crate::project_sheet::ProjectAct::New)));
+            items.push(MenuItem::action("Manage Projects…", Act::Projects(crate::projects::ProjectsAct::Manage)));
             this.open_panel_menu(window, items, cx);
         }));
     let mut bar = div()
@@ -729,7 +764,9 @@ fn header(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     if let Some(root) = shell.snapshot.selected().map(|project| project.root_path.clone()) {
         let menu_root = root.clone();
         bar = bar.child(
-            icon_button(palette, "bar-terminal", "terminal", 14.0)
+            app_button(shell, "bar-terminal", OpensIn::Terminal, 26.0)
+                .cursor_pointer()
+                .hover(|style| style.bg(palette.primary(0.1)))
                 .tip(palette, "Open a terminal at the project root\nRight-click for other terminals")
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenInTerminal(vec![root.clone()]), window, cx)))
                 .on_mouse_down(
@@ -757,7 +794,7 @@ fn header(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(palette.accent)
                 .cursor_pointer()
-                .child(icon("arrow-down").size(pt(10.0)).text_color(palette.accent))
+                .child(icon("arrow-down").size(pt(12.0)).text_color(palette.accent))
                 .child(format!("Update to {}", release.version))
                 .tip(
                     palette,
@@ -782,7 +819,7 @@ fn header(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(palette.orange())
                 .cursor_pointer()
-                .child(icon("lock").size(pt(10.0)).text_color(palette.orange()))
+                .child(icon("lock").size(pt(12.0)).text_color(palette.orange()))
                 .child("Accessibility")
                 .tip(palette, "Allow Accessibility access\nSo pods can minimize and restore Cursor's windows")
                 .on_click(cx.listener(|this, _, window, cx| this.run(Act::RequestAccessibility, window, cx))),

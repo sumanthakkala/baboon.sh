@@ -171,7 +171,7 @@ fn nothing_is_docked_until_chosen_and_the_row_reorders() {
     let calculator = entry("com.apple.calculator", "Calculator");
     let notes = entry("com.apple.Notes", "Notes");
     let mut settings = Settings::default();
-    assert!(settings.show_tab && settings.locked && !settings.available(), "the tab is wanted; it waits for an app");
+    assert!(settings.show_tab && settings.locked && settings.available(), "the tab stands without an app: its page is where one is added");
     assert_eq!(settings.selected(), None);
     settings.add(calculator.clone());
     settings.add(notes.clone());
@@ -220,13 +220,13 @@ fn nothing_is_docked_until_chosen_and_the_row_reorders() {
     settings.remove(calculator.id());
     assert!(!settings.is_in_top_bar(calculator.id()), "and leaves the top bar");
     settings.remove("x.c");
-    assert!(!settings.available() && settings.selected().is_none());
+    assert!(settings.available() && settings.selected().is_none(), "the tab stays when the last app goes");
     // An app without an identifier is known by its path.
     assert_eq!(Entry::new(None, "Bare", "/Applications/Bare.app").id(), "/Applications/Bare.app");
 
-    // Kept in the settings, and the tab joins the bar once an app is chosen.
+    // Kept in the settings; the tab is in the bar from the start, until it is put away.
     let (mut engine, _home) = crate::board::tests::engine("docked", false);
-    assert!(!engine.available_main_views().contains(&crate::window::MainView::DockedApps));
+    assert_eq!(engine.available_main_views(), crate::window::MainView::ALL, "a new user sees every page there is");
     assert!(!engine.update_docked_apps_settings(|_| {}), "nothing changed, nothing written");
     assert!(engine.update_docked_apps_settings(|settings| settings.add(calculator.clone())));
     assert_eq!(engine.available_main_views().last(), Some(&crate::window::MainView::DockedApps), "after the app's own pages");

@@ -139,7 +139,10 @@ impl Shell {
     pub(crate) fn settings_window_close(&mut self, cx: &mut Context<Self>) {
         self.settings.menu_here = false;
         if let Some(handle) = self.settings.window.take() {
-            let _ = handle.update(cx, |_, window, _| window.remove_window());
+            // Asked from the window itself, it is in use until this is over.
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+            });
         }
     }
 

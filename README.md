@@ -50,7 +50,7 @@ the changes, and delete the pod when the work is done.
 
 ![Pulse Deck](docs/images/w-pulse.webp)
 
-- **Pulse Deck** (off by default). CPU, memory, temperatures, fans, network, battery, clocks and
+- **Pulse Deck.** CPU, memory, temperatures, fans, network, battery, clocks and
   weather.
 - **Also:** Keep Awake while agents work, a private stash for notes and files, other apps' windows
   docked over a page, encrypted backup and restore, a command palette, a menu bar panel, themes
@@ -141,7 +141,7 @@ keychain. The CLI uses a socket that only your user can open.
 | GitHub | Pull requests, reviews, deploys and avatars; update checks at launch and every 6 hours (can be turned off) |
 | Linear or Jira | Only when connected |
 | `api.anthropic.com` | Claude plan limits for Silicon Burn, using Claude Code's sign-in. **On by default**; turn it off in Settings → Silicon Burn |
-| `api.open-meteo.com` | Weather on the Pulse Deck, when that page is on |
+| `api.open-meteo.com` | Weather on the Pulse Deck, while that page shows |
 | Apple | The network speed test, when you run it |
 
 The agents contact their own providers, as they do in any terminal. When you start an agent review

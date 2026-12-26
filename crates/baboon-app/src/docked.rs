@@ -354,7 +354,12 @@ impl Shell {
         if (self.docked.overlay.is_some() || self.docked.overlay_opening) && !cx.has_active_drag() {
             self.docked_overlay_close(cx);
         }
-        let obstructed = self.sheet.is_some() || self.jump.is_some() || self.menu.is_some() || self.docked.naming.is_some();
+        let obstructed = self.sheet.is_some()
+            || self.jump.is_some()
+            || self.menu.is_some()
+            || self.docked.naming.is_some()
+            || self.projects.shown()
+            || self.project_sheet.is_some();
         if self.docked.showing || self.docked.obstructed {
             self.docked_obstruct(obstructed, cx);
         }

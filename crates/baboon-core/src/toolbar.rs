@@ -4,9 +4,11 @@
 //! name, each clock, each tab's title, the readings, the filter, the zoom pill and the buttons —
 //! and the densest layout whose parts fit is the one used: *wide* (everything), *regular* (the
 //! titled switcher and the buttons, with as many clocks and readings as each side has room for),
-//! *compact* (the switcher's glyphs alone, a narrower filter, and the right-hand buttons folded
-//! into one More menu that names every one of them) and *tight* (no clock strip, the filter a
-//! glyph). The switcher sits in the middle of the bar, so what must fit is each side in its half
+//! *snug* (the right-hand buttons folded into one More menu that names every one of them, and a
+//! narrower filter), *close* (the filter a glyph too), *compact* (the switcher's glyphs alone,
+//! with the narrower filter back) and *tight* (no clock strip, the filter a glyph). The pages'
+//! names are the last thing to go but the project's: they are how a new user learns what there
+//! is, so the buttons and the clocks give way before them. The switcher sits in the middle of the bar, so what must fit is each side in its half
 //! of the window. A fixed breakpoint could not know whether there were three clocks or five, or
 //! how long the project's name was.
 //!
@@ -18,6 +20,8 @@
 pub enum Density {
     Tight,
     Compact,
+    Close,
+    Snug,
     Regular,
     Wide,
 }
@@ -126,9 +130,14 @@ impl Layout {
         Layout { density, stats: usize::MAX, clocks: usize::MAX }
     }
 
-    /// Tight or compact: the switcher shows glyphs and the buttons fold into the More menu.
+    /// Tight or compact: the switcher shows glyphs.
     pub fn folds(&self) -> bool {
         self.density <= Density::Compact
+    }
+
+    /// Sparser than regular: the buttons fold into the More menu.
+    pub fn folds_buttons(&self) -> bool {
+        self.density < Density::Regular
     }
 
     /// The padding at a tab's ends, `alone` when it is drawn as its glyph without a title.
@@ -163,8 +172,8 @@ impl Layout {
     /// The filter field's width; none when tight, where it is a glyph.
     pub fn filter_width(&self) -> Option<f32> {
         match self.density {
-            Density::Tight => None,
-            Density::Compact => Some(120.0),
+            Density::Tight | Density::Close => None,
+            Density::Compact | Density::Snug => Some(120.0),
             Density::Regular | Density::Wide => Some(180.0),
         }
     }
@@ -203,7 +212,7 @@ impl Layout {
         }
         // Refresh stays; the rest fold into More.
         items.push(icon_button(15.0));
-        if self.folds() {
+        if self.folds_buttons() {
             items.push(icon_button(16.0));
         } else {
             items.push(icon_button(CUP));
@@ -225,7 +234,8 @@ impl Layout {
     /// (titles or glyphs) and whether the buttons fold; within it each side takes as much as it
     /// has room for — clocks on the left, readings on the right — rather than a fixed count per
     /// density. A density is kept while it leaves room for one clock and two readings (all of
-    /// them, when fewer are chosen); nothing fitting that, the tightest bar with what fits. It is
+    /// them, when fewer are chosen); the two that fold the buttons to keep the pages' names let
+    /// the clocks go as well. Nothing fitting that, the tightest bar with what fits. It is
     /// *wide* when every clock and reading is showing too.
     pub fn resolve(width: f32, zoom: f64, content: &Inventory) -> Layout {
         // An unbounded or empty width is answered, not trapped on.
@@ -242,9 +252,10 @@ impl Layout {
             let stats = most(content.stats.len(), &|count| Layout { density, stats: count, clocks: 0 }.needs(zoom, content).trailing)?;
             Some((clocks, stats))
         };
-        for density in [Density::Regular, Density::Compact] {
+        for density in [Density::Regular, Density::Snug, Density::Close, Density::Compact] {
             if let Some((clocks, stats)) = best(density) {
-                if clocks >= content.clocks.len().min(1) && stats >= content.stats.len().min(2) {
+                let clock = if matches!(density, Density::Snug | Density::Close) { 0 } else { content.clocks.len().min(1) };
+                if clocks >= clock && stats >= content.stats.len().min(2) {
                     let full = clocks == content.clocks.len() && stats == content.stats.len() && density == Density::Regular;
                     return Layout { density: if full { Density::Wide } else { density }, stats, clocks };
                 }
@@ -332,11 +343,26 @@ mod tests {
             }
             last = layout.density;
         }
-        assert_eq!(seen, [Density::Wide, Density::Regular, Density::Compact, Density::Tight], "every density has its range, in order");
+        let every = [Density::Wide, Density::Regular, Density::Snug, Density::Close, Density::Compact, Density::Tight];
+        assert_eq!(seen, every, "every density has its range, in order");
         assert_eq!(Layout::resolve(2863.0, 1.0, &sample()).density, Density::Wide);
         assert_eq!(Layout::resolve(700.0, 1.0, &sample()).density, Density::Tight);
         // With every clock showing there is nothing between wide and regular to choose.
         assert_eq!(Layout::new(Density::Wide).needs(1.0, &sample()).leading, Layout::new(Density::Regular).needs(1.0, &sample()).leading);
+    }
+
+    /// Every page's tab is on for a new user, whose window is a laptop's: the names stay, and
+    /// what gives way for them is the buttons.
+    #[test]
+    fn every_page_is_named_in_a_laptops_window() {
+        let mut content = sample();
+        content.project_name = "Acme".into();
+        content.tab_titles = crate::window::MainView::ALL.iter().map(|view| view.title().to_string()).collect();
+        for (width, density) in [(1400.0, Density::Close), (1512.0, Density::Snug), (1728.0, Density::Snug)] {
+            let layout = Layout::resolve(width, 1.0, &content);
+            assert_eq!(layout.density, density, "at {width}");
+            assert!(!layout.folds() && layout.folds_buttons() && layout.fits(width, 1.0, &content));
+        }
     }
 
     #[test]
@@ -410,14 +436,14 @@ mod tests {
         let mut content = sample();
         content.clocks.clear();
         content.stats = ["100%", "64.0 GB", "999 GB", "100°", "100%"].iter().map(|widest| stat_width(widest)).collect();
-        let mut last = usize::MAX;
+        let mut last = (Density::Wide, usize::MAX);
         for width in (700..=3000).rev().step_by(10) {
             let layout = Layout::resolve(width as f32, 1.0, &content);
             if layout.density != Density::Tight {
                 assert!(layout.stat_limit(5) >= 2, "at {width} a density was kept without room for two readings");
             }
-            assert!(layout.stat_limit(5) <= last || layout.folds(), "at {width} a reading came back in the same titled bar");
-            last = layout.stat_limit(5);
+            assert!(layout.density != last.0 || layout.stat_limit(5) <= last.1, "at {width} a reading came back in the same bar");
+            last = (layout.density, layout.stat_limit(5));
         }
         assert_eq!(Layout::resolve(3000.0, 1.0, &content).stat_limit(5), 5);
         // Activity is never folded: it takes its room at every density.

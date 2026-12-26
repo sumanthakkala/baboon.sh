@@ -225,7 +225,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Settings {
         Settings {
-            enabled: false,
+            enabled: true,
             show_clock: true,
             show_seconds: true,
             use_24_hour_clock: true,
@@ -263,7 +263,7 @@ impl Settings {
             .map(|list| list.iter().filter_map(Value::as_str).collect())
             .unwrap_or_default();
         Settings {
-            enabled: flag(value, "enabled", false),
+            enabled: flag(value, "enabled", true),
             show_clock: flag(value, "showClock", true),
             show_seconds: flag(value, "showSeconds", true),
             use_24_hour_clock: flag(value, "use24HourClock", true),
