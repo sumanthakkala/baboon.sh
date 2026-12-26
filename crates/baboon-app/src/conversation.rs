@@ -1073,7 +1073,7 @@ fn step_detail(palette: &Palette, step: &Step, more: &More) -> Div {
                         .items_center()
                         .gap(pt(7.0))
                         .text_size(pt(12.5))
-                        .child(icon(glyph).size(pt(10.0)).text_color(tint))
+                        .child(icon(glyph).size(pt(12.0)).text_color(tint))
                         .child(div().when(one.status == "completed", |this| this.text_color(palette.secondary())).child(one.text.clone())),
                 );
             }
@@ -1229,12 +1229,12 @@ fn step_row(palette: &Palette, session: &str, step: &Step, state: StepState, run
         .hover(|style| style.bg(palette.primary(0.06)))
         .child(
             div().flex().flex_none().justify_center().w(pt(14.0)).child(
-                icon(status).size(pt(10.0)).text_color(tint).when(running, |this| {
+                icon(status).size(pt(12.0)).text_color(tint).when(running, |this| {
                     this.with_transformation(gpui::Transformation::rotate(gpui::radians(spin * std::f32::consts::TAU)))
                 }),
             ),
         )
-        .child(div().flex().flex_none().justify_center().w(pt(14.0)).child(icon(glyph).size(pt(11.5)).text_color(palette.secondary())))
+        .child(div().flex().flex_none().justify_center().w(pt(14.0)).child(icon(glyph).size(pt(13.0)).text_color(palette.secondary())))
         .child(match is_path {
             true => crate::changes::path_line(palette, &title).flex_initial(),
             false => div()
@@ -1322,7 +1322,7 @@ fn steps_row(palette: &Palette, session: &str, turn: &Turn, run: Run) -> AnyElem
                         .flex_none()
                         .justify_center()
                         .w(pt(14.0))
-                        .child(icon("list-indent").size(pt(11.5)).text_color(palette.secondary())),
+                        .child(icon("list-indent").size(pt(13.0)).text_color(palette.secondary())),
                 )
                 .child(
                     div().flex_none().font_weight(FontWeight::MEDIUM).child(format!("{steps} step{}", if steps == 1 { "" } else { "s" })),
@@ -1396,7 +1396,7 @@ fn turn_head(palette: &Palette, session: &str, read: &Arc<Read>, place: usize, s
     let (at, id) = (session.to_string(), turn.id.clone());
     let tool = |name: &str, glyph: &'static str, help: &'static str, act: Arc<dyn Fn() -> Act>| {
         let run = run.clone();
-        crate::controls::icon_button(palette, SharedString::from(format!("turn-{name}-{}", turn.id)), glyph, 12.0)
+        crate::controls::icon_button(palette, SharedString::from(format!("turn-{name}-{}", turn.id)), glyph, 13.0)
             .tip(palette, help)
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
@@ -1509,7 +1509,7 @@ fn turn_head(palette: &Palette, session: &str, read: &Arc<Read>, place: usize, s
                                     .items_center()
                                     .gap(pt(4.0))
                                     .text_color(palette.accent)
-                                    .child(crate::workbench::sidebar::provider_mark(provider, 10.0))
+                                    .child(crate::workbench::sidebar::provider_mark(provider, 13.0))
                                     .child(words),
                             );
                             any = true;
@@ -1573,7 +1573,7 @@ fn reply(palette: &Palette, entry: &Entry, blocks: &[Block], run: Run) -> AnyEle
                 .child(body.flex_1().min_w_0())
                 .child(
                     div().absolute().top(pt(4.0)).right(pt(4.0)).opacity(0.0).group_hover("reply", |style| style.opacity(1.0)).child(
-                        crate::controls::icon_button(palette, SharedString::from(format!("reply-copy-{key}")), "copy", 12.0)
+                        crate::controls::icon_button(palette, SharedString::from(format!("reply-copy-{key}")), "copy", 13.0)
                             .bg(palette.surface)
                             .tip(palette, "Copy this reply")
                             .on_click(move |_, window, cx| copy(Act::CopyText(source.clone()), window, cx)),
@@ -1628,7 +1628,7 @@ fn thinking(palette: &Palette, entry: &Entry) -> AnyElement {
                         .text_size(pt(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(tint.opacity(0.85))
-                        .child(icon("brain").size(pt(11.5)).text_color(tint.opacity(0.85)))
+                        .child(icon("brain").size(pt(13.0)).text_color(tint.opacity(0.85)))
                         .child("Thinking"),
                 )
                 .child(div().w_full().text_size(pt(12.5)).text_color(palette.secondary()).italic().child(entry.text.trim().to_string())),
@@ -1661,7 +1661,7 @@ fn queued(palette: &Palette, entry: &Entry) -> AnyElement {
                         .items_center()
                         .gap(pt(6.0))
                         .text_size(pt(11.0))
-                        .child(icon("clock").flex_none().size(pt(11.0)).text_color(palette.accent))
+                        .child(icon("clock").flex_none().size(pt(13.0)).text_color(palette.accent))
                         .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(palette.accent).child("You · queued"))
                         .child(div().min_w_0().truncate().text_color(palette.tertiary()).child("goes in when the agent is ready")),
                 )
@@ -1682,7 +1682,7 @@ fn note_row(palette: &Palette, entry: &Entry) -> AnyElement {
         .pb(pt(6.0))
         .text_size(pt(12.0))
         .text_color(palette.tertiary())
-        .child(icon("info").flex_none().size(pt(11.0)).text_color(palette.tertiary()))
+        .child(icon("info").flex_none().size(pt(13.0)).text_color(palette.tertiary()))
         .child(div().min_w_0().truncate().child(entry.text.split_whitespace().collect::<Vec<_>>().join(" ")))
         .into_any_element()
 }
@@ -1863,7 +1863,7 @@ fn find_bar(shell: &Shell, id: &str, talk: &Talk, cx: &mut Context<Shell>) -> Di
             div().flex_none().text_size(pt(11.5)).tabular().text_color(if none { palette.red() } else { palette.secondary() }).child(count),
         )
         .child(
-            crate::controls::icon_button(palette, "talk-find-close", "x", 11.0)
+            crate::controls::icon_button(palette, "talk-find-close", "x", 13.0)
                 .tip(palette, "Close (Esc)")
                 .on_click(cx.listener(move |this, _, _, cx| this.stop_finding(&at, cx))),
         )
@@ -2096,7 +2096,7 @@ pub fn page(shell: &Shell, id: &str, worktrees: &[Worktree], width: f32, corner:
                 .pt(pt(7.0))
                 .text_size(pt(11.5))
                 .text_color(palette.secondary())
-                .child(icon("clock").size(pt(11.0)).text_color(palette.tertiary()))
+                .child(icon("clock").size(pt(13.0)).text_color(palette.tertiary()))
                 .child(note)
         }))
         .child(foot)

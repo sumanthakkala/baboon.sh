@@ -544,7 +544,7 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
             icon: None,
             selected: sheet.agent == agent,
         };
-        let mark = agent.map(|agent| crate::workbench::sidebar::provider_mark(agent, 12.0).into_any_element());
+        let mark = agent.map(|agent| crate::workbench::sidebar::provider_mark(agent, 13.0).into_any_element());
         agents = agents.child(crate::controls::segment_led(palette, &one, false, 24.0, mark).on_click(act(cx, ReviewAct::Agent(agent))));
     }
     body = body.child(div().flex().flex_col().gap(pt(6.0)).child(label(palette, "Reviewed by")).child(div().flex().child(agents)));

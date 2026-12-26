@@ -637,7 +637,7 @@ fn detail(palette: &Palette, glyph: &'static str, text: String, mono: bool) -> D
         .gap(pt(7.0))
         .text_size(pt(12.0))
         .text_color(palette.secondary())
-        .child(div().flex().flex_none().justify_center().w(pt(14.0)).child(icon(glyph).size(pt(11.0)).text_color(palette.tertiary())))
+        .child(div().flex().flex_none().justify_center().w(pt(14.0)).child(icon(glyph).size(pt(13.0)).text_color(palette.tertiary())))
         .child(div().flex_1().min_w_0().truncate().when(mono, |this| this.font_family("Menlo")).child(text))
 }
 

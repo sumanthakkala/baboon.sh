@@ -294,7 +294,7 @@ fn head(shell: &Shell, id: Uuid, content: &ColumnContent, focused: bool, cx: &mu
         .border_b_1()
         .border_color(palette.primary(0.12))
         .when(focused, |this| this.child(div().absolute().top_0().left_0().right_0().h(px(2.0)).bg(palette.accent)))
-        .child(icon(glyph(content)).flex_none().size(pt(11.0)).text_color(if focused { palette.accent } else { palette.secondary() }))
+        .child(icon(glyph(content)).flex_none().size(pt(13.0)).text_color(if focused { palette.accent } else { palette.secondary() }))
         .child(
             div()
                 .flex_1()

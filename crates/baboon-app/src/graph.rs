@@ -311,7 +311,7 @@ fn ref_chip(palette: &Palette, one: &Ref) -> gpui::Stateful<Div> {
         .text_size(pt(10.5))
         .font_weight(if one.is_head { FontWeight::BOLD } else { FontWeight::SEMIBOLD })
         .text_color(tint)
-        .child(icon(glyph).flex_none().size(pt(9.0)).text_color(tint))
+        .child(icon(glyph).flex_none().size(pt(11.0)).text_color(tint))
         .child(div().min_w_0().truncate().child(one.name.clone()))
         .tip(palette, help)
 }
@@ -586,7 +586,7 @@ pub fn page(
                 .child(div().flex_none().font_family(crate::terminal::FONT).text_color(palette.accent).child(commit.short()))
                 .child({
                     let hash = commit.hash.clone();
-                    crate::controls::icon_button(palette, "commit-copy-hash", "copy", 11.0)
+                    crate::controls::icon_button(palette, "commit-copy-hash", "copy", 13.0)
                         .tip(palette, "Copy the full hash")
                         .on_click(cx.listener(move |this, _, window, cx| this.run(Act::CopyText(hash.clone()), window, cx)))
                 })

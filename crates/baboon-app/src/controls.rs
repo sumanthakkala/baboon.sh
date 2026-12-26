@@ -108,7 +108,7 @@ pub fn tinted_button(
         .cursor_pointer()
         .hover(move |style| style.bg(tint.opacity(0.28)))
         .active(move |style| style.bg(tint.opacity(0.38)))
-        .when_some(glyph, |this, name| this.child(icon(name).size(pt(11.0)).text_color(tint)))
+        .when_some(glyph, |this, name| this.child(icon(name).size(pt(13.0)).text_color(tint)))
         .child(title.into())
 }
 
@@ -128,7 +128,7 @@ pub fn live_label(shell: &crate::shell::Shell, live: &baboon_core::pods_page::Li
             .child(if live.agents() > 0 {
                 crate::motion::agent_dot(shell, live.working_agents > 0, 7.0).into_any_element()
             } else {
-                icon("bolt").size(pt(9.0)).text_color(palette.accent).into_any_element()
+                icon("bolt").size(pt(11.0)).text_color(palette.accent).into_any_element()
             })
             .child(div().truncate().child(text)),
     )

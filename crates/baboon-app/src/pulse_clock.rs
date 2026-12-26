@@ -270,7 +270,7 @@ pub fn clock_card(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(palette.accent)
                     .cursor_pointer()
-                    .child(icon("plus").size(pt(11.0)).text_color(palette.accent))
+                    .child(icon("plus").size(pt(13.0)).text_color(palette.accent))
                     .child("Time zones")
                     .tip(palette, "Choose the large clock and the cities beside it")
                     .on_click(cx.listener(|this, _, window, cx| this.run(Act::Pulse(PulseAct::Zones(true)), window, cx))),

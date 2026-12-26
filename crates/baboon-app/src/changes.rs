@@ -852,7 +852,7 @@ pub(crate) fn action(palette: &Palette, id: &str, glyph: &'static str, title: &'
         .text_color(ink)
         .cursor_pointer()
         .hover(|style| style.bg(palette.primary(0.12)))
-        .child(icon(glyph).size(pt(11.5)).text_color(ink))
+        .child(icon(glyph).size(pt(13.0)).text_color(ink))
         .when(!tight, |this| this.child(title))
 }
 
@@ -1259,7 +1259,7 @@ pub fn commit_footer(shell: &Shell, path: &str, repo: &str, cx: &mut Context<She
         };
         let can_write = !state.writing && files > 0;
         field = field.child(
-            crate::controls::icon_button(palette, "changes-write-message", if state.writing { "clock" } else { "sparkles" }, 12.0)
+            crate::controls::icon_button(palette, "changes-write-message", if state.writing { "clock" } else { "sparkles" }, 13.0)
                 .m(pt(4.0))
                 .when(!can_write, |this| this.opacity(0.5))
                 .tip(palette, help)
@@ -1321,7 +1321,7 @@ pub fn commit_footer(shell: &Shell, path: &str, repo: &str, cx: &mut Context<She
                 .gap(pt(4.0))
                 .text_size(pt(11.0))
                 .text_color(palette.tertiary())
-                .child(icon("sparkles").size(pt(9.0)).text_color(palette.tertiary()))
+                .child(icon("sparkles").size(pt(11.0)).text_color(palette.tertiary()))
                 .child(format!("asks {}", tool.title()))
                 .child("·")
                 .child(
@@ -1348,7 +1348,7 @@ pub fn commit_footer(shell: &Shell, path: &str, repo: &str, cx: &mut Context<She
             .gap(pt(5.0))
             .text_size(pt(11.0))
             .text_color(palette.secondary())
-            .child(icon("warning").size(pt(10.0)).text_color(palette.orange()))
+            .child(icon("warning").size(pt(12.0)).text_color(palette.orange()))
             .child(div().flex_1().min_w_0().child(error.clone()))
             .child(
                 div()

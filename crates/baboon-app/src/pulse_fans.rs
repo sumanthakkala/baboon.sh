@@ -237,7 +237,7 @@ fn stepper(
     cx: &mut Context<Shell>,
 ) -> Div {
     let mut step = |glyph: &'static str, by: i64| {
-        let base = icon_button(palette, SharedString::from(format!("{id}-{glyph}")), glyph, 11.0);
+        let base = icon_button(palette, SharedString::from(format!("{id}-{glyph}")), glyph, 13.0);
         if enabled {
             base.on_click(press(act(by), cx)).into_any_element()
         } else {
@@ -410,7 +410,7 @@ fn fan_row(shell: &Shell, fan: &Fan, cx: &mut Context<Shell>) -> Div {
                     );
                 }
                 let mut nudge = |glyph: &'static str, by: i64| {
-                    let base = icon_button(palette, SharedString::from(format!("fan-{id}-{glyph}")), glyph, 11.0);
+                    let base = icon_button(palette, SharedString::from(format!("fan-{id}-{glyph}")), glyph, 13.0);
                     if editable {
                         base.on_click(press(FanAct::Draft { fan: id, rpm: target + by }, cx)).into_any_element()
                     } else {

@@ -545,7 +545,7 @@ pub fn dock(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
     let out_front = settings.any_out_front();
     let revealed = (shell.pets.dock_hover || shell.pets.room) && active;
     let quick = |id: &'static str, glyph: &'static str, help: &'static str, enabled: bool, act: PetAct, cx: &mut Context<Shell>| {
-        icon_button(palette, id, glyph, 12.0).when(!enabled, |this| this.opacity(0.35)).tip(palette, help).on_click(cx.listener(
+        icon_button(palette, id, glyph, 13.0).when(!enabled, |this| this.opacity(0.35)).tip(palette, help).on_click(cx.listener(
             move |this, _, window, cx| {
                 if enabled {
                     this.run(Act::Pets(act.clone()), window, cx)
@@ -717,7 +717,7 @@ fn room_row(palette: &Palette, actor: &Actor, audible: bool, cx: &mut Context<Sh
         )
         .child({
             let species = actor.species.id;
-            icon_button(palette, SharedString::from(format!("pet-room-hear-{id}")), "speaker", 12.0)
+            icon_button(palette, SharedString::from(format!("pet-room-hear-{id}")), "speaker", 13.0)
                 .when(!audible, |this| this.opacity(0.35))
                 .tip(palette, if audible { format!("Hear {name}") } else { format!("Switch the sounds on to hear {name}") })
                 .when(audible, |this| {
@@ -725,7 +725,7 @@ fn room_row(palette: &Palette, actor: &Actor, audible: bool, cx: &mut Context<Sh
                 })
         })
         .child(
-            icon_button(palette, SharedString::from(format!("pet-nap-{id}")), if sleeping { "sun" } else { "moon" }, 12.0)
+            icon_button(palette, SharedString::from(format!("pet-nap-{id}")), if sleeping { "sun" } else { "moon" }, 13.0)
                 .when(is_rock, |this| this.opacity(0.35))
                 .tip(
                     palette,
@@ -763,7 +763,7 @@ fn room(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
         .child(div().text_size(pt(14.0)).font_weight(FontWeight::SEMIBOLD).child("Pets"))
         .child(div().flex_1())
         .child(
-            icon_button(palette, "pet-room-sound", if sounds { "speaker" } else { "speaker-off" }, 12.0)
+            icon_button(palette, "pet-room-sound", if sounds { "speaker" } else { "speaker-off" }, 13.0)
                 .when(!settings.active(), |this| this.opacity(0.35))
                 .tip(
                     palette,
@@ -949,7 +949,7 @@ fn card(
         .children(audible.then(|| {
             let species_id = species.id;
             div().absolute().top(pt(2.0)).left(pt(2.0)).child(
-                icon_button(palette, SharedString::from(format!("pet-hear-{species_id}")), "speaker", 10.0)
+                icon_button(palette, SharedString::from(format!("pet-hear-{species_id}")), "speaker", 12.0)
                     .tip(palette, format!("Hear {}", species.name))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();

@@ -212,7 +212,7 @@ pub fn ownership(palette: &Palette, id: impl Into<SharedString>, lock: Option<&L
     let lock = lock?;
     let words = ownership_words(lock, now)?;
     let tint = if lock.is_held() { palette.orange() } else { palette.tertiary() };
-    Some(div().id(id.into()).flex().flex_none().items_center().child(icon("lock").size(pt(10.5)).text_color(tint)).tip(palette, words))
+    Some(div().id(id.into()).flex().flex_none().items_center().child(icon("lock").size(pt(12.0)).text_color(tint)).tip(palette, words))
 }
 
 /// A worktree's windows at a glance: a dot, green when one is up, orange when all are minimized.

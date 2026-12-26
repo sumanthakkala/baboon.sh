@@ -317,7 +317,7 @@ fn chip(id: String, tint: Hsla, glyph: Option<&'static str>, text: String, url: 
         .text_color(tint)
         .cursor_pointer()
         .hover(|style| style.bg(tint.opacity(0.28)))
-        .children(glyph.map(|glyph| icon(glyph).size(pt(11.0)).text_color(tint)))
+        .children(glyph.map(|glyph| icon(glyph).size(pt(13.0)).text_color(tint)))
         .child(text)
         .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenUrl(url.clone()), window, cx)))
         .into_any_element()
@@ -725,7 +725,7 @@ fn sidebar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             .text_color(palette.secondary())
             .cursor_pointer()
             .hover(|style| style.bg(palette.primary(0.1)))
-            .child(icon(glyph).flex_none().size(pt(11.0)).text_color(palette.secondary()))
+            .child(icon(glyph).flex_none().size(pt(13.0)).text_color(palette.secondary()))
             .child(div().min_w_0().truncate().child(title.to_uppercase()))
             .when(count > 0, |this| {
                 this.child(div().flex_none().font_weight(FontWeight::MEDIUM).text_color(palette.tertiary()).child(count.to_string()))
@@ -902,7 +902,7 @@ fn sidebar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         list = list.child(
             base(SharedString::from(format!("gitops-repo-{name}")), "box", selected, false)
                 .child(div().min_w_0().truncate().child(name.clone()))
-                .children(shell.repo_is_pinned(name).then(|| icon("pin-fill").flex_none().size(pt(10.0)).text_color(palette.tertiary())))
+                .children(shell.repo_is_pinned(name).then(|| icon("pin-fill").flex_none().size(pt(12.0)).text_color(palette.tertiary())))
                 .child(div().flex_1())
                 .children(mark.map(|tint| div().flex_none().size(pt(7.0)).rounded_full().bg(tint)))
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::GitOps(GitOpsAct::Show(chosen.clone())), window, cx)))
@@ -962,7 +962,7 @@ fn pane(shell: &Shell, name: &str, slug: &str, cx: &mut Context<Shell>) -> Div {
                 .text_color(palette.secondary())
                 .cursor_pointer()
                 .hover(|style| style.text_color(palette.accent))
-                .child(icon("branch").size(pt(11.0)).text_color(palette.secondary()))
+                .child(icon("branch").size(pt(13.0)).text_color(palette.secondary()))
                 .child(state.default_branch.clone())
                 .tip(palette, format!("Open {} on GitHub", state.default_branch))
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenUrl(commits.clone()), window, cx)))
@@ -1078,7 +1078,7 @@ pub(crate) fn menu_bar_section(shell: &Shell, cx: &mut Context<Shell>) -> AnyEle
             .rounded(pt(8.0))
             .text_size(pt(12.5))
             .cursor_pointer()
-            .children(shell.repo_is_pinned(repo).then(|| icon("pin-fill").size(pt(8.0)).text_color(palette.secondary())))
+            .children(shell.repo_is_pinned(repo).then(|| icon("pin-fill").size(pt(10.0)).text_color(palette.secondary())))
             .child(repo.clone());
         tab = if selected {
             tab.bg(palette.accent.opacity(0.18)).font_weight(FontWeight::SEMIBOLD)
@@ -1104,7 +1104,7 @@ pub(crate) fn menu_bar_section(shell: &Shell, cx: &mut Context<Shell>) -> AnyEle
     let reload = if view.loading.contains(&slug) {
         div().flex_none().text_size(pt(11.0)).text_color(palette.tertiary()).child("Reading…").into_any_element()
     } else {
-        icon_button(palette, "bar-gitops-reload", "refresh", 12.0)
+        icon_button(palette, "bar-gitops-reload", "refresh", 13.0)
             .tip(palette, format!("Reload the deploys of {name} from GitHub"))
             .on_click(click(Act::GitOps(GitOpsAct::Refresh), cx))
             .into_any_element()

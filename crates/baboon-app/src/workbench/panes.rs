@@ -246,7 +246,7 @@ fn strip(
                 let Page::File { path } = page else { unreachable!() };
                 crate::files::entry_icon(shell, path.rsplit('/').next().unwrap_or(path), false, false, 11.5, false)
             }
-            _ => icon(page_glyph(page)).size(pt(11.5)).text_color(page_tint(palette, page)).into_any_element(),
+            _ => icon(page_glyph(page)).size(pt(13.0)).text_color(page_tint(palette, page)).into_any_element(),
         };
         let (select, close, middle, menu) = (page.clone(), page.clone(), page.clone(), page.clone());
         let lines = layout.tab_menu(page, pane_id);

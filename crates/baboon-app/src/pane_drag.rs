@@ -76,7 +76,7 @@ impl Render for Label {
                 .border_color(self.edge)
                 .text_size(pt(12.0))
                 .text_color(self.ink)
-                .child(icon(self.glyph).size(pt(11.0)).text_color(self.ink))
+                .child(icon(self.glyph).size(pt(13.0)).text_color(self.ink))
                 .child(div().truncate().child(self.title.clone())),
         )
     }

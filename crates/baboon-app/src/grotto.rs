@@ -1042,7 +1042,7 @@ fn sidebar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(palette.secondary())
                 .cursor_pointer()
-                .child(icon("cave").size(pt(11.0)).text_color(palette.secondary()))
+                .child(icon("cave").size(pt(13.0)).text_color(palette.secondary()))
                 .child("SPACES")
                 .when(!board.spaces.is_empty(), |this| {
                     this.child(div().font_weight(FontWeight::NORMAL).tabular().child(board.spaces.len().to_string()))
@@ -1064,7 +1064,7 @@ fn sidebar(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             list = list.child(
                 side_row(palette, format!("grotto-space-{id}"), "cave", &space.name, false, true)
                     .when(open, |this| this.text_color(palette.accent))
-                    .when(space.pinned, |this| this.child(icon("pin-fill").size(pt(9.0)).text_color(palette.secondary())))
+                    .when(space.pinned, |this| this.child(icon("pin-fill").size(pt(11.0)).text_color(palette.secondary())))
                     .child(div().flex_1())
                     .when(live.agents() > 0, |this| this.child(crate::motion::agent_dot(shell, live.working_agents > 0, 6.0)))
                     .on_click(act(GrottoAct::OpenSpace(id)))
@@ -1162,7 +1162,7 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
                         .child(abbreviated(path)),
                 )
                 .child(
-                    icon_button(palette, SharedString::from(format!("new-space-out-{index}")), "minus-circle", 12.0)
+                    icon_button(palette, SharedString::from(format!("new-space-out-{index}")), "minus-circle", 13.0)
                         .tip(palette, "Leave this folder out")
                         .on_click(act(GrottoAct::NewSpaceLeaveOut(path.clone()), cx)),
                 ),
@@ -1517,7 +1517,7 @@ fn message_row(shell: &Shell, message: &Message, continued: bool, cx: &mut Conte
                 .text_size(pt(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(palette.orange())
-                .child(icon("pin-fill").size(pt(10.0)).text_color(palette.orange()))
+                .child(icon("pin-fill").size(pt(12.0)).text_color(palette.orange()))
                 .child("Pinned"),
         );
     }
@@ -1741,7 +1741,7 @@ fn stash_page(shell: &Shell, window: &Window, cx: &mut Context<Shell>) -> Div {
                 .bg(palette.primary(0.05))
                 .border_1()
                 .border_color(palette.primary(0.1))
-                .child(icon("search").size(pt(11.0)).text_color(palette.secondary()))
+                .child(icon("search").size(pt(13.0)).text_color(palette.secondary()))
                 .child(div().flex_1().min_w_0().text_size(pt(12.5)).child(input.clone()))
                 .when(!view.query_text.is_empty(), |this| {
                     let input = input.clone();
@@ -2175,7 +2175,7 @@ fn spaces_page(shell: &Shell, window: &Window, cx: &mut Context<Shell>) -> Div {
                             .child(branch.unwrap_or_else(|| abbreviated(folder))),
                     )
                     .child(
-                        icon_button(palette, SharedString::from(format!("space-reveal-{id}-{index}")), "search", 11.0)
+                        icon_button(palette, SharedString::from(format!("space-reveal-{id}-{index}")), "search", 13.0)
                             .size(pt(20.0))
                             .tip(palette, "Reveal in Finder")
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -2203,7 +2203,7 @@ fn spaces_page(shell: &Shell, window: &Window, cx: &mut Context<Shell>) -> Div {
                         .gap(pt(8.0))
                         .child(icon("cave").size(pt(16.0)).text_color(palette.accent))
                         .child(name)
-                        .when(space.pinned, |this| this.child(icon("pin-fill").size(pt(11.0)).text_color(palette.secondary())))
+                        .when(space.pinned, |this| this.child(icon("pin-fill").size(pt(13.0)).text_color(palette.secondary())))
                         .child(
                             icon_button(palette, SharedString::from(format!("space-more-{id}")), "more", 14.0)
                                 .tip(palette, "More actions")
@@ -2309,7 +2309,7 @@ pub(crate) fn menu_bar_section(shell: &Shell, cx: &mut Context<Shell>) -> AnyEle
                         .text_size(pt(12.5))
                         .child(note.clone()),
                 )
-                .child(icon_button(palette, "bar-grotto-keep", "send", 12.0).tip(palette, "Keep it in the stash").on_click(cx.listener(
+                .child(icon_button(palette, "bar-grotto-keep", "send", 13.0).tip(palette, "Keep it in the stash").on_click(cx.listener(
                     move |this, _, _, cx| {
                         let text = keep.read(cx).text().to_string();
                         keep.update(cx, |input, cx| input.set_text("", cx));

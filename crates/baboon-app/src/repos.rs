@@ -158,7 +158,7 @@ fn quiet_button(palette: &Palette, id: impl Into<SharedString>, glyph: &'static 
         .text_color(palette.accent)
         .cursor_pointer()
         .hover(|style| style.bg(palette.primary(0.08)))
-        .child(icon(glyph).size(pt(11.0)).text_color(palette.accent))
+        .child(icon(glyph).size(pt(13.0)).text_color(palette.accent))
         .child(title)
 }
 
@@ -201,7 +201,7 @@ pub(crate) fn worktree_row(shell: &Shell, worktree: &Worktree, show_repo: bool, 
         name = name.child(div().flex_none().text_size(pt(11.0)).text_color(palette.orange()).child("prunable"));
     }
     if worktree.is_locked {
-        name = name.child(icon("lock").size(pt(10.0)).text_color(palette.secondary()));
+        name = name.child(icon("lock").size(pt(12.0)).text_color(palette.secondary()));
     }
     let mut trailing = div().flex().flex_none().items_center().gap(pt(8.0));
     let live = snapshot.live_summary([path.as_str()]);

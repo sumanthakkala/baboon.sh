@@ -334,7 +334,7 @@ pub fn banner(shell: &Shell, cx: &mut Context<Shell>) -> Option<Div> {
                         .on_click(cx.listener(|this, _, window, cx| this.run(Act::Update(UpdateAct::Show), window, cx))),
                 )
                 .child(
-                    icon_button(palette, "update-banner-close", "x", 11.0)
+                    icon_button(palette, "update-banner-close", "x", 13.0)
                         .tip(palette, "Hide until the next release")
                         .on_click(cx.listener(|this, _, window, cx| this.run(Act::Update(UpdateAct::DismissBanner), window, cx))),
                 ),

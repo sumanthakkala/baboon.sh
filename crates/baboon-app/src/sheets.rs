@@ -839,7 +839,7 @@ pub(crate) fn step_mark(shell: &Shell, id: impl Into<gpui::ElementId>, look: Ste
             .size(pt(16.0))
             .rounded_full()
             .bg(tint)
-            .child(icon(glyph).size(pt(9.0)).text_color(gpui::white()))
+            .child(icon(glyph).size(pt(11.0)).text_color(gpui::white()))
             .into_any_element()
     };
     match look {
@@ -1263,7 +1263,7 @@ fn new_pod(shell: &Shell, sheet: &NewPod, cx: &mut Context<Shell>) -> AnyElement
                         .gap(pt(5.0))
                         .text_size(pt(11.5))
                         .text_color(palette.secondary())
-                        .child(icon("info").size(pt(11.0)).text_color(palette.secondary()))
+                        .child(icon("info").size(pt(13.0)).text_color(palette.secondary()))
                         .child(
                             div()
                                 .flex_1()
@@ -1394,7 +1394,7 @@ fn delete_pod(shell: &Shell, sheet: &DeletePod, cx: &mut Context<Shell>) -> AnyE
                         .gap(pt(6.0))
                         .text_size(pt(11.5))
                         .text_color(palette.orange())
-                        .child(div().pt(pt(2.0)).child(icon("warning").size(pt(11.0)).text_color(palette.orange())))
+                        .child(div().pt(pt(2.0)).child(icon("warning").size(pt(13.0)).text_color(palette.orange())))
                         .child(div().flex_1().child(words)),
                 );
             }

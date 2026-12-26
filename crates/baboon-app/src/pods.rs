@@ -707,7 +707,7 @@ pub(crate) fn project_section(
                     .text_color(palette.secondary())
                     .cursor_pointer()
                     .hover(|style| style.bg(palette.primary(0.08)))
-                    .child(icon("swap").size(pt(11.0)).text_color(palette.secondary()))
+                    .child(icon("swap").size(pt(13.0)).text_color(palette.secondary()))
                     .child("Switch")
                     .tip(palette, format!("Make {} the selected project", project.name))
                     .on_click(cx.listener(move |this, _, window, cx| this.run(Act::SelectProject(id), window, cx))),
@@ -727,7 +727,7 @@ pub(crate) fn project_section(
                 .text_color(palette.accent)
                 .cursor_pointer()
                 .hover(|style| style.bg(palette.primary(0.08)))
-                .child(icon("plus").size(pt(11.0)).text_color(palette.accent))
+                .child(icon("plus").size(pt(13.0)).text_color(palette.accent))
                 .child(action.title())
                 .on_click(cx.listener(move |this, _, window, cx| this.run(action.act(id, current), window, cx))),
         );
@@ -778,7 +778,7 @@ fn arranged(shell: &Shell, project: &Project, pods: &[Pod], columns: usize, ever
             .items_center()
             .gap(pt(6.0))
             .text_color(palette.secondary())
-            .child(icon(glyph).size(pt(10.0)).text_color(palette.secondary()))
+            .child(icon(glyph).size(pt(12.0)).text_color(palette.secondary()))
             .child(div().text_size(pt(10.5)).font_weight(FontWeight::SEMIBOLD).child(title.to_uppercase()))
             .child(div().text_size(pt(10.5)).tabular().child(count.to_string()))
     };
@@ -846,7 +846,7 @@ pub(crate) fn status_summary(palette: &Palette, status: Option<&WorktreeStatus>)
             .items_center()
             .gap(pt(2.0))
             .text_color(tint)
-            .child(icon(glyph).size(pt(10.0)).text_color(tint))
+            .child(icon(glyph).size(pt(12.0)).text_color(tint))
             .child(count.to_string())
     };
     if status.changed_files > 0 {
@@ -909,7 +909,7 @@ fn member_row(shell: &Shell, pod: &Pod, member: &PodMember, cx: &mut Context<She
         .rounded(pt(5.0))
         .cursor_pointer()
         .hover(|style| style.bg(palette.primary(0.08)))
-        .child(icon("box").size(pt(11.0)).text_color(palette.tertiary()))
+        .child(icon("box").size(pt(13.0)).text_color(palette.tertiary()))
         .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(member.repo_name.clone()))
         .children(crate::badges::window_dot(
             palette,
@@ -992,7 +992,7 @@ fn tile(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
             .flex()
             .items_start()
             .gap(pt(6.0))
-            .when(pod.is_pinned(), |this| this.child(icon("pin-fill").size(pt(10.0)).mt(pt(4.0)).text_color(palette.secondary())))
+            .when(pod.is_pinned(), |this| this.child(icon("pin-fill").size(pt(12.0)).mt(pt(4.0)).text_color(palette.secondary())))
             // An agent in the pod finished or stopped, and has not been looked at since.
             .when(marked, |this| this.child(crate::motion::mark(shell).mt(pt(5.0))))
             .child(div().min_w_0().line_clamp(2).text_size(pt(13.0)).font_weight(FontWeight::BOLD).child(pod.name())),
@@ -1007,7 +1007,7 @@ fn tile(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
                 .gap(pt(5.0))
                 .text_size(pt(12.0))
                 .text_color(palette.orange())
-                .child(icon("warning").size(pt(11.0)).text_color(palette.orange()))
+                .child(icon("warning").size(pt(13.0)).text_color(palette.orange()))
                 .child("Worktrees not found on disk"),
         );
     }
@@ -1025,7 +1025,7 @@ fn tile(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
         .items_center()
         .gap(pt(6.0))
         .text_color(palette.secondary())
-        .child(icon("branch").size(pt(11.0)).text_color(palette.secondary()))
+        .child(icon("branch").size(pt(13.0)).text_color(palette.secondary()))
         .child(
             div()
                 .flex_1()

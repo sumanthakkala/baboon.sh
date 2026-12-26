@@ -556,7 +556,7 @@ fn reviewers(shell: &Shell, people: &People) -> Div {
                 .flex_none()
                 .items_center()
                 .gap(pt(3.0))
-                .child(icon(glyph).size(pt(9.0)).text_color(tint))
+                .child(icon(glyph).size(pt(11.0)).text_color(tint))
                 .children(face(shell, name, baboon_core::avatars::SMALL_POINTS as f32))
                 .child(short),
         );
@@ -643,7 +643,7 @@ fn checks(palette: &Palette, pr: &PullRequest) -> Div {
             } else {
                 ("check-circle", palette.green())
             };
-            line = line.child(icon(glyph).size(pt(11.0)).text_color(tint)).child(format!("{}/{}", summary.passed, summary.total));
+            line = line.child(icon(glyph).size(pt(13.0)).text_color(tint)).child(format!("{}/{}", summary.passed, summary.total));
         }
         // Only the roll-up is known: the word for it.
         Some(summary) if summary.rollup.is_some() => {
@@ -654,7 +654,7 @@ fn checks(palette: &Palette, pr: &PullRequest) -> Div {
             };
             // Squeezed, the mark says it alone: the word would push the comments out of the cell.
             let room = worded(columns_now().checks, pr.mergeable.as_deref() == Some("CONFLICTING"), pr.comments);
-            line = line.child(icon(glyph).size(pt(11.0)).text_color(tint)).when(room, |this| this.child(word));
+            line = line.child(icon(glyph).size(pt(13.0)).text_color(tint)).when(room, |this| this.child(word));
         }
         _ => line = line.child(div().text_color(palette.tertiary()).child("—")),
     }
@@ -663,7 +663,7 @@ fn checks(palette: &Palette, pr: &PullRequest) -> Div {
             div()
                 .id(SharedString::from(format!("pr-conflicts-{}", pr.url)))
                 .flex_none()
-                .child(icon("warning").size(pt(11.0)).text_color(palette.orange()))
+                .child(icon("warning").size(pt(13.0)).text_color(palette.orange()))
                 .tip(palette, "The branch conflicts with its base"),
         );
     }
@@ -673,7 +673,7 @@ fn checks(palette: &Palette, pr: &PullRequest) -> Div {
                 .flex()
                 .items_center()
                 .gap(pt(2.0))
-                .child(icon("bubble").size(pt(10.0)).text_color(palette.tertiary()))
+                .child(icon("bubble").size(pt(12.0)).text_color(palette.tertiary()))
                 .child(pr.comments.to_string()),
         );
     }
@@ -753,7 +753,7 @@ fn row(shell: &Shell, row: &PullRow, all_projects: bool, place_in: Place, cx: &m
                 .text_size(pt(11.0))
                 .text_color(palette.secondary())
                 .when(!branch.is_empty(), |this| {
-                    this.child(icon("branch").size(pt(10.0)).text_color(palette.secondary()))
+                    this.child(icon("branch").size(pt(12.0)).text_color(palette.secondary()))
                         .child(div().truncate().font_family("Menlo").child(branch.clone()))
                 })
                 .when(branch.is_empty(), |this| this.child(" ")),
@@ -790,7 +790,7 @@ fn row(shell: &Shell, row: &PullRow, all_projects: bool, place_in: Place, cx: &m
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(palette.accent)
             .cursor_pointer()
-            .child(icon("grid").size(pt(10.0)).text_color(palette.accent))
+            .child(icon("grid").size(pt(12.0)).text_color(palette.accent))
             .child(div().truncate().child(pod.name().to_string()))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
@@ -828,7 +828,7 @@ fn row(shell: &Shell, row: &PullRow, all_projects: bool, place_in: Place, cx: &m
                 .gap(pt(4.0))
                 .text_size(pt(12.5))
                 .children(project.map(|project| div().flex_none().text_color(palette.secondary()).child(project)))
-                .child(icon("box").size(pt(10.0)).text_color(palette.secondary()))
+                .child(icon("box").size(pt(12.0)).text_color(palette.secondary()))
                 .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(entry.repo_name.clone())),
         )
         .child(div().flex().items_center().gap(pt(5.0)).min_w_0().child(place).children(agent_pulse(shell, entry)));
@@ -935,7 +935,7 @@ fn review_button(palette: &Palette, entry: &baboon_core::board::Entry, group: &S
             .text_color(ink)
             .cursor_pointer()
             .hover(move |style| style.bg(hovered))
-            .child(icon("sparkle-search").size(pt(10.0)).text_color(ink))
+            .child(icon("sparkle-search").size(pt(12.0)).text_color(ink))
             .when(width >= ACTIONS, |this| this.child("Review"))
             .tip(
                 palette,
@@ -965,7 +965,7 @@ fn links(palette: &Palette, entry: &baboon_core::board::Entry, group: &SharedStr
         .flex()
         .items_center()
         .child(shown_on_hover(
-            crate::controls::icon_button(palette, format!("pull-link-{}", entry.id()), "link", 12.0)
+            crate::controls::icon_button(palette, format!("pull-link-{}", entry.id()), "link", 13.0)
                 .tip(palette, "Copy the pull request's link")
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
@@ -974,7 +974,7 @@ fn links(palette: &Palette, entry: &baboon_core::board::Entry, group: &SharedStr
             group,
         ))
         .child(shown_on_hover(
-            crate::controls::icon_button(palette, format!("pull-open-{}", entry.id()), "globe", 12.0)
+            crate::controls::icon_button(palette, format!("pull-open-{}", entry.id()), "globe", 13.0)
                 .tip(palette, "Open on GitHub")
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();

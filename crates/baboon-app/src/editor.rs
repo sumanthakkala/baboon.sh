@@ -751,7 +751,7 @@ impl Editor {
                 .rounded(pt(5.0))
                 .cursor_pointer()
                 .hover(move |style| style.bg(colors.line))
-                .child(crate::icons::icon(glyph).size(pt(11.0)).text_color(colors.quiet))
+                .child(crate::icons::icon(glyph).size(pt(13.0)).text_color(colors.quiet))
         };
         let field = |input: Entity<TextInput>| {
             div()
@@ -790,7 +790,7 @@ impl Editor {
                 .w_full()
                 .h(pt(30.0))
                 .pb(pt(2.0))
-                .child(crate::icons::icon("brush").size(pt(11.0)).text_color(colors.quiet))
+                .child(crate::icons::icon("brush").size(pt(13.0)).text_color(colors.quiet))
                 .child(field(input))
                 .child(word("replace-one", "Replace").on_click(cx.listener(|editor, _, window, cx| editor.replace_one(window, cx))))
                 .child(word("replace-all", "All (⌥⌘↩)").on_click(cx.listener(|editor, _, window, cx| editor.replace_all(window, cx))))
@@ -802,7 +802,7 @@ impl Editor {
             .gap(pt(6.0))
             .w_full()
             .h(pt(32.0))
-            .child(crate::icons::icon("search").size(pt(11.0)).text_color(colors.quiet))
+            .child(crate::icons::icon("search").size(pt(13.0)).text_color(colors.quiet))
             .child(
                 div()
                     .flex()

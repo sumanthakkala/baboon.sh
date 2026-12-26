@@ -1,8 +1,8 @@
 //! The Pulse Deck: clocks, the Mac's readings with their recent history, thermals, fans, Keep
 //! Awake, the network and what room is left.
 //!
-//! Off by default, and nothing of it exists until it is switched on: the deck's reader thread
-//! is made when the page is first shown. Readings are taken off the window's thread by the
+//! Nothing of it runs until it is looked at: the deck's reader thread is made when the page is
+//! first shown. Readings are taken off the window's thread by the
 //! deck (`baboon_core::pulse::deck::Deck`), only while the page is showing, and the page is
 //! redrawn only when the deck's revision moves. Clock ticks and sensor values never go into
 //! the engine's snapshot.
@@ -656,7 +656,7 @@ pub fn bar_readings(shell: &Shell, stats: &[Stat], shown: usize, cx: &mut Contex
                 .flex_none()
                 .items_center()
                 .gap(pt(3.0))
-                .child(icon(bar_glyph(*stat)).size(pt(11.0)).text_color(level_colour(palette, level).unwrap_or(palette.secondary())))
+                .child(icon(bar_glyph(*stat)).size(pt(13.0)).text_color(level_colour(palette, level).unwrap_or(palette.secondary())))
                 .child(
                     div()
                         .text_size(pt(12.0))
@@ -808,7 +808,7 @@ fn batteries_card(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                     .flex()
                     .items_center()
                     .gap(pt(5.0))
-                    .child(icon("warning").size(pt(11.5)).text_color(palette.secondary()))
+                    .child(icon("warning").size(pt(13.0)).text_color(palette.secondary()))
                     .child(note(palette, "Bluetooth is off.")),
             )
         }
@@ -939,7 +939,7 @@ fn metric(
                 .text_size(pt(10.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(palette.tertiary())
-                .child(icon(glyph).size(pt(11.0)).text_color(palette.tertiary()))
+                .child(icon(glyph).size(pt(13.0)).text_color(palette.tertiary()))
                 .child(title)
                 .child(div().flex_1())
                 .children(standing.map(|colour| div().size(pt(7.0)).rounded_full().bg(colour))),
@@ -1698,7 +1698,7 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             .child(batteries_card(shell, cx)),
     );
     body =
-        body.child(div().flex().items_center().gap(pt(6.0)).child(icon("pulse").size(pt(11.0)).text_color(palette.secondary())).child(
+        body.child(div().flex().items_center().gap(pt(6.0)).child(icon("pulse").size(pt(13.0)).text_color(palette.secondary())).child(
             note(palette, "Readings pause when this page is hidden. Manual fan control ends when Baboon.sh quits or your Mac sleeps."),
         ));
     div().size_full().child(div().id("pulse-scroll").size_full().overflow_y_scroll().child(body))

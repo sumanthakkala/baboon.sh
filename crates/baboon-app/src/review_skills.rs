@@ -307,7 +307,7 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
                 this.child(div().flex_none().text_size(pt(10.5)).text_color(palette.tertiary()).child("last used"))
             })
             .child(
-                icon_button(palette, SharedString::from(format!("skills-out-{index}")), "minus", 11.0)
+                icon_button(palette, SharedString::from(format!("skills-out-{index}")), "minus", 13.0)
                     .tip(palette, "Take it out of the Review menu")
                     .on_click(act(cx, SkillsAct::Choose { id: skill.id.clone(), on: false })),
             );
@@ -346,7 +346,7 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
             icon: None,
             selected: sheet.provider == provider,
         };
-        let mark = crate::workbench::sidebar::provider_mark(provider, 12.0).into_any_element();
+        let mark = crate::workbench::sidebar::provider_mark(provider, 13.0).into_any_element();
         providers = providers.child(segment_led(palette, &one, false, 22.0, Some(mark)).on_click(act(cx, SkillsAct::Provider(provider))));
     }
     let mut found = div().flex().flex_col().gap(pt(8.0)).child(

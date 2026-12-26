@@ -782,7 +782,7 @@ fn backup_body(palette: &Palette, sheet: &BackupSheet, backup: &Backup, cx: &mut
                 .pl(pt(24.0))
                 .text_size(pt(12.0))
                 .text_color(palette.orange())
-                .child(icon("warning").size(pt(11.0)).text_color(palette.orange()))
+                .child(icon("warning").size(pt(13.0)).text_color(palette.orange()))
                 .child("Anyone with the file can read it."),
         );
     }
@@ -804,7 +804,7 @@ fn check_row(palette: &Palette, check: &Check, cx: &mut Context<Shell>) -> Div {
         .size(pt(16.0))
         .rounded_full()
         .bg(tint)
-        .child(icon(glyph).size(pt(9.0)).text_color(gpui::white()));
+        .child(icon(glyph).size(pt(11.0)).text_color(gpui::white()));
     let mut blocked: Vec<&str> = check.blocks.iter().map(|section| section.title()).collect();
     blocked.sort_unstable();
     div()

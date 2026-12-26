@@ -341,7 +341,7 @@ pub fn settings_pane(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let refused = limits_error.map(|error| {
         forms::line()
             .text_color(palette.orange())
-            .child(icon("warning").size(pt(11.0)).text_color(palette.orange()))
+            .child(icon("warning").size(pt(13.0)).text_color(palette.orange()))
             .child(div().flex_1().min_w_0().child(error))
     });
     let rescan = pill_button(palette, "burn-setting-rescan", None, if scanning { "Scanning…" } else { "Rescan Now" }, false)
@@ -1663,7 +1663,7 @@ pub(crate) fn menu_bar_section(shell: &Shell, cx: &mut Context<Shell>) -> AnyEle
     let rescan = if view.scanning {
         div().flex_none().text_size(pt(11.0)).text_color(palette.tertiary()).child("Reading logs…").into_any_element()
     } else {
-        icon_button(palette, "bar-burn-rescan", "refresh", 12.0)
+        icon_button(palette, "bar-burn-rescan", "refresh", 13.0)
             .tip(palette, "Re-read every provider's logs")
             .on_click(click(Act::Burn(BurnAct::Rescan), cx))
             .into_any_element()

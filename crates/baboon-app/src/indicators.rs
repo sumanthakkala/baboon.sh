@@ -433,7 +433,7 @@ fn spend_account(palette: &Palette, spend: &SessionSpend, session: Option<&Sessi
                 .text_size(pt(12.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(palette.accent)
-                .child(icon("crown").size(pt(11.0)).text_color(palette.accent))
+                .child(icon("crown").size(pt(13.0)).text_color(palette.accent))
                 .child(rank.title()),
         );
     }
@@ -497,7 +497,7 @@ fn spend_account(palette: &Palette, spend: &SessionSpend, session: Option<&Sessi
                             .items_center()
                             .gap(pt(6.0))
                             .text_size(pt(12.0))
-                            .child(provider_mark(entry.provider, 12.0))
+                            .child(provider_mark(entry.provider, 13.0))
                             .child(entry.provider.title())
                             .child(div().text_color(palette.tertiary()).child(format!("· {}", sessions(entry.sessions))))
                             .child(div().flex_1())
@@ -724,7 +724,7 @@ fn context_account(palette: &Palette, session: &Session, turns: Option<&[baboon_
                 .items_center()
                 .gap(pt(6.0))
                 .text_size(pt(12.0))
-                .child(icon("compact").size(pt(11.0)).text_color(tint))
+                .child(icon("compact").size(pt(13.0)).text_color(tint))
                 .child(format!("{times}{last}")),
         );
         if let Some(record) = &session.last_compaction_record {
