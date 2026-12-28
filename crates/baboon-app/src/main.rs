@@ -65,6 +65,7 @@ fn main() {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
     // A backup reads these two folders and a restore writes into them.
     let (backup_home, backup_data, arrival_home) = (home.clone(), dir.clone(), home.clone());
+    let signature_seen = dir.join("accessibility-signature.txt");
     let scanner = baboon_core::sessions::Scanner::new(home, Some(dir.join("session-ties.json")));
     let mut api = Api::with_scanner(engine, scanner)
         .with_secrets(Box::new(baboon_core::secrets::Keychain::login(baboon_core::secrets::SERVICE)))
@@ -150,10 +151,21 @@ fn main() {
                 shell.login_item = baboon_app::login_item_native::for_this_app();
                 // Reset & Grant Again: macOS forgets what it holds for this identifier (an
                 // older build's signature), then System Settings opens for the new grant.
-                shell.accessibility_reset = Some(std::sync::Arc::new(|| {
+                let bundle = std::env::current_exe().ok().and_then(|exe| baboon_core::update::bundle_of(&exe));
+                if let Some(bundle) = bundle.clone() {
+                    // An older build's grant is found by itself too, once for each signature.
+                    cx.background_executor()
+                        .spawn(async move {
+                            let trusted = baboon_core::ax::is_trusted();
+                            baboon_core::grant::clear_stale(&bundle, &signature_seen, trusted, baboon_core::grant::forget);
+                        })
+                        .detach();
+                }
+                shell.accessibility_reset = Some(std::sync::Arc::new(move || {
                     let wait = std::time::Duration::from_secs(20);
-                    let _ =
-                        baboon_core::shell::run("/usr/bin/tccutil", &["reset", "Accessibility", baboon_ipc::BUNDLE_IDENTIFIER], None, wait);
+                    if let Some(identifier) = bundle.as_deref().and_then(baboon_core::grant::identifier) {
+                        baboon_core::grant::forget(&identifier);
+                    }
                     // Asked again with the system's own prompt, as a fresh grant is.
                     baboon_core::ax::ask_trust();
                     let settings = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";

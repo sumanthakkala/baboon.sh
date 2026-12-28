@@ -424,7 +424,7 @@ dependencies = [
 
 [[package]]
 name = "baboon-app"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "alacritty_terminal",
  "baboon-core",
@@ -449,14 +449,14 @@ dependencies = [
 
 [[package]]
 name = "baboon-art"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "tiny-skia",
 ]
 
 [[package]]
 name = "baboon-cli"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "baboon-ipc",
  "serde_json",
@@ -464,7 +464,7 @@ dependencies = [
 
 [[package]]
 name = "baboon-core"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "cc",
  "libc",
@@ -478,14 +478,14 @@ dependencies = [
 
 [[package]]
 name = "baboon-fan-helper"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "baboon-core",
 ]
 
 [[package]]
 name = "baboon-ipc"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "libc",
  "serde_json",
@@ -493,7 +493,7 @@ dependencies = [
 
 [[package]]
 name = "baboon-server"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "baboon-core",
  "baboon-ipc",

@@ -857,6 +857,11 @@ fn the_accessibility_banner_resets_an_older_builds_grant_once_per_click() {
     window.run(baboon_app::Act::ResetAccessibility);
     window.until("the reset to end", |shell| !shell.resetting_accessibility);
     assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+    // Settings has the same way out, for a Mac without Cursor.
+    window.run(baboon_app::Act::Settings(baboon_app::settings::SettingsAct::Open(Some(baboon_core::settings_catalog::Tab::DockedApps))));
+    window.settle();
+    window.picture("accessibility-settings");
+    window.run(baboon_app::Act::Settings(baboon_app::settings::SettingsAct::Close));
     // With nothing to run (every test but this one) the click is nothing at all.
     window.update(|shell, _| shell.accessibility_reset = None);
     window.run(baboon_app::Act::ResetAccessibility);

@@ -13,8 +13,6 @@ use std::time::{Duration, Instant};
 pub mod mcp;
 
 pub const APP_NAME: &str = "Baboon.sh";
-/// The app's bundle identifier, the same as in `resources/Info.plist`.
-pub const BUNDLE_IDENTIFIER: &str = "sh.baboon.app.rust";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The data folder's name under Application Support. Fixed: renaming it would

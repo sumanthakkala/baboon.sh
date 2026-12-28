@@ -776,8 +776,25 @@ fn accessibility(shell: &Shell, what_for: &str, cx: &mut Context<Shell>) -> Div 
             pill_button(palette, "settings-accessibility", None, "Request…", true)
                 .on_click(cx.listener(|this, _, window, cx| this.run(Act::RequestAccessibility, window, cx))),
         )
+        .child(
+            pill_button(
+                palette,
+                "settings-accessibility-reset",
+                None,
+                if shell.resetting_accessibility { "Resetting…" } else { "Reset & Grant Again" },
+                false,
+            )
+            .when(shell.resetting_accessibility, |this| this.opacity(0.5))
+            .on_click(cx.listener(|this, _, window, cx| this.run(Act::ResetAccessibility, window, cx))),
+        )
     });
-    forms::section(palette, Some("Permission"), vec![row.into_any_element()]).child(forms::footer(palette, &format!("{what_for}.")))
+    let mut about = format!("{what_for}.");
+    if !granted {
+        about.push_str(
+            " If System Settings already shows Baboon.sh switched on, that switch is for an older build: use Reset & Grant Again.",
+        );
+    }
+    forms::section(palette, Some("Permission"), vec![row.into_any_element()]).child(forms::footer(palette, &about))
 }
 
 fn row(shell: &Shell, index: usize, row: Row, cx: &mut Context<Shell>) -> AnyElement {

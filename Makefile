@@ -28,7 +28,6 @@ install: build ## Copy the app into /Applications (quits a running copy first; r
 	cp -R "$(APP)" /Applications/
 	@$(LSREGISTER) -u "$(CURDIR)/$(APP)" >/dev/null 2>&1 || true
 	@$(LSREGISTER) -f "/Applications/Baboon.sh.app" >/dev/null 2>&1 || true
-	@./scripts/post-install.sh
 	@echo "Installed to /Applications/Baboon.sh.app"
 
 cert: ## One-time: create a local signing identity so Accessibility survives rebuilds

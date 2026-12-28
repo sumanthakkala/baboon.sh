@@ -467,7 +467,7 @@ pub(crate) fn is_writable(folder: &Path) -> bool {
     unsafe { libc::access(path.as_ptr(), libc::W_OK) == 0 }
 }
 
-fn designated_requirement(app: &Path) -> Option<String> {
+pub(crate) fn designated_requirement(app: &Path) -> Option<String> {
     let result = tool("/usr/bin/codesign", &["-d", "-r-", &app.to_string_lossy()], 20).ok()?;
     requirement_in(&result.output())
 }

@@ -29,6 +29,7 @@ pub mod files;
 pub mod find;
 pub mod git;
 pub mod github;
+pub mod grant;
 pub mod hang_watchdog;
 pub mod headroom;
 pub mod history;

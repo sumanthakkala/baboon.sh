@@ -3,6 +3,13 @@
 Versions follow [semantic versioning](https://semver.org). Before 1.0, a minor version may change
 how something works; the state file from an earlier version is always read.
 
+## 0.9.1
+
+- **Accessibility that looks on but does not work.** macOS holds the permission to the exact build
+  it was given to, so after moving from an older or self-built copy the switch showed as on while
+  the app was refused. The app now finds this when it starts and clears the old entry, once; a
+  permission that works is never touched. Settings has **Reset & Grant Again** as well.
+
 ## 0.9.0
 
 The first public release.
