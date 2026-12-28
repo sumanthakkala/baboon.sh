@@ -4,7 +4,7 @@ use baboon_app::{Shell, Snapshot, Store};
 use baboon_core::Engine;
 use baboon_server::{api::Api, server::Server};
 use futures::StreamExt;
-use gpui::{point, prelude::*, px, size, App, Bounds, TitlebarOptions, WindowBounds, WindowOptions};
+use gpui::{point, prelude::*, px, App, TitlebarOptions, WindowOptions};
 use std::sync::{Arc, Mutex};
 
 /// A file of the repository this was built from, for a debug build run from its build folder. A
@@ -65,6 +65,7 @@ fn main() {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
     // A backup reads these two folders and a restore writes into them.
     let (backup_home, backup_data, arrival_home) = (home.clone(), dir.clone(), home.clone());
+    let window_place = dir.join(baboon_app::window_place::FILE);
     let signature_seen = dir.join("accessibility-signature.txt");
     let scanner = baboon_core::sessions::Scanner::new(home, Some(dir.join("session-ties.json")));
     let mut api = Api::with_scanner(engine, scanner)
@@ -105,15 +106,17 @@ fn main() {
             }
         })
         .detach();
-        let bounds = Bounds::centered(None, size(px(1320.0), px(860.0)), cx);
+        // The size and place it was left at, on the display it was on.
+        let (window_bounds, display_id) = baboon_app::window_place::opening(&window_place, cx);
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(window_bounds),
+            display_id,
             titlebar: Some(TitlebarOptions {
                 title: Some("Baboon.sh".into()),
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(14.0), px(14.0))),
             }),
-            window_min_size: Some(size(px(720.0), px(480.0))),
+            window_min_size: Some(baboon_app::window_place::SMALLEST),
             ..Default::default()
         };
         let opened = cx.open_window(options, move |window, cx| {
@@ -128,6 +131,7 @@ fn main() {
                 shell.motion.runs = true;
                 shell.motion.reduce = baboon_core::system::reduce_motion();
                 baboon_app::app_menu::watch_close(window, cx);
+                baboon_app::window_place::watch(window_place, window, cx);
                 shell.burn.limits_api = Some(baboon_core::claude_limits::API.to_string());
                 shell.routines.places = baboon_core::skills::Places::real();
                 shell.backup_setup = Some(baboon_app::backup_sheets::Setup {

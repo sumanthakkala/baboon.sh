@@ -832,6 +832,88 @@ fn badged(theme: &str) -> Snapshot {
     snapshot
 }
 
+/// The window's size is kept a moment after it changes, with nothing said to the app about
+/// quitting, and is what the next window opens with.
+#[test]
+fn the_window_opens_at_the_size_it_was_left_at() {
+    use baboon_app::window_place::{opening, watch, Place, STILL};
+    let folder = std::env::temp_dir().join(format!("baboon-window-place-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join(baboon_app::window_place::FILE);
+    let mut window = Driven::open(1200.0, 800.0, busy("cursor-dark"), |_| {});
+    let first = window.cx.update(|cx| opening(&path, cx).0.get_bounds().size);
+    assert_eq!(first, size(px(1320.0), px(860.0)), "nothing kept yet");
+    let kept = path.clone();
+    window.window.update(&mut window.cx, |_, window, cx| watch(kept, window, cx)).unwrap();
+    for width in [1000.0, 1050.0, 1111.0] {
+        gpui::AnyWindowHandle::from(window.window)
+            .update(&mut window.cx, |_, window, cx| {
+                window.resize(size(px(width), px(777.0)));
+                window.bounds_changed(cx);
+            })
+            .unwrap();
+    }
+    window.settle();
+    assert!(!path.exists(), "a drag is not a write at every step");
+    window.cx.advance_clock(STILL);
+    window.settle();
+    assert_eq!(Place::load(&path).map(|place| place.bounds.size), Some(size(px(1111.0), px(777.0))));
+    let next = window.cx.update(|cx| opening(&path, cx).0.get_bounds().size);
+    assert_eq!(next, size(px(1111.0), px(777.0)));
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// A page's tab answers over the bar's whole height and right up to the next tab, not only on
+/// the pill that is drawn.
+#[test]
+fn a_tab_in_the_top_bar_is_as_tall_as_the_bar() {
+    use baboon_app::topbar::{HEIGHT, PILL};
+    let mut window = Driven::open(1400.0, 880.0, fixture("ember", ProjectScope::Current), |_| {});
+    let pill = |window: &mut Driven, view| {
+        window.run(baboon_app::Act::ShowMainView(view));
+        window.read(|shell| shell.motion.slide_drawn("switcher")).expect("the capsule is drawn")
+    };
+    let repos = pill(&mut window, MainView::Repos);
+    let pods = pill(&mut window, MainView::Pods);
+    assert_eq!(f32::from(repos.size.height), PILL);
+    // Pods showing, the next pill starts 4 points after its own: 3 is in the gap, the next tab's.
+    let next = f32::from(pods.right());
+    for (x, y) in [(next + 3.0, HEIGHT / 2.0), (next + 12.0, 1.0), (next + 12.0, HEIGHT - 1.0)] {
+        window.run(baboon_app::Act::ShowMainView(MainView::Pods));
+        window.click(x, y);
+        assert_eq!(window.read(|shell| shell.selection.main_view), MainView::Repos, "{x} {y}");
+    }
+    let burn = pill(&mut window, MainView::SiliconBurn);
+    window.run(baboon_app::Act::ShowMainView(MainView::Repos));
+    window.hover(f32::from(burn.center().x), 3.0);
+    window.picture("topbar-ember");
+}
+
+/// Settings sends a notification to try them out, a new banner at every click, even with the
+/// agents' own switched off; a click on it goes nowhere.
+#[test]
+fn a_test_notification_is_sent_from_settings() {
+    use baboon_app::settings::{titles, SettingsAct};
+    use baboon_core::settings_catalog::Tab;
+    let notes = std::rc::Rc::new(baboon_app::notify::Recording::default());
+    let installed = notes.clone();
+    let mut window = Driven::open(1400.0, 880.0, badged("cursor-dark"), |_| {});
+    window.update(move |shell, _| shell.notifier = installed);
+    window.run(baboon_app::Act::Settings(SettingsAct::Open(Some(Tab::Notifications))));
+    window.settle();
+    window.picture("settings-notifications");
+    assert!(window.read(|shell| titles(shell, Tab::Notifications)).contains(&"Send a Test Notification".to_string()));
+    for sent in 1..=2 {
+        window.run(baboon_app::Act::Settings(SettingsAct::TestNotification));
+        assert_eq!((notes.posted.borrow().len(), notes.withdrawn.borrow().len()), (sent, sent));
+    }
+    assert_eq!(notes.posted.borrow()[0].id, baboon_app::notify::TEST_ID);
+    let showing = window.read(|shell| shell.selection.main_view);
+    notes.clicked.borrow_mut().push(baboon_app::notify::Click { id: baboon_app::notify::TEST_ID.into(), run_now: false });
+    window.window.update(&mut window.cx, |shell, window, cx| shell.take_note_clicks(window, cx)).unwrap();
+    assert_eq!(window.read(|shell| shell.selection.main_view), showing);
+}
+
 /// Without Accessibility the Pods page says so, and Reset & Grant Again runs the reset off the
 /// window's thread, never twice at once. Under test the reset is a counter.
 #[test]
@@ -9567,6 +9649,15 @@ fn a_menu_on_screen_shows_its_entries_and_a_click_runs_one() {
     window.click(x + 200.0, more_y);
     assert_eq!(copied(&mut window).as_deref(), Some("inner"));
     assert!(window.read(|shell| shell.menu.is_none()));
+
+    // Against the window's right edge it opens on the left, clear of the menu it belongs to.
+    let shown = items.clone();
+    window.update(move |shell, cx| shell.open_menu(gpui::point(px(1190.0), px(200.0)), shown, cx));
+    window.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("nothing".into())));
+    window.click(1100.0, more_y);
+    window.picture("menu-submenu-left");
+    window.click(900.0, more_y);
+    assert_eq!(copied(&mut window).as_deref(), Some("inner"));
 
     open(&mut window);
     click(&mut window, delete_y);

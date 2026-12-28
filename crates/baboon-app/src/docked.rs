@@ -839,17 +839,27 @@ fn tile(shell: &Shell, app: &Entry, cx: &mut Context<Shell>) -> AnyElement {
         .rounded_full()
         .border_1()
         .border_color(if showing { selection_edge(palette) } else { gpui::transparent_black() })
-        .map(|this| if showing { this.bg(selection(palette)) } else { this.hover(|style| style.bg(palette.primary(0.07))) })
+        .map(|this| {
+            if showing {
+                this.bg(selection(palette))
+            } else {
+                this.group_hover(SharedString::from(format!("docked-tile-{id}")), |style| style.bg(palette.primary(0.1)))
+            }
+        })
         .child(app_face(shell, app, TILE_ICON));
     let tile = div()
         .id(SharedString::from(format!("docked-tile-{id}")))
+        .group(SharedString::from(format!("docked-tile-{id}")))
         .relative()
         .flex()
         .flex_col()
         .flex_none()
         .items_center()
+        .justify_center()
         .gap(pt(2.0))
-        .w(pt(64.0))
+        .w(pt(70.0))
+        // The row's whole height is the target.
+        .h(pt(ROW))
         .cursor_pointer()
         .child(probe)
         .child(face)
@@ -996,44 +1006,51 @@ pub fn bar_apps(shell: &Shell, cx: &mut Context<Shell>) -> Option<Div> {
         return None;
     }
     let on_page = shell.selection.workbench.is_none() && shell.selection.main_view == MainView::DockedApps;
-    let mut row = div().flex().flex_none().items_center().pl(pt(2.0));
+    let mut row = div().flex().flex_none().items_center();
+    let (lit, rim) = crate::controls::bar_hover(palette);
+    let (shown, shown_rim) = crate::controls::bar_selection(palette);
     for app in apps {
         let id = app.id().to_string();
         let showing = on_page && view.settings.showing().iter().any(|entry| entry.id() == id);
         let running = view.running.contains(&id);
         let face = match shell.app_icons.image(&app.path) {
-            Some(image) => gpui::img(image).flex_none().size(pt(18.0)).into_any_element(),
-            None => letter_face(palette, &app.name, 18.0).into_any_element(),
+            Some(image) => gpui::img(image).flex_none().size(pt(21.0)).into_any_element(),
+            None => letter_face(palette, &app.name, 21.0).into_any_element(),
         };
         let (open, menu) = (id.clone(), id.clone());
         row = row.child(crate::first_click::launcher(
             shell,
             div()
                 .id(SharedString::from(format!("docked-bar-{id}")))
+                .group(SharedString::from(format!("docked-bar-{id}")))
                 .relative()
                 .flex()
                 .flex_none()
                 .items_center()
                 .justify_center()
                 .w(pt(baboon_core::toolbar::BAR_APP))
-                .h(pt(26.0))
+                .h(pt(crate::topbar::HEIGHT))
                 .cursor_pointer()
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .justify_center()
-                        .size(pt(24.0))
+                        .size(pt(crate::topbar::PILL))
                         .rounded_full()
-                        .when(showing, |this| this.bg(selection(palette)))
-                        .when(!showing, |this| this.hover(|style| style.bg(palette.primary(0.07))))
+                        .border_1()
+                        .border_color(if showing { shown_rim } else { gpui::transparent_black() })
+                        .when(showing, |this| this.bg(shown))
+                        .when(!showing, |this| {
+                            this.group_hover(SharedString::from(format!("docked-bar-{id}")), move |style| style.bg(lit).border_color(rim))
+                        })
                         .child(face),
                 )
                 // The Dock's dot, under the ring: it marks, it takes no click of its own.
                 .child(
                     div()
                         .absolute()
-                        .bottom(pt(-2.0))
+                        .bottom(pt(2.5))
                         .left(pt(baboon_core::toolbar::BAR_APP / 2.0 - 1.5))
                         .size(pt(3.0))
                         .rounded_full()

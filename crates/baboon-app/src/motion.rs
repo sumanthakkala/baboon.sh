@@ -433,14 +433,22 @@ impl Shell {
     }
 }
 
-/// A segmented well whose selection is one travelling capsule. `segments` are its segments in
-/// order, drawing no selected ground of their own; `selected` is the chosen one, if any.
-pub fn sliding_well(shell: &Shell, key: &'static str, well: Div, selected: Option<usize>, segments: Vec<gpui::AnyElement>) -> Div {
+/// A row of segments whose selection is one travelling capsule. `segments` are in order, drawing
+/// no selected ground of their own; `selected` is the chosen one, if any. A segment is the whole
+/// of its target; the capsule stands `inset` inside it.
+pub fn sliding_well(
+    shell: &Shell,
+    key: &'static str,
+    well: Div,
+    inset: gpui::Size<gpui::Rems>,
+    selected: Option<usize>,
+    segments: Vec<gpui::AnyElement>,
+) -> Div {
     let slide = shell.motion.slide(key);
     slide.borrow_mut().asked = selected;
     let (now, moving) = (shell.motion.now(), shell.motion.moving());
     let palette = &shell.palette;
-    let (fill, edge) = (crate::controls::selection(palette), crate::controls::selection_edge(palette));
+    let (fill, edge) = crate::controls::bar_selection(palette);
     let painter = slide.clone();
     well.relative()
         .child(
@@ -458,7 +466,14 @@ pub fn sliding_well(shell: &Shell, key: &'static str, well: Div, selected: Optio
             .size_full(),
         )
         .children(segments)
-        .on_children_prepainted(move |bounds, _, _| slide.borrow_mut().children = bounds)
+        .on_children_prepainted(move |mut bounds, window, _| {
+            let inset = inset.map(|side| side.to_pixels(window.rem_size()));
+            for target in &mut bounds {
+                target.origin += gpui::point(inset.width, inset.height);
+                target.size = target.size - gpui::size(inset.width * 2.0, inset.height * 2.0);
+            }
+            slide.borrow_mut().children = bounds;
+        })
 }
 
 /// The wash of a theme arriving, over the whole window; it takes no clicks.

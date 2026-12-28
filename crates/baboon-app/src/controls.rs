@@ -24,6 +24,18 @@ pub fn selection_edge(palette: &Palette) -> Hsla {
     palette.accent.opacity(0.28)
 }
 
+/// The top bar's pill behind the page showing: the accent, stronger than on the page below since
+/// nothing else marks it, with a rim a little brighter than itself.
+pub fn bar_selection(palette: &Palette) -> (Hsla, Hsla) {
+    let soft = palette.accent.blend(palette.primary(0.18));
+    (soft.opacity(0.33), soft.opacity(0.42))
+}
+
+/// The pill under the pointer on the top bar: clear glass, with none of the accent.
+pub fn bar_hover(palette: &Palette) -> (Hsla, Hsla) {
+    (palette.primary(0.13), palette.primary(0.22))
+}
+
 /// The height of a page's head, and of a sidebar's, so the rules under them meet.
 pub const HEAD: f32 = 62.0;
 

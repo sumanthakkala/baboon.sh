@@ -9,6 +9,18 @@ how something works; the state file from an earlier version is always read.
   it was given to, so after moving from an older or self-built copy the switch showed as on while
   the app was refused. The app now finds this when it starts and clears the old entry, once; a
   permission that works is never touched. Settings has **Reset & Grant Again** as well.
+- **Pods found on disk have readable names.** One that Baboon.sh did not make itself was called by
+  its folder's name, `fix-login-flow`; it is now "Fix Login Flow", or its ticket's title when Linear
+  or Jira is connected. `baboon pod rename` changes a name from the command line.
+- **The window opens where it was left**: its size, its place, its display and full screen, after a
+  quit, an update or a reinstall.
+- **The top bar** has no box around its tabs: the page showing stands on the theme's accent, the one
+  under the pointer on clear glass. Tabs and docked apps answer over the bar's whole height, with no
+  gaps between them, and the docked apps' icons are larger.
+- **A test notification**, in Settings → Notifications. Allowing notifications after refusing them no
+  longer needs the app restarted.
+- **Submenus** no longer show the menu under them through their text, and open to the left when there
+  is no room on the right.
 
 ## 0.9.0
 

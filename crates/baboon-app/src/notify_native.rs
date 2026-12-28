@@ -87,8 +87,9 @@ impl Notifier for Native {
         let known = self.allowed.lock().ok().and_then(|allowed| *allowed);
         match known {
             Some(true) => deliver(&note),
-            Some(false) => {}
-            None => {
+            // Asked again after a no: it may have been allowed in System Settings since, and
+            // macOS answers by itself without another prompt.
+            Some(false) | None => {
                 let allowed = self.allowed.clone();
                 let asked = RcBlock::new(move |granted: Bool, _error: *mut NSError| {
                     let granted = granted.as_bool();

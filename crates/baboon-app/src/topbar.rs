@@ -2,19 +2,21 @@
 //! middle, and on the right the things that act on what you are looking at: filter, zoom,
 //! theme, palette, Settings.
 
-use crate::controls::{icon_button, segmented_well, Segment};
+use crate::controls::{bar_hover, icon_button};
 use crate::icons::icon;
 use crate::menu::MenuItem;
 use crate::page_type::PageType;
 use crate::shell::{Act, Shell};
 use crate::theme::pt;
 use crate::tip::Tipped;
-use baboon_core::toolbar::{Density, Inventory, Layout};
+use baboon_core::toolbar::{Density, Inventory, Layout, TAB_GAP};
 use baboon_core::window::{self as selection, MainView};
 use gpui::{div, prelude::*, px, Context, Div, FontWeight, MouseButton, SharedString, Window};
 
 /// The bar's height in points at actual size.
 pub const HEIGHT: f32 = 44.0;
+/// The pill drawn behind a page's tab or a docked app, in the middle of a target as tall as the bar.
+pub const PILL: f32 = 30.0;
 /// The room the window's own close, minimize and zoom buttons take, which the zoom does not scale.
 pub const TRAFFIC_LIGHTS: f32 = baboon_core::toolbar::TRAFFIC_LIGHTS;
 
@@ -142,7 +144,6 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
         if selected {
             chosen = Some(index);
         }
-        let one = Segment { id: SharedString::from(format!("view-{}", view.raw())), title: view.title().into(), icon: None, selected };
         // Each tab's icon is drawn, and does its thing for a moment when its tab is chosen.
         let ink = if selected { palette.text() } else { palette.secondary() };
         let drawn = crate::glyphs::page_icon(shell, view, selected, ink, baboon_core::toolbar::TAB_GLYPH).into_any_element();
@@ -151,10 +152,24 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
         // Docked Apps is its glyph alone while its apps stand beside it in the bar.
         let folds = folds || (view == MainView::DockedApps && has_bar_apps);
         let help = switcher_help(view, waiting, shell.docked.settings.locked, folds);
-        let mut tab = crate::controls::segment_led(palette, &one, folds, 29.0, Some(drawn))
+        let id = SharedString::from(format!("view-{}", view.raw()));
+        let (lit, rim) = bar_hover(palette);
+        let mut tab = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(pt(5.0))
+            .h(pt(PILL))
             .px(pt(layout.tab_inset(folds)))
+            .rounded_full()
+            .border_1()
+            .border_color(gpui::transparent_black())
             .text_size(pt(13.0))
-            .when(selected, |this| this.bg(gpui::transparent_black()).border_color(gpui::transparent_black()));
+            .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+            .text_color(ink)
+            .when(!selected, |this| this.group_hover(id.clone(), move |style| style.bg(lit).border_color(rim)))
+            .child(div().flex_none().child(drawn))
+            .when(!folds, |this| this.child(view.title()));
         if waiting > 0 {
             tab = if folds {
                 // Folded to its glyph, a dot at its corner says there is something.
@@ -175,8 +190,19 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
                 )
             };
         }
+        // The target is the bar's whole height and meets the next one: only the pill is drawn.
         segments.push(
-            tab.tip(palette, help)
+            div()
+                .id(id.clone())
+                .group(id)
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(pt(HEIGHT))
+                .px(pt(TAB_GAP / 2.0))
+                .cursor_pointer()
+                .child(tab)
+                .tip(palette, help)
                 .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                     this.run(Act::ShowMainView(view), window, cx);
                     // Docked Apps: a double-click locks or unlocks the docked windows — the
@@ -198,8 +224,9 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
                 .into_any_element(),
         );
     }
-    let switcher =
-        crate::motion::sliding_well(shell, "switcher", segmented_well(palette).gap(pt(baboon_core::toolbar::TAB_GAP)), chosen, segments);
+    // No ground behind them all: the tabs stand on the bar itself.
+    let inset = gpui::size(pt(TAB_GAP / 2.0), pt((HEIGHT - PILL) / 2.0));
+    let switcher = crate::motion::sliding_well(shell, "switcher", div().flex().flex_none().items_center(), inset, chosen, segments);
 
     // What acts on the page.
     let mut actions = div().flex().flex_none().items_center().gap(pt(6.0));
@@ -428,7 +455,7 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
                     .when(clocks > 0, |this| this.child(crate::pulse::bar_clocks(shell, &faces[..clocks], cx))),
             ),
         )
-        .child(div().occlude().flex().flex_none().items_center().gap(pt(2.0)).child(switcher).children(bar_apps))
+        .child(div().occlude().flex().flex_none().items_center().child(switcher).children(bar_apps))
         .child(div().flex().flex_1().min_w_0().items_center().justify_end().child(actions.occlude()))
 }
 

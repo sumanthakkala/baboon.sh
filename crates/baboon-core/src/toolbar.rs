@@ -48,8 +48,9 @@ pub struct Inventory {
     pub zoom_percent: String,
 }
 
-/// A docked app's launcher in the bar: its icon, the ring around it and the gap either side.
-pub const BAR_APP: f32 = 30.0;
+/// A docked app's launcher in the bar: its icon, the ring around it and the gap either side, all
+/// of it the target.
+pub const BAR_APP: f32 = 38.0;
 
 /// A page's tab: its drawn glyph's height, the padding at its ends with its title, without it
 /// and where every point counts, and the gap to the next.

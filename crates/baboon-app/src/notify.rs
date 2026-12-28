@@ -76,6 +76,9 @@ impl Notifier for Recording {
     }
 }
 
+/// The one Settings sends to try them out: a click on it is about nothing but the app.
+pub const TEST_ID: &str = "test";
+
 pub fn agent_id(session: &str) -> String {
     format!("agent.{session}")
 }
@@ -95,6 +98,14 @@ impl Shell {
         if let Some((title, body)) = &alert.notification {
             self.notifier.post(Note { id: agent_id(&alert.event.session_id), title: title.clone(), body: body.clone(), run_now: false });
         }
+    }
+
+    /// Settings → Notifications: one to look at, whether or not agents' are switched on.
+    pub(crate) fn notify_test(&self) {
+        // The one before it goes first: put in its place, macOS would show no new banner.
+        self.notifier.withdraw(&[TEST_ID.to_string()]);
+        let body = "This is what one looks like when an agent finishes or stops.".to_string();
+        self.notifier.post(Note { id: TEST_ID.into(), title: "Notifications work".into(), body, run_now: false });
     }
 
     /// The sessions the user has now seen: their notifications are taken back.

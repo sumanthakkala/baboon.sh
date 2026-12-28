@@ -4,7 +4,10 @@
 use crate::icons::icon;
 use crate::shell::{Act, Shell};
 use crate::theme::{pt, Palette};
-use gpui::{anchored, deferred, div, prelude::*, AnyElement, Context, FontWeight, MouseButton, Pixels, Point, SharedString};
+use gpui::{
+    anchored, deferred, div, prelude::*, AnyElement, App, Bounds, Context, Element, FontWeight, GlobalElementId, InspectorElementId,
+    LayoutId, MouseButton, Pixels, Point, SharedString, Size, Style, Window,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum MenuItem {
@@ -194,20 +197,85 @@ fn list(
                                 }
                             }),
                         )
-                        .when(shown, |this| {
-                            this.child(
-                                div()
-                                    .absolute()
-                                    .left(gpui::relative(1.0))
-                                    .top(pt(-5.0))
-                                    .child(anchored().snap_to_window().child(list_of(inner, index, palette, cx))),
-                            )
-                        }),
+                        .when(shown, |this| this.child(Beside { list: Some(list_of(inner, index, palette, cx).into_any_element()) })),
                 )
             }
         };
     }
     list
+}
+
+/// Where a submenu goes, given its row, its size and the window's: right of the row, left of it
+/// where the right has no room, and never off the window. `lift` is the list's own padding, so
+/// its first row is level with the row it belongs to.
+fn beside(row: Bounds<Pixels>, list: Size<Pixels>, window: Size<Pixels>, lift: Pixels) -> Point<Pixels> {
+    let zero = gpui::px(0.0);
+    let right = row.right() + lift;
+    let left = row.left() - lift - list.width;
+    // With room on neither side it covers its menu, as far right as it goes.
+    let x = if right + list.width <= window.width || left < zero { right } else { left };
+    let within = |at: Pixels, length: Pixels, room: Pixels| at.min(room - length).max(zero);
+    gpui::point(within(x, list.width, window.width), within(row.top() - lift, list.height, window.height))
+}
+
+/// A submenu, drawn over everything once its row's place is known. As a plain child of its row
+/// it would be under the rows that come after.
+struct Beside {
+    list: Option<AnyElement>,
+}
+
+impl Element for Beside {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    /// The whole of its row, and no room of its own.
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let mut style = Style { position: gpui::Position::Absolute, ..Style::default() };
+        style.inset = gpui::Edges::all(gpui::px(0.0).into());
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        row: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(mut list) = self.list.take() else { return };
+        let size = list.layout_as_root(gpui::AvailableSpace::min_size(), window, cx);
+        let lift = pt(5.0).to_pixels(window.rem_size());
+        let at = beside(row, size, window.viewport_size(), lift);
+        window.defer_draw(list, at, 11, None);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        _: &mut Window,
+        _: &mut App,
+    ) {
+    }
 }
 
 /// A submenu's rows. One level: a submenu inside a submenu is listed and does not open.
@@ -224,4 +292,22 @@ fn points(index: Option<usize>, cx: &mut Context<Shell>) -> Pointed {
 
 fn list_of(items: &[MenuItem], parent: usize, palette: &Palette, cx: &mut Context<Shell>) -> gpui::Stateful<gpui::Div> {
     list(items, None, Some(parent), palette, cx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{point, px, size};
+
+    #[test]
+    fn a_submenu_goes_where_there_is_room() {
+        let window = size(px(1000.0), px(600.0));
+        let row = |x: f32, y: f32| Bounds::new(point(px(x), px(y)), size(px(200.0), px(24.0)));
+        let at = |row, list| beside(row, list, window, px(5.0));
+        let list = size(px(180.0), px(150.0));
+        assert_eq!(at(row(300.0, 200.0), list), point(px(505.0), px(195.0)), "right of its row");
+        assert_eq!(at(row(700.0, 200.0), list), point(px(515.0), px(195.0)), "left, near the right edge");
+        assert_eq!(at(row(300.0, 560.0), list), point(px(505.0), px(450.0)), "up, near the bottom");
+        assert_eq!(at(row(300.0, 200.0), size(px(600.0), px(700.0))), point(px(400.0), px(0.0)), "never off the window");
+    }
 }

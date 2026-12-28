@@ -4,3 +4,6 @@ build.noindex/
 vendor/
 dist/
 resources/AppIcon.iconset/
+# Keys and settings of your own
+.env
+.env.local

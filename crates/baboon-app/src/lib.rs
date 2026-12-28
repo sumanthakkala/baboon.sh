@@ -92,6 +92,7 @@ pub mod tip;
 pub mod topbar;
 pub mod updates_pane;
 pub mod watching;
+pub mod window_place;
 pub mod workbench;
 
 pub use shell::{Act, Shell};

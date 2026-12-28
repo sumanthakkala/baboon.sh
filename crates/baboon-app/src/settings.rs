@@ -35,6 +35,7 @@ pub enum SettingsAct {
     },
     FavoriteTheme(String),
     AppIcon(AppIcon),
+    TestNotification,
 }
 
 #[derive(Default)]
@@ -194,6 +195,13 @@ fn pane_rows(tab: Tab, view: &SettingsView) -> Vec<Row> {
                 "Baboon chime",
             ),
             toggle("Show a notification", &["agentAlertNotify"], true),
+            Row::Head("Try it"),
+            Row::Button { title: "Send a Test Notification", act: Act::Settings(SettingsAct::TestNotification) },
+            Row::Button {
+                title: "Open macOS Notification Settings",
+                act: Act::OpenUrl("x-apple.systempreferences:com.apple.Notifications-Settings.extension".into()),
+            },
+            Row::Note("If nothing appears, allow notifications for Baboon.sh in macOS's settings, and check that no Focus is on.".into()),
         ],
         Tab::Updates => vec![toggle("Check when the app starts, and every 6 hours", &["checkForUpdatesOnLaunch"], true)],
         Tab::Cursor => vec![
@@ -484,6 +492,7 @@ impl Shell {
                 return;
             }
             SettingsAct::AppIcon(icon) => self.choose_icon(icon),
+            SettingsAct::TestNotification => self.notify_test(),
             SettingsAct::FavoriteTheme(id) => {
                 self.ask(move |api| api.engine.toggle_favorite_theme(&id));
             }
