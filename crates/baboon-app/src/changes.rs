@@ -1330,7 +1330,7 @@ pub fn commit_footer(shell: &Shell, path: &str, repo: &str, cx: &mut Context<She
                         .cursor_pointer()
                         .underline()
                         .child("edit the prompt")
-                        .tip(palette, "Settings → Commits: change what the agent is asked for, or put it back")
+                        .tip(palette, "Settings → Commit Messages: change what the agent is asked for, or put it back")
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.run(
                                 Act::Settings(crate::settings::SettingsAct::Open(Some(baboon_core::settings_catalog::Tab::Commits))),

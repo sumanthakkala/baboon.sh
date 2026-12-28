@@ -47,6 +47,7 @@ extern "C" {
     fn bbn_ax_dock_window(pid: c_int) -> *mut c_void;
     fn bbn_view_window_screen_frame(view: *mut c_void, out: *mut f64) -> c_int;
     fn bbn_view_window_pass_through(view: *mut c_void);
+    fn bbn_view_window_dark(view: *mut c_void, dark: c_int);
 }
 
 /// One Accessibility element, kept alive for as long as this is.
@@ -353,6 +354,14 @@ pub unsafe fn order_view_window(view: *mut c_void, order: Order) {
 pub unsafe fn view_window_screen_frame(view: *mut c_void) -> Option<Rect> {
     let mut out = [0f64; 4];
     (unsafe { bbn_view_window_screen_frame(view, out.as_mut_ptr()) } == 1).then(|| Rect::new(out[0], out[1], out[2], out[3]))
+}
+
+/// Draws the title bar of the window holding an AppKit view dark or light. Main thread.
+///
+/// # Safety
+/// `view` is a live `NSView`.
+pub unsafe fn darken_view_window(view: *mut c_void, dark: bool) {
+    unsafe { bbn_view_window_dark(view, c_int::from(dark)) }
 }
 
 /// Makes the window holding an AppKit view draw over everything and let every click through.

@@ -587,7 +587,7 @@ impl<D: Desktop> Controller<D> {
 
     pub fn open(&self, folder: &str) -> Result<(), String> {
         if !self.is_installed() {
-            return Err(format!("Cursor was not found at {}. Set the path in Settings → Cursor.", self.app_path));
+            return Err(format!("Cursor was not found at {}. Set the path in Settings → Opening & Windows.", self.app_path));
         }
         if let Some(cli) = self.cli_path() {
             if self.desktop.run(&cli, &["--new-window", folder]).unwrap_or(false) {
@@ -605,7 +605,7 @@ impl<D: Desktop> Controller<D> {
     /// a document with an app.
     pub fn open_file(&self, file: &str) -> Result<(), String> {
         if !self.is_installed() {
-            return Err(format!("Cursor was not found at {}. Set the path in Settings → Cursor.", self.app_path));
+            return Err(format!("Cursor was not found at {}. Set the path in Settings → Opening & Windows.", self.app_path));
         }
         match self.desktop.run("/usr/bin/open", &["-a", &self.app_path, file]) {
             Ok(true) => Ok(()),
@@ -1588,7 +1588,7 @@ mod tests {
         let mut missing = Controller::new(&fake, "/Applications/No Such Cursor.app");
         assert_eq!(
             missing.open_all(&folders, false),
-            Err("Cursor was not found at /Applications/No Such Cursor.app. Set the path in Settings → Cursor.".to_string())
+            Err("Cursor was not found at /Applications/No Such Cursor.app. Set the path in Settings → Opening & Windows.".to_string())
         );
         fake.0.borrow_mut().trusted = false;
         fake.log();

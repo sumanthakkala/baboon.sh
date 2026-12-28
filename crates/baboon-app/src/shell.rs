@@ -294,7 +294,7 @@ pub enum Act {
     Update(crate::updates_pane::UpdateAct),
     /// Settings → Linear & Jira.
     Tickets(crate::tickets_pane::TicketsAct),
-    /// Settings → Reviews.
+    /// Settings → Pull Request Reviews.
     ReviewPane(crate::review_pane::ReviewPaneAct),
     /// A pod's menu: its windows, its folders, a repository to add, its name.
     Pod(crate::pod_menu::PodAct),

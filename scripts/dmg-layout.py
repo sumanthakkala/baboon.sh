@@ -16,8 +16,8 @@ from mac_alias import Alias
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "resources", "dmg")
 VOLUME = "Baboon.sh"
-WIDTH, HEIGHT = 660, 540
-ICONS = {"Baboon.sh.app": (180, 165), "Applications": (480, 165), "Read Me First.txt": (330, 440)}
+WIDTH, HEIGHT = 660, 560
+ICONS = {"Baboon.sh.app": (180, 165), "Applications": (480, 165), "Read Me First.txt": (330, 430)}
 
 
 def run(*command):

@@ -141,7 +141,7 @@ impl Linear {
 
     fn query(&self, query: &str, variables: Value) -> Result<Value, TicketError> {
         let Some(api_key) = &self.api_key else {
-            return Err(TicketError::new("Linear API key is not configured. Add it in Settings → Tickets."));
+            return Err(TicketError::new("Linear API key is not configured. Add it in Settings → Linear & Jira."));
         };
         let body = json!({ "query": query, "variables": variables }).to_string().into_bytes();
         let request = Request::post(&self.endpoint, body).header("Content-Type", "application/json").header("Authorization", api_key);
@@ -255,7 +255,7 @@ impl Jira {
     fn credentials(&self) -> Result<(&JiraConfig, &str), TicketError> {
         match (&self.config, &self.token) {
             (Some(config), Some(token)) => Ok((config, token)),
-            _ => Err(TicketError::new("Jira is not connected. Add the site and a token in Settings → Tickets.")),
+            _ => Err(TicketError::new("Jira is not connected. Add the site and a token in Settings → Linear & Jira.")),
         }
     }
 
@@ -608,7 +608,7 @@ mod tests {
         );
         let none = Linear::new(Some(String::new()));
         assert!(!none.is_configured() && none.endpoint == LINEAR_ENDPOINT);
-        assert_eq!(none.viewer().unwrap_err().message, "Linear API key is not configured. Add it in Settings → Tickets.");
+        assert_eq!(none.viewer().unwrap_err().message, "Linear API key is not configured. Add it in Settings → Linear & Jira.");
     }
 
     #[test]

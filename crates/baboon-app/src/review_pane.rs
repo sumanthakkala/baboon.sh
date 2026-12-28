@@ -1,4 +1,4 @@
-//! Settings → Reviews: whether a watched review request notifies and counts on the Git Ops
+//! Settings → Pull Request Reviews: whether a watched review request notifies and counts on the Git Ops
 //! tab, whose requests are watched (you, pull requests nobody was asked on, other people,
 //! teams), the standing instructions added after a review's first message, and the reviews
 //! kept going until approved.

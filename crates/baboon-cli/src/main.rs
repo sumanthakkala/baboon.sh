@@ -648,6 +648,10 @@ fn main() {
                         println!("Baboon.sh {wanted} is running (pid {}).", n(&ping, "pid"));
                         return;
                     }
+                    let status = client.call("update.status", json!({}), Duration::from_secs(3)).unwrap_or_default();
+                    if let Some(problem) = status.get("problem").and_then(Value::as_str) {
+                        fail(&format!("not updated: {problem}"));
+                    }
                 }
             }
             fail(&format!("the app did not come back as {wanted} within 3 minutes; check Settings → Updates in the app"));

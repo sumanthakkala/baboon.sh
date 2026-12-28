@@ -327,6 +327,46 @@ impl crate::Engine {
 mod tests {
     use super::*;
 
+    /// "Settings → X" anywhere in the app's own words is a pane that is there, by its title.
+    #[test]
+    fn a_message_that_points_at_a_setting_names_a_pane() {
+        fn sources(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    sources(&path, found);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    found.push(path);
+                }
+            }
+        }
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
+        let mut files = Vec::new();
+        for name in ["baboon-app", "baboon-core", "baboon-server", "baboon-cli"] {
+            sources(&crates.join(name).join("src"), &mut files);
+        }
+        let pointer = "Settings \u{2192} ";
+        let (mut seen, mut wrong) = (0, Vec::new());
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            for line in text.lines().filter(|line| !line.trim_start().starts_with("//")) {
+                for (at, _) in line.match_indices(pointer) {
+                    // macOS's settings and another service's are not this catalog's.
+                    if line[..at].ends_with("System ") || line[..at].ends_with("\u{2192} ") {
+                        continue;
+                    }
+                    seen += 1;
+                    let named = &line[at + pointer.len()..];
+                    if !PANES.iter().any(|pane| named.starts_with(pane.title)) {
+                        wrong.push(format!("{}: {}", file.display(), line.trim()));
+                    }
+                }
+            }
+        }
+        assert!(seen > 10, "the sources were read: {seen}");
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
     #[test]
     fn a_search_finds_a_pane_by_its_name_or_by_a_setting_in_it() {
         assert_eq!(search("").len(), PANES.len());

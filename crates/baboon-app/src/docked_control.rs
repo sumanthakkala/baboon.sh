@@ -45,6 +45,8 @@ pub trait Windowing {
     fn screen_frame(&self, window: &Window) -> Option<Rect>;
     /// Makes a window draw over every app's and let every click through: the drag's overlay.
     fn pass_through(&self, window: &Window);
+    /// Draws the system's title bar dark or light, as the theme under it is.
+    fn darken(&self, _window: &Window, _dark: bool) {}
 }
 
 /// AppKit's answers for the window GPUI draws into.
@@ -59,6 +61,13 @@ fn ns_view(window: &Window) -> Option<*mut std::ffi::c_void> {
 }
 
 impl Windowing for NativeWindowing {
+    fn darken(&self, window: &Window, dark: bool) {
+        if let Some(view) = ns_view(window) {
+            // SAFETY: the view is the window's own content view, alive while the window is.
+            unsafe { baboon_core::ax::darken_view_window(view, dark) }
+        }
+    }
+
     fn number(&self, window: &Window) -> Option<u32> {
         // SAFETY: the view is the window's own content view, alive while the window is.
         ns_view(window).and_then(|view| unsafe { baboon_core::ax::view_window_number(view) })

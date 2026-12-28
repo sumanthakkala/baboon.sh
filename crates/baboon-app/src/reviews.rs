@@ -590,7 +590,7 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
                     div()
                         .text_size(pt(11.0))
                         .text_color(palette.secondary())
-                        .child("No standing instructions. Add some in Settings → Reviews."),
+                        .child("No standing instructions. Add some in Settings → Pull Request Reviews."),
                 );
             }
             for (index, add_on) in sheet.offer.add_ons.iter().enumerate() {

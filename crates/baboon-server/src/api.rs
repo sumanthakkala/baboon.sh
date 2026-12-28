@@ -360,6 +360,8 @@ impl Api {
         let target = target.ok_or("This copy is not an app bundle, so there is nothing to install an update over.")?;
         let (github, updater, phase) = (self.github_for_releases(), self.updater.clone(), self.updates.phase.clone());
         let Some(release) = self.updates.available.clone() else { return Err("No update available.".into()) };
+        // Before the thread has started: whoever asks next must not read an earlier failure.
+        *phase.lock().unwrap() = update::Phase::Downloading(0.0);
         let window_restarts = self.window_restarts;
         std::thread::spawn(move || {
             let installed = update::Updates::install(&phase, &release, &updater, &github, &target).is_ok();
@@ -375,6 +377,10 @@ impl Api {
         json!({
             "current": baboon_ipc::VERSION,
             "status": self.updates.status.clone().unwrap_or_default(),
+            "problem": match self.updates.phase() {
+                update::Phase::Failed(problem) => Some(problem),
+                _ => None,
+            },
             "checkedAt": date(self.updates.last_check),
             "available": self.updates.available.as_ref().map(|r| json!({
                 "tag": r.tag, "version": r.version, "name": r.name, "notes": r.notes,
@@ -753,7 +759,7 @@ impl Api {
         let found = if tracker == "jira" {
             let jira = self.jira();
             if !jira.is_configured() {
-                return Err("Jira is not connected in Baboon.sh (Settings → Tickets)".into());
+                return Err("Jira is not connected in Baboon.sh (Settings → Linear & Jira)".into());
             }
             if query.is_empty() {
                 jira.my_open_issues(50)
@@ -763,7 +769,7 @@ impl Api {
         } else {
             let linear = self.linear();
             if !linear.is_configured() {
-                return Err("Linear is not connected in Baboon.sh (Settings → Tickets)".into());
+                return Err("Linear is not connected in Baboon.sh (Settings → Linear & Jira)".into());
             }
             if query.is_empty() {
                 linear.my_active_issues(50)
@@ -1931,7 +1937,7 @@ impl Api {
                 let app = text(params, "app").and_then(|key| terminals::find(&installed, key).cloned());
                 let app = app
                     .or_else(|| self.engine.default_terminal(&installed))
-                    .ok_or("No default terminal is set; pass app (e.g. Ghostty) or choose one in Settings → General.")?;
+                    .ok_or("No default terminal is set; pass app (e.g. Ghostty) or choose one in Settings → Opening & Windows.")?;
                 self.cursor()?.open_terminal_group(&paths, &app);
                 self.refresh_windows(true);
                 Ok(json!({ "opened": paths, "app": app.name }))
@@ -1940,6 +1946,8 @@ impl Api {
                 self.check_for_updates();
                 Ok(self.update_json())
             }
+            // Asks nothing of the network: how an install that was started is doing.
+            "update.status" => Ok(self.update_json()),
             "update.install" => self.install_update().map(|()| json!({ "started": true })),
             "workbench.open" => self.open_workbench(params),
             "workbench.close" => {

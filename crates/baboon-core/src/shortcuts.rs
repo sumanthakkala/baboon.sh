@@ -1,4 +1,4 @@
-//! Every key the app answers to, in one place: Settings → Shortcuts (⌘/) and the palette's
+//! Every key the app answers to, in one place: Settings → Keyboard Shortcuts (⌘/) and the palette's
 //! "Keyboard shortcuts". Kept by hand beside the key bindings: change one, change the other.
 
 pub struct Shortcut {

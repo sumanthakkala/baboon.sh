@@ -1072,7 +1072,7 @@ fn appearance(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     body.child(forms::section(palette, None, vec![forms::labelled("Zoom").child(levels).into_any_element()]))
 }
 
-/// Settings → Shortcuts: the catalog as a list, keys on the left.
+/// Settings → Keyboard Shortcuts: the catalog as a list, keys on the left.
 fn shortcuts(palette: &Palette) -> Div {
     let mut page = div().flex().flex_col().w_full().gap(pt(20.0)).child(
         div()

@@ -502,7 +502,7 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
                         .gap(pt(8.0))
                         .cursor_pointer()
                         .child(tick(palette, sheet.notify))
-                        .child(div().truncate().child("Notify me when a watched review is requested (Settings → Reviews)"))
+                        .child(div().truncate().child("Notify me when a watched review is requested (Settings → Pull Request Reviews)"))
                         .on_click(act(cx, SkillsAct::Notify)),
                 )
                 .child(pill_button(palette, "skills-done", None, "Done", true).on_click(act(cx, SkillsAct::Done))),

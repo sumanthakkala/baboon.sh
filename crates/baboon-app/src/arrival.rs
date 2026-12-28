@@ -86,7 +86,14 @@ impl Shell {
                         let wait = std::time::Duration::from_secs(20);
                         let _ = baboon_core::shell::run("/usr/bin/xcode-select", &["--install"], None, wait);
                         // The installer opens behind this window, which looks like nothing happened.
-                        let _ = baboon_core::shell::run("/usr/bin/open", &["-b", GIT_INSTALLER], None, wait);
+                        // Until it has finished starting, macOS refuses to bring it forward.
+                        for _ in 0..10 {
+                            std::thread::sleep(std::time::Duration::from_millis(500));
+                            if baboon_core::shell::run("/usr/bin/open", &["-b", GIT_INSTALLER], None, wait).is_ok_and(|opened| opened.ok())
+                            {
+                                break;
+                            }
+                        }
                     })
                     .detach();
             }

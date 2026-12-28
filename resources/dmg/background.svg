@@ -1,9 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="660" height="540" viewBox="0 0 660 540" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">
-  <rect width="660" height="540" fill="#f4f1ec"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="560" viewBox="0 0 660 560" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">
+  <rect width="660" height="560" fill="#f4f1ec"/>
   <text x="330" y="46" font-size="20" font-weight="700" fill="#26211c" text-anchor="middle">Drag Baboon.sh into Applications</text>
   <path d="M285 165 H365 M350 150 L367 165 L350 180" fill="none" stroke="#b9ab9a" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
   <rect x="30" y="280" width="600" height="86" rx="12" fill="#ffffff" stroke="#e2dacf"/>
   <text x="50" y="305" font-size="13" font-weight="700" fill="#26211c">The first time you open it, macOS says it could not verify the app.</text>
-  <text x="50" y="327" font-size="12.5" fill="#5d544a">Click Done, not Move to Trash. Then System Settings → Privacy &amp; Security, scroll down, Open Anyway.</text>
+  <text x="50" y="327" font-size="12.5" fill="#5d544a">Click Done, not Move to Trash. Then System Settings → Privacy &amp; Security → Open Anyway.</text>
   <text x="50" y="347" font-size="12.5" fill="#5d544a">Once per Mac. Baboon.sh is free and signed, but not registered with Apple.</text>
 </svg>

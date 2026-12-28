@@ -16,13 +16,15 @@ pub const HEIGHT: f32 = 640.0;
 pub struct SettingsRoot {
     shell: Entity<Shell>,
     title: String,
+    /// How the title bar was last drawn.
+    dark: Option<bool>,
     focus: FocusHandle,
 }
 
 impl SettingsRoot {
     fn new(shell: Entity<Shell>, cx: &mut Context<Self>) -> SettingsRoot {
         cx.observe(&shell, |_, _, cx| cx.notify()).detach();
-        SettingsRoot { shell, title: String::new(), focus: cx.focus_handle() }
+        SettingsRoot { shell, title: String::new(), dark: None, focus: cx.focus_handle() }
     }
 }
 
@@ -32,6 +34,13 @@ impl Render for SettingsRoot {
         if title != self.title {
             window.set_window_title(&title);
             self.title = title;
+        }
+        let dark = self.shell.read(cx).palette.dark;
+        if self.dark != Some(dark) {
+            if let Some(windowing) = self.shell.read(cx).docked.windowing.clone() {
+                windowing.darken(window, dark);
+            }
+            self.dark = Some(dark);
         }
         window.set_rem_size(px(16.0));
         let content = self.shell.update(cx, |shell, cx| content(shell, cx));

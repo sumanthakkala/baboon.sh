@@ -265,7 +265,7 @@ pub fn view(shell: &Shell, chooser: &Chooser, cx: &mut Context<Shell>) -> AnyEle
                         .cursor_pointer()
                         .text_size(pt(12.5))
                         .child(crate::sheets::tick(palette, chooser.make_default))
-                        .child("Always use this terminal (change it later in Settings → General)")
+                        .child("Always use this terminal (change it later in Settings → Opening & Windows)")
                         .on_click(cx.listener(|this, _, window, cx| this.run(Act::Terminal(TerminalAct::ToggleDefault), window, cx))),
                 ),
         )

@@ -326,7 +326,7 @@ fn window_tools_need_the_desktop_and_unknown_tools_are_unknown() {
     assert_eq!(ask(&mut f, json!({ "pod": "nope" })), "no pod matching nope");
     assert_eq!(
         ask(&mut f, json!({ "pod": "windows" })),
-        "No default terminal is set; pass app (e.g. Ghostty) or choose one in Settings → General."
+        "No default terminal is set; pass app (e.g. Ghostty) or choose one in Settings → Opening & Windows."
     );
     assert_eq!(ask(&mut f, json!({ "pod": "windows", "app": "terminal" })), "this server does not drive Cursor's windows");
     let made = f.call("create_pod", json!({ "name": "Opened", "repos": ["web"], "open": true })).unwrap();
@@ -642,8 +642,11 @@ fn tickets_come_from_the_connected_trackers_and_name_the_pod() {
     use baboon_core::http::standin::StandIn;
     use baboon_core::secrets::MemorySecrets;
     let mut f = Fixture::new("tickets");
-    assert_eq!(f.call("search_linear", json!({ "query": "x" })).unwrap_err(), "Linear is not connected in Baboon.sh (Settings → Tickets)");
-    assert_eq!(f.call("search_jira", json!({})).unwrap_err(), "Jira is not connected in Baboon.sh (Settings → Tickets)");
+    assert_eq!(
+        f.call("search_linear", json!({ "query": "x" })).unwrap_err(),
+        "Linear is not connected in Baboon.sh (Settings → Linear & Jira)"
+    );
+    assert_eq!(f.call("search_jira", json!({})).unwrap_err(), "Jira is not connected in Baboon.sh (Settings → Linear & Jira)");
     let status = f.api.handle("ping", &Map::new()).unwrap();
     assert_eq!((&status["linear"], &status["jira"]), (&json!(false), &json!(false)));
 
@@ -706,7 +709,7 @@ fn tickets_come_from_the_connected_trackers_and_name_the_pod() {
     f.api.set_github_token("").unwrap();
     assert_eq!(f.api.github_status(true).0, "none");
 
-    // Settings → Tickets: a key or a token is kept only once its service has said whose it is.
+    // Settings → Linear & Jira: a key or a token is kept only once its service has said whose it is.
     let who = StandIn::serve(|asked| {
         if asked.header("authorization") == Some("lin_new") {
             (200, "application/json", r#"{"data":{"viewer":{"id":"u-1","name":"Someone","email":"someone@example.com"}}}"#.into())
@@ -870,6 +873,10 @@ fn a_check_for_updates_says_what_github_said() {
     assert_eq!(checked["current"], baboon_ipc::VERSION);
     assert_eq!(checked["status"], "No release has been published yet.");
     assert_eq!((&checked["available"], &checked["checkedAt"]), (&Value::Null, &Value::Null));
+    // An install that failed says why to whoever is waiting for it.
+    assert_eq!(ask(&mut f, "update.status").unwrap()["problem"], Value::Null);
+    *f.api.updates().phase.lock().unwrap() = baboon_core::update::Phase::Failed("signed by someone else".into());
+    assert_eq!(ask(&mut f, "update.status").unwrap()["problem"], "signed by someone else");
     assert!(ask(&mut f, "update.install").unwrap_err().starts_with("No update available (No release has been published yet"));
 }
 

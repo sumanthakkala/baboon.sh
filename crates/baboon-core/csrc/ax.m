@@ -452,6 +452,13 @@ int bbn_view_window_screen_frame(void *view, double *out) {
     return 1;
 }
 
+// The title bar AppKit draws, dark or light whatever the system is: the page under it is the
+// theme's. Main thread.
+void bbn_view_window_dark(void *view, int dark) {
+    NSWindow *window = [(__bridge NSView *)view window];
+    window.appearance = [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+}
+
 // A window that draws over everything and lets every click through to what is under it.
 void bbn_view_window_pass_through(void *view) {
     NSWindow *window = [(__bridge NSView *)view window];
