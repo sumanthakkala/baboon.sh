@@ -1,21 +1,60 @@
-# Baboon.sh
+<p align="center"><img src="docs/images/icon.png" width="112" alt=""></p>
 
-An open-source agentic development environment: a native macOS app for running many coding agents
-across many repositories.
+<h1 align="center">Baboon.sh</h1>
 
-One **pod** is one task: a git worktree in every repository the task touches. Agents run in real
-terminals inside those worktrees, and the app shows what each one is doing.
+<p align="center"><b>Mental clarity while agents build.</b><br>
+An open-source agentic development environment for macOS. Native, fast, written in Rust.</p>
 
-![The Pods page](docs/images/pods.webp)
+<p align="center">
+<a href="https://github.com/sumanthakkala/baboon.sh/releases/latest">Download</a> ·
+<a href="https://sumanthakkala.github.io/baboon.sh/demo.mp4">Watch the demo</a> ·
+<a href="#install">Install</a> ·
+<a href="CONTRIBUTING.md">Contribute</a>
+</p>
 
-## The problem
+<p align="center"><a href="https://sumanthakkala.github.io/baboon.sh/demo.mp4"><img src="docs/images/demo.webp" width="860" alt="A pod being made, then opened in Baboon.sh. Click to watch the one-minute demo with sound."></a><br>
+<sub>Click to watch the whole demo, with sound. 51 seconds.</sub></p>
 
-A task often touches several repositories. Working on several tasks at once means several checkouts
-of each, an editor window for every one, and terminals scattered between them. It gets hard to
-tell which window belongs to which task, and which agent has stopped to ask you something.
+## Why
 
-Baboon.sh keeps each task together. You make a pod, start agents in it, see who is waiting, review
-the changes, and delete the pod when the work is done.
+Coding agents changed what one developer can have in progress. Writing the code is no longer the
+slow part. Keeping track of it is.
+
+The login fix touches two repositories. The billing export touches three. Each has its own
+checkouts, its own terminals, its own editor windows, and somewhere in the pile an agent stopped
+twenty minutes ago to ask you a yes or no question.
+
+Editors are built around files, and terminals around commands. Work with agents is built around
+**tasks**, so Baboon.sh is too.
+
+## The idea: a pod
+
+**One pod is one task, with everything it needs:**
+
+- its own copy of every repository it touches, as a git worktree
+- its own branch
+- its own agents and terminals
+
+New task? New pod. Different folders, different branches, so nothing collides. Open a pod and the
+whole task is in front of you: who is working, who is waiting for you, what changed line by line,
+the commit graph and the files. When the work is merged, delete the pod. The checkouts you work in
+stay as they were.
+
+## Where this goes
+
+The more agents can do by themselves, the more a developer's job becomes deciding, reviewing and
+steering several pieces of work at once. That needs a place made for it: one that is
+
+- **Yours.** Open source, with no account and no telemetry. Your code stays in your folders, and
+  you use the agents and plans you already have.
+- **Not tied to one agent.** Claude Code, Codex, Droid and Crush run side by side, as their normal
+  interactive CLIs.
+- **Open to agents too.** Over MCP and the command line, an agent can make a pod, look at what is
+  running and clean up after itself.
+- **Fast.** A native window drawn on the GPU, not a web page, and it never waits on git or the network.
+
+It does this today. If it is how you want to work, [install it](#install), star it so others find
+it, or [help build it](CONTRIBUTING.md).
 
 ## What it does
 
@@ -187,7 +226,8 @@ Rust, with [GPUI](https://www.gpui.rs) for the window and a little Objective-C a
 
 The author, Nirmal Akkala, built it by directing coding agents.
 
-To work on it, see [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).
+Bug reports, ideas and pull requests are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md) and
+[AGENTS.md](AGENTS.md), or [open an issue](https://github.com/sumanthakkala/baboon.sh/issues).
 
 ## Credits and licence
 
