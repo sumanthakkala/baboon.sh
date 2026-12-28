@@ -650,6 +650,8 @@ pub struct Shell {
     /// The theme was changed by a click here: the fields take its colours at the next draw.
     theme_changed: bool,
     pub(crate) focus: FocusHandle,
+    /// What had the keyboard in the last frame drawn.
+    had_focus: Option<FocusHandle>,
 }
 
 impl Shell {
@@ -778,8 +780,20 @@ impl Shell {
             filter,
             theme_changed: false,
             focus: cx.focus_handle(),
+            had_focus: None,
         };
         shell.tint_fields(cx);
+        // The menus and the shortcuts go to what has the focus: without any, they are dead. So the
+        // window has it from the start, and again when what had it (a sheet, a terminal) is gone.
+        window.focus(&shell.focus, cx);
+        cx.on_focus_lost(window, |shell: &mut Shell, window, cx| {
+            // A field may be given the focus a frame or more before it is drawn: that is not a loss.
+            let awaited = window.focused(cx).is_some_and(|now| shell.had_focus.as_ref() != Some(&now));
+            if !awaited {
+                window.focus(&shell.focus, cx);
+            }
+        })
+        .detach();
         shell
     }
 
@@ -2033,6 +2047,9 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The zoom is the window's rem: every length is written in points through `pt`.
         window.set_rem_size(px(16.0 * self.snapshot.zoom as f32));
+        if self.focus.contains_focused(window, cx) {
+            self.had_focus = window.focused(cx);
+        }
         self.launchers.clear();
         if std::mem::take(&mut self.theme_changed) {
             self.tint_fields(cx);

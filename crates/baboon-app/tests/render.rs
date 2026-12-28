@@ -161,8 +161,6 @@ impl Driven {
                     let selection = Selection::new(snapshot.available.clone());
                     let mut shell = Shell::new(snapshot, selection, None, window, cx);
                     prepare(&mut shell);
-                    let handle = shell.focus_handle(cx);
-                    window.focus(&handle, cx);
                     shell
                 })
             })
@@ -200,8 +198,6 @@ impl Driven {
                         }
                     })
                     .detach();
-                    let handle = shell.focus_handle(cx);
-                    window.focus(&handle, cx);
                     shell
                 })
             })
@@ -7818,6 +7814,21 @@ fn a_new_copy_says_what_it_still_needs_until_it_has_it() {
     window.until("the move", |shell| shell.relaunches);
     assert!(apps.join("Demo.app/Contents").is_dir());
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The menus and the shortcuts work in a window nobody has clicked in, and still do when what
+/// had the keyboard is gone.
+#[test]
+fn the_menus_work_before_any_click_and_after_the_focus_is_lost() {
+    let mut window = Driven::open(1280.0, 860.0, busy("cursor-dark"), |_| {});
+    let works = |window: &mut Driven| {
+        let shown = window.window;
+        window.cx.update_window(shown.into(), |_, window, cx| window.is_action_available(&baboon_app::shell::ShowSettings, cx)).unwrap()
+    };
+    assert!(works(&mut window), "nothing has been clicked yet");
+    window.keys("cmd-f");
+    window.run(baboon_app::Act::ShowPage(3));
+    assert!(works(&mut window), "the filter had the keyboard and went with its page");
 }
 
 /// The right-clicks that copy and close: a strip tab (this one, the others, all; where it is
