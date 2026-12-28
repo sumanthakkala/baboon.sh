@@ -20,6 +20,7 @@ USAGE
   baboon pods [--project P] [--json]         pods with worktree paths, branches, status
   baboon pod get <slug|DEMO-123> [--json]     one pod (paths to work in)
   baboon pod create <DEMO-123|name> [--repos a,b] [--branch B] [--base main] [--slug S] [--project P] [--open] [--json]
+  baboon pod rename <pod> <name> [--project P]  what the pod is called; its folders and branch stay
   baboon pod add-repo <pod> <repo>
   baboon pod delete <pod> [--branches] [--sessions] [--nested] [--keep-running]
   baboon pod open|minimize|restore|close <pod>
@@ -391,6 +392,17 @@ fn pod_command(args: &Args) {
                 println!("{}", describe_pod(pod));
                 println!("{}", describe_steps(list(&result, "steps")));
             }
+        }
+        "rename" => {
+            if args.positional.len() <= 3 {
+                fail("usage: baboon pod rename <pod> <name> [--project P]");
+            }
+            let mut params = Map::new();
+            params.insert("pod".into(), json!(target));
+            params.insert("name".into(), json!(args.positional[3..].join(" ")));
+            args.carry(&mut params, &["project"]);
+            let result = request("pod.rename", Value::Object(params));
+            println!("{} is \"{}\"", s(&result, "slug"), s(&result, "name"));
         }
         "delete" => {
             if target.is_empty() {

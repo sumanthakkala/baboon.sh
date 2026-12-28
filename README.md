@@ -120,6 +120,7 @@ baboon project add ~/Projects/acme
 baboon pod create "Fix the login flow" --repos api,web
 baboon pod create DEMO-123              # from a ticket, with Linear or Jira connected
 baboon pods
+baboon pod rename fix-the-login-flow "Login, second try"
 baboon sessions --pod fix-the-login-flow
 baboon pod delete fix-the-login-flow --branches
 ```

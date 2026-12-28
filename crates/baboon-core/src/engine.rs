@@ -368,7 +368,8 @@ impl Engine {
         // Every pod found gets a record, so it can be named and given a ticket.
         let mut recorded = false;
         for pod in result.pods.iter_mut().filter(|pod| pod.record.is_none()) {
-            let record = PodRecord::new(id, &pod.slug, &pod.slug, &pod.branch().unwrap_or_default(), Vec::new());
+            let record =
+                PodRecord::new(id, &pod.slug, &crate::naming::title_from_slug(&pod.slug), &pod.branch().unwrap_or_default(), Vec::new());
             self.state.pods.push(record.clone());
             pod.record = Some(record);
             recorded = true;

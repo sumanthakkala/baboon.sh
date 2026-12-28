@@ -308,7 +308,7 @@ fn a_repository_cloned_by_hand_joins_on_refresh_and_a_hand_made_worktree_is_a_po
     let names: Vec<&str> = projects[0]["repos"].as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect();
     assert_eq!(names, ["api", "later", "web"]);
     let pod = f.call("get_pod", json!({ "pod": "by-hand" })).unwrap();
-    assert_eq!((pod["name"].as_str(), pod["branch"].as_str()), (Some("by-hand"), Some("by-hand")));
+    assert_eq!((pod["name"].as_str(), pod["branch"].as_str()), (Some("By Hand"), Some("by-hand")));
 }
 
 #[test]
@@ -781,13 +781,33 @@ fn tickets_come_from_the_connected_trackers_and_name_the_pod() {
     let pod = f.call("get_pod", json!({ "pod": "demo-99" })).unwrap();
     assert_eq!((&pod["name"], &pod["issues"][0]["identifier"]), (&json!("Fix the login flow"), &json!("DEMO-12")));
     let unknown = f.call("get_pod", json!({ "pod": "qq-5" })).unwrap();
-    assert_eq!((&unknown["name"], unknown["issues"].as_array().map(Vec::len)), (&json!("qq-5"), Some(0)));
+    assert_eq!((&unknown["name"], unknown["issues"].as_array().map(Vec::len)), (&json!("QQ-5"), Some(0)));
     let saved = f.saved();
     let qq = saved["pods"].as_array().unwrap().iter().find(|pod| pod["slug"] == "qq-5").unwrap().clone();
     assert!(qq["linearLookupAt"].is_string(), "the lookup is remembered: {qq}");
     let (asked_linear, asked_jira) = (linear.asked().len(), jira.asked().len());
     f.call("refresh", json!({})).unwrap();
     assert_eq!((linear.asked().len(), jira.asked().len()), (asked_linear, asked_jira), "not asked again within six hours");
+}
+
+#[test]
+fn a_pod_found_on_disk_reads_well_and_can_be_renamed() {
+    let mut f = Fixture::new("rename");
+    let folder = f.path("api.worktrees/api.fix-login-flow");
+    git(&f.path("api"), &["worktree", "add", "-q", "-b", "fix-login-flow", folder.to_str().unwrap()]);
+    f.call("refresh", json!({})).unwrap();
+    let name = |f: &mut Fixture| f.call("get_pod", json!({ "pod": "fix-login-flow" })).unwrap()["name"].clone();
+    assert_eq!(name(&mut f), "Fix Login Flow");
+    let rename = |f: &mut Fixture, params: Value| f.api.handle("pod.rename", params.as_object().unwrap());
+    let done = rename(&mut f, json!({ "pod": "Fix-Login-Flow", "name": " Login, second try " })).unwrap();
+    assert_eq!((&done["slug"], &done["name"]), (&json!("fix-login-flow"), &json!("Login, second try")));
+    // Kept, and not undone by the next look at the disk.
+    f.call("refresh", json!({})).unwrap();
+    assert_eq!(name(&mut f), "Login, second try");
+    assert_eq!(f.saved()["pods"][0]["name"], "Login, second try");
+    assert!(folder.is_dir(), "the folder keeps its name");
+    assert_eq!(rename(&mut f, json!({ "pod": "nothing", "name": "x" })).unwrap_err(), "no pod matching nothing");
+    assert_eq!(rename(&mut f, json!({ "pod": "fix-login-flow", "name": "x", "project": "zz" })).unwrap_err(), "unknown project zz");
 }
 
 /// A stand-in for GitHub on this machine whose repositories are bare ones in the fixture's

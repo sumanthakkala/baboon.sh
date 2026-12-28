@@ -53,6 +53,28 @@ pub fn ticket_identifier(text: &str) -> Option<(String, u64)> {
     Some((team.to_uppercase(), number.parse().ok()?))
 }
 
+/// What a pod found on disk is called until it is renamed: only its folder's name is known.
+/// "fix-login-flow" is "Fix Login Flow", and a ticket's identifier is written as its tracker
+/// does, "DEMO-123". A name with capitals of its own is somebody's spelling and stays.
+pub fn title_from_slug(slug: &str) -> String {
+    if ticket_identifier(slug).is_some() {
+        return slug.to_uppercase();
+    }
+    if slug.chars().any(char::is_uppercase) {
+        return slug.to_string();
+    }
+    let words = slug.split(['-', '_']).filter(|word| !word.is_empty()).map(|word| {
+        let mut chars = word.chars();
+        chars.next().map(|first| first.to_uppercase().chain(chars).collect::<String>()).unwrap_or_default()
+    });
+    let title = words.collect::<Vec<_>>().join(" ");
+    if title.is_empty() {
+        slug.to_string()
+    } else {
+        title
+    }
+}
+
 /// Worktree folders are named `<repo>.<slug>` (`web.demo-50`): an editor's window title only
 /// shows the folder name, so this is what tells two windows of one pod apart.
 pub fn worktree_folder(repo: &str, slug: &str) -> String {
@@ -116,6 +138,16 @@ mod tests {
         assert_eq!(ticket_identifier("DEMO-"), None);
         assert_eq!(ticket_identifier("1A-2"), None);
         assert_eq!(ticket_identifier("a-b-3"), None);
+    }
+
+    #[test]
+    fn a_found_pods_title() {
+        assert_eq!(title_from_slug("fix-login-flow"), "Fix Login Flow");
+        assert_eq!(title_from_slug("try_it--2"), "Try It 2");
+        assert_eq!(title_from_slug("demo-123"), "DEMO-123");
+        assert_eq!(title_from_slug("élan"), "Élan");
+        assert_eq!(title_from_slug("iOS-build"), "iOS-build");
+        assert_eq!(title_from_slug("--"), "--");
     }
 
     #[test]

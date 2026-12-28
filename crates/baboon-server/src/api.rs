@@ -988,7 +988,7 @@ impl Api {
             self.engine.state.pods[i].extra.insert("linearLookupAt".into(), json!(baboon_core::time::now()));
             if let (Some(issue), _) = self.ticket(&slug.to_uppercase()) {
                 let record = &mut self.engine.state.pods[i];
-                if record.name == slug {
+                if record.name == slug || record.name == naming::title_from_slug(&slug) {
                     record.name = issue.title.clone();
                 }
                 record.issues = vec![issue];
@@ -1905,6 +1905,32 @@ impl Api {
             }
             // Diagnostic: every window the app tracks, the folder it is known to show (if any),
             // and which worktree (if any) it matched.
+            "pod.rename" => {
+                let project = match text(params, "project") {
+                    Some(key) => {
+                        let wanted = key.trim().to_lowercase();
+                        let named = |p: &&Project| p.name.to_lowercase() == wanted || p.id.hyphenated().to_string() == wanted;
+                        self.engine.state.projects.iter().find(named).ok_or_else(|| format!("unknown project {key}"))?.id
+                    }
+                    None => self.engine.selected_project().ok_or("no project configured in Baboon.sh")?.id,
+                };
+                let key = text(params, "pod").ok_or("pod is required")?.trim().to_lowercase();
+                let name = text(params, "name").ok_or("name is required")?;
+                // The record, not the scan: a project that is not showing has not been scanned.
+                let slug = self
+                    .engine
+                    .state
+                    .pods
+                    .iter()
+                    .filter(|record| record.project_id == project)
+                    .find(|record| {
+                        record.slug.to_lowercase() == key || record.issues.iter().any(|issue| issue.identifier.to_lowercase() == key)
+                    })
+                    .map(|record| record.slug.clone())
+                    .ok_or_else(|| format!("no pod matching {key}"))?;
+                let renamed = self.engine.rename_pod(project, &slug, name);
+                Ok(json!({ "slug": slug, "name": name.trim(), "renamed": renamed }))
+            }
             "windows.list" => {
                 let paths = self.engine.tracked_paths();
                 let windows = self.cursor()?.windows();
