@@ -1,10 +1,10 @@
 //! Checks the app's GitHub Releases and installs a newer build in place.
 //!
-//! Access is GitHub's, as everywhere else: a token stored in the keychain, or whatever the `gh`
-//! CLI is logged in with — handed in by the caller as a `GitHub` client. The download is checked
-//! against the release's own `.sha256` file, the archive must hold this app at the version the
-//! release names, and the bundle being replaced is parked beside the new one and then moved to
-//! the Trash, never deleted.
+//! The releases are public, so no GitHub account is needed: a token, when there is one, only
+//! raises GitHub's rate limit. The download is checked against the release's own `.sha256` file;
+//! the archive must hold this app at the version the release names, its signature must be whole,
+//! and it must be signed as the running copy is. The bundle being replaced is parked beside the
+//! new one and then moved to the Trash, never deleted.
 
 use crate::github::GitHub;
 use crate::http::{self, Request};
@@ -135,6 +135,10 @@ impl Updates {
         self.phase.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
 
+    pub fn set(&self, to: Phase) {
+        Updates::set_phase(&self.phase, to);
+    }
+
     fn set_phase(phase: &Mutex<Phase>, to: Phase) {
         *phase.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = to;
     }
@@ -183,13 +187,13 @@ impl Updates {
     pub fn install(phase: &Mutex<Phase>, release: &AppRelease, updater: &Updater, github: &GitHub, target: &Path) -> Result<(), String> {
         let outcome = (|| {
             let zip = release.zip.as_ref().ok_or_else(|| format!("{} has no .zip asset to install.", release.name))?;
+            let sums =
+                release.checksums.as_ref().ok_or_else(|| format!("{} has no checksum file, so it was not installed.", release.name))?;
             Updates::set_phase(phase, Phase::Downloading(0.0));
             let file = updater.download(github, zip, |fraction| Updates::set_phase(phase, Phase::Downloading(fraction)))?;
-            if let Some(sums) = &release.checksums {
-                Updates::set_phase(phase, Phase::Verifying);
-                let sums_file = updater.download(github, sums, |_| {})?;
-                verify(&file, &std::fs::read_to_string(&sums_file).map_err(|e| e.to_string())?)?;
-            }
+            Updates::set_phase(phase, Phase::Verifying);
+            let sums_file = updater.download(github, sums, |_| {})?;
+            verify(&file, &std::fs::read_to_string(&sums_file).map_err(|e| e.to_string())?)?;
             Updates::set_phase(phase, Phase::Installing);
             updater.install(&file, &release.version, target, |old| {
                 let _ = trash(old);
@@ -231,21 +235,21 @@ impl Updater {
         format!("https://github.com/{}/releases", self.repo)
     }
 
-    /// The latest non-draft, non-prerelease release. `sign_in` is what to say when GitHub
-    /// refuses the token: how to give it one.
-    pub fn latest_release(&self, github: &GitHub, sign_in: &str) -> Result<AppRelease, String> {
-        let request = github
-            .request(Request::get(format!("{}/repos/{}/releases/latest", github.api_base(), self.repo)), "application/vnd.github+json");
-        let response = http::send(&request)?;
+    /// The latest non-draft, non-prerelease release. A token GitHub refuses, or one that may not
+    /// see the repository, is left out and the question asked again without it.
+    pub fn latest_release(&self, github: &GitHub) -> Result<AppRelease, String> {
+        let ask = |github: &GitHub| {
+            let url = format!("{}/repos/{}/releases/latest", github.api_base(), self.repo);
+            http::send(&github.request(Request::get(url), "application/vnd.github+json"))
+        };
+        let mut response = ask(github)?;
+        if matches!(response.status, 401 | 403 | 404) && !github.token.is_empty() {
+            response = ask(&github.anonymous())?;
+        }
         match response.status {
             200 => {}
-            401 => return Err(format!("GitHub rejected the token. {sign_in}")),
-            status @ (403 | 404) => {
-                return Err(format!(
-                    "No access to the releases of {} (HTTP {status}). The token needs read access to the repository.",
-                    self.repo
-                ))
-            }
+            404 => return Err("No release has been published yet.".into()),
+            403 | 429 => return Err("GitHub is limiting requests from this network. Try again in an hour.".into()),
             status => return Err(format!("GitHub answered HTTP {status} while checking for updates.")),
         }
         response
@@ -263,9 +267,17 @@ impl Updater {
         // Only the name's last part: an asset's name is GitHub's, but it is never a path here.
         let name = Path::new(&asset.name).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "download".into());
         let file = folder.join(name);
-        let mut request = github.request(Request::get(asset.api_url.clone()), "application/octet-stream");
-        request.timeout = Duration::from_secs(600);
-        match http::download(&request, &file, asset.size, progress)? {
+        let mut progress = progress;
+        let mut fetch = |github: &GitHub| {
+            let mut request = github.request(Request::get(asset.api_url.clone()), "application/octet-stream");
+            request.timeout = Duration::from_secs(600);
+            http::download(&request, &file, asset.size, &mut progress)
+        };
+        let mut status = fetch(github)?;
+        if matches!(status, 401 | 403 | 404) && !github.token.is_empty() {
+            status = fetch(&github.anonymous())?;
+        }
+        match status {
             200 => Ok(file),
             status => Err(format!("Downloading {} failed (HTTP {status}).", asset.name)),
         }
@@ -300,37 +312,20 @@ impl Updater {
         if version != expected_version {
             return Err(format!("The archive contains version {version}, not {expected_version}."));
         }
-        // Downloads carry the quarantine flag, and Gatekeeper would refuse an unnotarized app.
-        let _ = tool("/usr/bin/xattr", &["-dr", "com.apple.quarantine", &app.to_string_lossy()], 30);
-
+        let (old_requirement, new_requirement) = (designated_requirement(target), designated_requirement(&app));
+        may_replace(old_requirement.as_deref(), new_requirement.as_deref())?;
+        if new_requirement.is_some() {
+            let whole = tool("/usr/bin/codesign", &["--verify", "--strict", "--deep", &app.to_string_lossy()], 120)?;
+            if !whole.ok() {
+                return Err(format!("The update's signature is broken, so it was not installed: {}", whole.output()));
+            }
+        }
         let parent = parent_of(target);
         if !is_writable(&parent) {
             return Err(format!("Cannot write to {}. Move the app to a folder you own, or install the update by hand.", parent.display()));
         }
-        let old_requirement = designated_requirement(target);
-        let new_requirement = designated_requirement(&app);
 
-        // Park the old bundle under a name that reads well in the Trash ("Baboon.sh 0.2.1.app").
-        let old_info = info_dictionary(target);
-        let old_version = old_info["CFBundleShortVersionString"].as_str().filter(|v| !v.is_empty()).unwrap_or("previous");
-        let base = target.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let mut parked = parent.join(format!("{base} {old_version}.app"));
-        if parked.exists() {
-            parked = parent.join(format!("{base} {old_version} {}.app", &uuid::Uuid::new_v4().simple().to_string()[..4]));
-        }
-        let had_old = target.exists();
-        if had_old {
-            std::fs::rename(target, &parked).map_err(|e| e.to_string())?;
-        }
-        if let Err(error) = std::fs::rename(&app, target) {
-            if had_old {
-                let _ = std::fs::rename(&parked, target);
-            }
-            return Err(format!("Could not move the new app into place: {error}"));
-        }
-        if had_old {
-            dispose_old(&parked);
-        }
+        put_in_place(&app, target, dispose_old)?;
         if old_requirement != new_requirement {
             // A new signing requirement makes macOS's stored Accessibility grant stale, so clear
             // it and let the new build ask again.
@@ -338,6 +333,51 @@ impl Updater {
         }
         Ok(())
     }
+}
+
+/// Copies the bundle `app` to `target`. It is copied beside the target first and renamed into
+/// place, so a copy that fails half way, or one from another disk, leaves what was there as it
+/// was. What was there is parked under a name that reads well in the Trash ("Baboon.sh
+/// 0.2.1.app") and handed to `dispose_old`.
+pub(crate) fn put_in_place(app: &Path, target: &Path, dispose_old: impl FnOnce(&Path)) -> Result<(), String> {
+    let parent = target.parent().unwrap_or(Path::new("/"));
+    let short_id = || uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
+    let arriving = parent.join(format!(".baboon-arriving-{}.app", short_id()));
+    let copied = tool("/usr/bin/ditto", &[&app.to_string_lossy(), &arriving.to_string_lossy()], 120)?;
+    let gone_on_failure = |problem: String| {
+        let _ = std::fs::remove_dir_all(&arriving);
+        Err(problem)
+    };
+    if !copied.ok() {
+        return gone_on_failure(format!("Could not copy the app into {}: {}", parent.display(), copied.output()));
+    }
+    // A download carries the quarantine flag, which Gatekeeper would refuse an unnotarized app
+    // for. Whoever is running this has let the app in already.
+    let _ = tool("/usr/bin/xattr", &["-dr", "com.apple.quarantine", &arriving.to_string_lossy()], 30);
+
+    let had_old = target.exists();
+    let old_info = if had_old { info_dictionary(target) } else { Value::Null };
+    let old_version = old_info["CFBundleShortVersionString"].as_str().filter(|v| !v.is_empty()).unwrap_or("previous");
+    let base = target.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut parked = parent.join(format!("{base} {old_version}.app"));
+    if parked.exists() {
+        parked = parent.join(format!("{base} {old_version} {}.app", short_id()));
+    }
+    if had_old {
+        if let Err(error) = std::fs::rename(target, &parked) {
+            return gone_on_failure(format!("Could not move the old app aside: {error}"));
+        }
+    }
+    if let Err(error) = std::fs::rename(&arriving, target) {
+        if had_old {
+            let _ = std::fs::rename(&parked, target);
+        }
+        return gone_on_failure(format!("Could not move the new app into place: {error}"));
+    }
+    if had_old {
+        dispose_old(&parked);
+    }
+    Ok(())
 }
 
 /// Checks a downloaded file against the release's `.sha256` file (shasum format).
@@ -421,7 +461,7 @@ fn tool(program: &str, args: &[&str], seconds: u64) -> Result<shell::ShellResult
     shell::run(program, args, None, Duration::from_secs(seconds)).map_err(|e| e.to_string())
 }
 
-fn is_writable(folder: &Path) -> bool {
+pub(crate) fn is_writable(folder: &Path) -> bool {
     let Ok(path) = std::ffi::CString::new(folder.to_string_lossy().as_bytes()) else { return false };
     // SAFETY: `path` is a valid C string for the length of the call.
     unsafe { libc::access(path.as_ptr(), libc::W_OK) == 0 }
@@ -429,7 +469,25 @@ fn is_writable(folder: &Path) -> bool {
 
 fn designated_requirement(app: &Path) -> Option<String> {
     let result = tool("/usr/bin/codesign", &["-d", "-r-", &app.to_string_lossy()], 20).ok()?;
-    result.output().split('\n').find(|line| line.starts_with("designated")).map(str::to_string)
+    requirement_in(&result.output())
+}
+
+/// The requirement in what `codesign -d -r-` printed. An ad-hoc signature's is a comment there:
+/// "# designated => cdhash …".
+fn requirement_in(printed: &str) -> Option<String> {
+    printed.split('\n').map(|line| line.trim_start_matches(['#', ' '])).find(|line| line.starts_with("designated")).map(str::to_string)
+}
+
+/// Whether a copy signed as `old` may be replaced by one signed as `new`. The checksum comes from
+/// the same place as the download, so it proves nothing about who made it; the certificate does.
+/// A copy with no certificate (built here, signed ad-hoc) has nothing to hold an update to.
+fn may_replace(old: Option<&str>, new: Option<&str>) -> Result<(), String> {
+    match old.filter(|requirement| requirement.contains("certificate")) {
+        Some(old) if new != Some(old) => Err("The update is not signed with the certificate this copy is, so it was not installed. \
+             If the project changed its certificate, its releases page says so: download it from there."
+            .into()),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]
@@ -551,20 +609,23 @@ mod tests {
             "/assets/2" => (200, "application/octet-stream", "hello".into()),
             "/repos/acme/gone/releases/latest" => (404, "application/json", "{}".into()),
             "/repos/acme/odd/releases/latest" => (200, "application/json", "[]".into()),
+            "/repos/acme/busy/releases/latest" => (403, "application/json", "{}".into()),
+            // A stale token is refused where nobody at all is let in.
+            "/repos/acme/open/releases/latest" if asked.header("authorization").is_some() => (401, "application/json", "{}".into()),
+            "/repos/acme/open/releases/latest" => (200, "application/json", r#"{"tag_name":"v1.0.0"}"#.into()),
             _ => (401, "application/json", "{}".into()),
         });
         let github = GitHub::new(&server.url, "token");
         let updater = |repo: &str| Updater { repo: repo.into(), ..Updater::default() };
         // The stand-in's answer is fixed text; the release itself is parsed above.
+        assert_eq!(updater("acme/odd").latest_release(&github).unwrap_err(), "Could not read the release information from GitHub.");
+        assert_eq!(updater("acme/gone").latest_release(&github).unwrap_err(), "No release has been published yet.");
         assert_eq!(
-            updater("acme/odd").latest_release(&github, "Sign in.").unwrap_err(),
-            "Could not read the release information from GitHub."
+            updater("acme/busy").latest_release(&github).unwrap_err(),
+            "GitHub is limiting requests from this network. Try again in an hour."
         );
-        assert_eq!(
-            updater("acme/gone").latest_release(&github, "Sign in.").unwrap_err(),
-            "No access to the releases of acme/gone (HTTP 404). The token needs read access to the repository."
-        );
-        assert_eq!(updater("acme/else").latest_release(&github, "Sign in.").unwrap_err(), "GitHub rejected the token. Sign in.");
+        assert_eq!(updater("acme/open").latest_release(&github).unwrap().version, "1.0.0", "a refused token is left out");
+        assert_eq!(updater("acme/open").latest_release(&github.anonymous()).unwrap().version, "1.0.0", "and none is needed");
         assert_eq!(updater("acme/app").releases_page(), "https://github.com/acme/app/releases");
 
         let asset = ReleaseAsset { id: 2, name: "../App.zip".into(), size: 5, api_url: format!("{}/assets/2", server.url) };
@@ -583,6 +644,22 @@ mod tests {
         let missing = ReleaseAsset { api_url: format!("{}/assets/9", server.url), ..asset };
         assert_eq!(updater("acme/app").download(&github, &missing, |_| {}).unwrap_err(), "Downloading ../App.zip failed (HTTP 401).");
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn an_update_must_be_signed_as_the_copy_it_replaces_is() {
+        let printed = |line: &str| requirement_in(&format!("Executable=/Applications/App.app/Contents/MacOS/app\n{line}"));
+        let ours = printed("designated => identifier \"a.b\" and certificate leaf = H\"aa\"");
+        let theirs = printed("designated => identifier \"a.b\" and certificate leaf = H\"bb\"");
+        let adhoc = printed("# designated => cdhash H\"cc\"");
+        assert_eq!(adhoc.as_deref(), Some("designated => cdhash H\"cc\""));
+        assert_eq!(may_replace(ours.as_deref(), ours.as_deref()), Ok(()));
+        for other in [&theirs, &adhoc, &None] {
+            assert!(may_replace(ours.as_deref(), other.as_deref())
+                .unwrap_err()
+                .starts_with("The update is not signed with the certificate"));
+        }
+        assert_eq!(may_replace(adhoc.as_deref(), ours.as_deref()), Ok(()));
     }
 
     fn bundle(at: &Path, identifier: &str, version: &str, marker: &str) {

@@ -210,6 +210,42 @@ pub fn find_executable(name: &str, home: &std::path::Path) -> Option<std::path::
     places.into_iter().map(|place| std::path::Path::new(&place).join(name)).find(|candidate| is_executable(candidate))
 }
 
+/// Whether there is a git to run. A Mac without Apple's command line tools has only a stand-in
+/// at `/usr/bin/git`, and running that puts up the system's "install the tools" dialog, once
+/// for every call. Looked for by file, so asking never brings it up. Once found it is taken as
+/// there for good.
+pub fn git_installed() -> bool {
+    static FOUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    use std::sync::atomic::Ordering::Relaxed;
+    if FOUND.load(Relaxed) {
+        return true;
+    }
+    let path = child_environment().remove("PATH").unwrap_or_default();
+    let developer = std::env::var("DEVELOPER_DIR").ok();
+    let found = git_among(
+        path.split(':'),
+        developer.as_deref().into_iter().chain([
+            "/var/db/xcode_select_link",
+            "/Library/Developer/CommandLineTools",
+            "/Applications/Xcode.app/Contents/Developer",
+        ]),
+    );
+    FOUND.store(found, Relaxed);
+    found
+}
+
+fn needs_git(program: &str) -> std::io::Result<()> {
+    if program == "git" && !git_installed() {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "Git is not installed on this Mac."));
+    }
+    Ok(())
+}
+
+fn git_among<'a>(mut path: impl Iterator<Item = &'a str>, mut developer: impl Iterator<Item = &'a str>) -> bool {
+    path.any(|folder| folder != "/usr/bin" && is_executable(&std::path::Path::new(folder).join("git")))
+        || developer.any(|folder| is_executable(&std::path::Path::new(folder).join("usr/bin/git")))
+}
+
 pub fn run(program: &str, args: &[&str], cwd: Option<&str>, timeout: Duration) -> std::io::Result<ShellResult> {
     run_with_input(program, args, cwd, None, timeout)
 }
@@ -252,6 +288,7 @@ pub fn run_with_input(
     if cancel.as_ref().is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst)) {
         return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "Aborted"));
     }
+    needs_git(program)?;
     let _permit = admitted(cancel.as_deref())?;
     let mut command = Command::new(program);
     command.args(args).stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -329,6 +366,7 @@ pub struct RawOutput {
 /// Runs a command and keeps at most `limit + 1` bytes of what it wrote: one byte over the limit
 /// is the sentinel that says there was more. The rest is drained so the command can exit.
 pub fn run_raw(program: &str, args: &[&str], cwd: Option<&str>, timeout: Duration, limit: usize) -> std::io::Result<RawOutput> {
+    needs_git(program)?;
     let _permit = admitted(None)?;
     let mut command = Command::new(program);
     command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -558,5 +596,18 @@ mod tests {
         assert!(!is_session_marker("CODEX_HOME", "/x"));
         assert!(!is_session_marker("CLAUDE_CONFIG_DIR", "/x"));
         assert!(!is_session_marker("PATH", "/bin"));
+    }
+
+    #[test]
+    fn the_systems_stand_in_for_git_does_not_count_as_git() {
+        let root = std::env::temp_dir().join(format!("baboon-git-there-{}", uuid::Uuid::new_v4()));
+        let tools = root.join("tools/usr/bin");
+        std::fs::create_dir_all(&tools).unwrap();
+        std::os::unix::fs::symlink("/bin/echo", tools.join("git")).unwrap();
+        let (bin, developer) = (tools.to_string_lossy().into_owned(), root.join("tools").to_string_lossy().into_owned());
+        assert!(!git_among(["/usr/bin", "/nowhere"].into_iter(), ["/nowhere"].into_iter()), "/usr/bin/git alone proves nothing");
+        assert!(git_among(["/usr/bin"].into_iter(), [developer.as_str()].into_iter()));
+        assert!(git_among([bin.as_str()].into_iter(), std::iter::empty()));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

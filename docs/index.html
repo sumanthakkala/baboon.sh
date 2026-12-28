@@ -96,7 +96,7 @@ footer{padding:40px 0 56px;border-top:1.5px solid #e3dcd1;font-size:16px;color:v
     <h1>Mental clarity while agents build.</h1>
     <div class="row">
       <p><b>Baboon.sh is an open-source agentic development environment.</b> <span class="soft">Many agents, many repos, one window. Always know what is running, which task it belongs to and what it changed.</span></p>
-      <div class="btns"><a class="btn a" href="https://github.com/sumanthakkala/baboon.sh">Get it on GitHub</a><a class="btn b" href="#look">Look inside</a></div>
+      <div class="btns"><a class="btn a" href="#install">Install</a><a class="btn b" href="#look">Look inside</a></div>
     </div>
   </header>
 </div>
@@ -142,11 +142,9 @@ footer{padding:40px 0 56px;border-top:1.5px solid #e3dcd1;font-size:16px;color:v
 </div>
 
 <section class="dark" id="install"><div class="w two">
-  <div><h2>Build it in a few minutes.</h2><p class="soft" style="margin-top:20px;max-width:40ch">You need macOS 14 or later, Xcode's command line tools and Rust. There is no packaged release yet.</p></div>
-  <pre><s># get the code and install the app</s>
-git clone https://github.com/sumanthakkala/baboon.sh.git
-cd baboon.sh
-make install
+  <div><h2>Install it in a minute.</h2><p class="soft" style="margin-top:20px;max-width:40ch">You need macOS 14 or later and git. Or <a href="https://github.com/sumanthakkala/baboon.sh/releases/latest">download the disk image</a>: the first launch then needs one “Open Anyway” in System Settings.</p></div>
+  <pre><s># install the latest release</s>
+curl -fsSL https://raw.githubusercontent.com/sumanthakkala/baboon.sh/main/scripts/install.sh | sh
 
 <s># let Claude Code make its own pods</s>
 claude mcp add -s user baboon-sh -- \
@@ -158,7 +156,7 @@ claude mcp add -s user baboon-sh -- \
   <ul class="limits" style="margin-top:0">
     <li>There is no Baboon.sh server and no telemetry. Your agents still talk to their own providers.</li>
     <li>It asks Anthropic for your Claude plan limits, using Claude Code's sign-in. You can turn that off.</li>
-    <li>It isn't notarized by Apple.</li>
+    <li>It is signed, but not notarized by Apple. A browser download needs “Open Anyway” once.</li>
     <li>It can't merge pull requests yet.</li>
   </ul>
 </div></section>

@@ -44,7 +44,26 @@ pub struct UpdatesView {
     watching: bool,
 }
 
+impl UpdatesView {
+    /// The restart into an update was called off. The new version is in place already, so it is
+    /// what opens next.
+    pub fn stay(&mut self) {
+        if self.known.phase() == Phase::Restarting {
+            self.known.set(Phase::Idle);
+            self.known.status = Some("Updated. The new version starts the next time you open Baboon.sh.".into());
+        }
+    }
+}
+
 impl Shell {
+    /// An installed update restarts the app the way Quit ends it: unsaved files ask first, and
+    /// what the engine still has to write is written.
+    pub fn restart_into_update(&mut self, cx: &mut Context<Self>) {
+        if self.updates.known.phase() == Phase::Restarting && self.quit_prompt.is_none() && !self.relaunches {
+            self.quit_act(crate::app_menu::QuitAct::Relaunch, cx);
+        }
+    }
+
     pub fn update_act(&mut self, act: UpdateAct, window: &mut gpui::Window, cx: &mut Context<Self>) {
         match act {
             UpdateAct::Check => self.check_for_updates(cx),
@@ -145,6 +164,7 @@ impl Shell {
             let busy = this.update(cx, |shell: &mut Shell, cx| {
                 cx.notify();
                 let busy = shell.updates.known.phase().is_busy();
+                shell.restart_into_update(cx);
                 if !busy {
                     shell.updates.watching = false;
                 }
@@ -206,9 +226,8 @@ pub fn view(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let pane = form().child(section(palette, Some("This copy"), rows).child(footer(
         palette,
         &format!(
-            "Releases come from github.com/{repo} (read with the GitHub access set up under GitHub). Updating downloads the release, \
-             verifies its checksum, replaces the app in place and relaunches it. Permissions and keychain items carry over as long as \
-             the release is signed with the same certificate."
+            "Releases come from github.com/{repo}; no GitHub account is needed. Updating downloads the release, checks it \
+             against its checksum and this copy\u{2019}s certificate, replaces the app and reopens it. Permissions carry over."
         ),
     )));
     let Some(release) = &known.available else { return pane };
@@ -272,7 +291,7 @@ pub fn view(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         Phase::Idle | Phase::Checking => div()
             .text_size(pt(11.5))
             .text_color(palette.secondary())
-            .child("Downloads, verifies, replaces the app in place, and relaunches.")
+            .child("Downloads, verifies, replaces the app and reopens it. Terminals and agents running in it end.")
             .into_any_element(),
     };
     let installing = phase.is_busy();

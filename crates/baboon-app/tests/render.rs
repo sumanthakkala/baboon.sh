@@ -846,6 +846,7 @@ fn the_accessibility_banner_resets_an_older_builds_grant_once_per_click() {
     let counter = runs.clone();
     let mut window = Driven::open(1400.0, 880.0, snapshot, move |shell| {
         shell.asks_accessibility = true;
+        shell.app_icons.cursor = Some("/Applications/Cursor.app".into());
         shell.accessibility_reset = Some(std::sync::Arc::new(move || {
             counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }));
@@ -7317,6 +7318,13 @@ fn a_session_is_deleted_after_a_question_and_moved_to_the_terminal_app_from_its_
     // This window drives no Cursor: asked to continue there, it says so and nothing is lost.
     window.run(baboon_app::Act::Session(SessionAct::ContinueInCursor(key.clone())));
     window.until("the refusal", |shell| matches!(&shell.sheet, Some(Sheet::Question(question)) if question.title.contains("Cursor")));
+    // Folders too: a button that does nothing says nothing about why.
+    window.update(|shell, _| shell.sheet = None);
+    window.run(baboon_app::Act::OpenInCursor(vec!["/w/main".into()]));
+    window.until(
+        "the refusal for folders",
+        |shell| matches!(&shell.sheet, Some(Sheet::Question(question)) if question.title.contains("Cursor")),
+    );
     window.run(baboon_app::Act::Sheet(SheetAct::Submit));
 
     // No default terminal yet: the chooser asks, and the command runs in the one picked.
@@ -7746,6 +7754,70 @@ fn a_newer_release_is_found_shown_with_its_notes_and_offered_everywhere() {
     // The engine was told as well: the next look at it does not bring the banner back.
     window.engine_until("the engine to hear", |api| api.updates().banner_dismissed);
     let _ = std::fs::remove_dir_all(base);
+}
+
+/// An update installed restarts the app as Quit would: a file unsaved asks first, and called
+/// off there, the pane says when the new version starts.
+#[test]
+fn an_installed_update_asks_about_unsaved_files_before_it_restarts() {
+    use baboon_app::app_menu::QuitAct;
+    use baboon_core::update::Phase;
+    let mut window = Driven::open(1280.0, 860.0, busy("cursor-dark"), |_| {});
+    window.update(|shell, cx| {
+        shell.files.edits.edited("typed", "/w/main/notes.txt", "saved", None);
+        shell.updates.known.set(Phase::Installing);
+        shell.restart_into_update(cx);
+    });
+    assert!(window.read(|shell| shell.quit_prompt.is_none()), "nothing before it is in place");
+    window.update(|shell, cx| {
+        shell.updates.known.set(Phase::Restarting);
+        shell.restart_into_update(cx);
+    });
+    assert_eq!(window.read(|shell| shell.quit_prompt.clone()), Some(vec!["/w/main/notes.txt".to_string()]));
+    window.run(baboon_app::Act::Quit(QuitAct::Cancel));
+    window.update(|shell, cx| shell.restart_into_update(cx));
+    assert!(window.read(|shell| shell.quit_prompt.is_none() && !shell.relaunches), "asked once");
+    assert!(window.read(|shell| shell.updates.known.status.as_deref().is_some_and(|status| status.contains("next time you open"))));
+}
+
+/// A copy just downloaded: opened from its disk image it offers to move to Applications, and
+/// without git it says so, until each is settled.
+#[test]
+fn a_new_copy_says_what_it_still_needs_until_it_has_it() {
+    use baboon_app::arrival::{ArrivalAct, Places};
+    let root = std::env::temp_dir().join(format!("baboon-arrival-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (bundle, apps) = (root.join("image/Demo.app"), root.join("Applications"));
+    std::fs::create_dir_all(bundle.join("Contents")).unwrap();
+    let there = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let look = there.clone();
+    let mut window = Driven::open(1280.0, 860.0, busy("cursor-dark"), move |_| {});
+    let shown = |window: &mut Driven| window.update(|shell, cx| baboon_app::arrival::banners(shell, cx).is_some());
+    assert!(!shown(&mut window), "nothing to say for a copy that is settled");
+    // The folder it should go to cannot be made: said, and the app stays.
+    let bad = Places { bundle: bundle.clone(), folders: vec!["/System/No Such Folder".into()] };
+    window.update(move |shell, cx| {
+        shell.arrival.places = Some(bad);
+        shell.arrival.git = Some(std::sync::Arc::new(move || look.load(std::sync::atomic::Ordering::SeqCst)));
+        shell.look_for_git(cx);
+    });
+    window.picture("arrival");
+    assert!(shown(&mut window) && window.read(|shell| shell.arrival.git_missing));
+    window.run(baboon_app::Act::Arrival(ArrivalAct::MoveIn));
+    window.until("the refusal", |shell| shell.arrival.problem.is_some());
+    assert!(window.read(|shell| !shell.arrival.moving && !shell.relaunches));
+
+    // Git arrives: its banner goes at the next look, and it is not looked for again.
+    there.store(true, std::sync::atomic::Ordering::SeqCst);
+    window.update(|shell, cx| shell.look_for_git(cx));
+    assert!(window.read(|shell| !shell.arrival.git_missing && shell.arrival.git.is_none()));
+
+    let folders = vec![apps.clone()];
+    window.update(move |shell, _| shell.arrival.places = Some(Places { bundle, folders }));
+    window.run(baboon_app::Act::Arrival(ArrivalAct::MoveIn));
+    window.until("the move", |shell| shell.relaunches);
+    assert!(apps.join("Demo.app/Contents").is_dir());
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// The right-clicks that copy and close: a strip tab (this one, the others, all; where it is

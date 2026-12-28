@@ -293,6 +293,15 @@ pub fn activate(pid: i32) -> bool {
     unsafe { bbn_activate(pid) == 1 }
 }
 
+/// Unhides another app and brings it forward. False when `pid` is no app (a server with no
+/// window, a process that is gone).
+pub fn bring_forward(pid: i32) -> bool {
+    unsafe {
+        bbn_app_unhide(pid);
+        bbn_activate(pid) == 1
+    }
+}
+
 /// Whether this app is the active one. Main thread.
 pub fn self_active() -> bool {
     unsafe { bbn_self_active() == 1 }

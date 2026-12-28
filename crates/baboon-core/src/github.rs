@@ -317,7 +317,8 @@ impl std::fmt::Display for GitHubError {
 
 // MARK: The client
 
-/// GitHub's API with one token. Cheap to make; holds nothing between calls.
+/// GitHub's API with one token, or with none (an empty one) for what is public. Cheap to make;
+/// holds nothing between calls.
 #[derive(Debug, Clone)]
 pub struct GitHub {
     pub api_base: String,
@@ -333,10 +334,15 @@ impl GitHub {
         &self.api_base
     }
 
+    /// The same API asked as nobody in particular.
+    pub fn anonymous(&self) -> GitHub {
+        GitHub::new(&self.api_base, "")
+    }
+
     pub(crate) fn request(&self, request: Request, accept: &str) -> Request {
+        let request = if self.token.is_empty() { request } else { request.header("Authorization", &format!("Bearer {}", self.token)) };
         let mut request = request
             .header("Accept", accept)
-            .header("Authorization", &format!("Bearer {}", self.token))
             .header("X-GitHub-Api-Version", "2022-11-28")
             .header("User-Agent", concat!("BaboonDesktop/", env!("CARGO_PKG_VERSION")));
         request.timeout = Duration::from_secs(60);

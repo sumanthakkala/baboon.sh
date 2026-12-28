@@ -55,6 +55,21 @@ pub fn socket_path() -> PathBuf {
     data_dir().join("baboon.sock")
 }
 
+/// The process answering on the socket at `path`, or none when nobody is. Asked of the kernel,
+/// so a server too busy to answer still counts.
+pub fn pid_serving(path: &Path) -> Option<i32> {
+    use std::os::fd::AsRawFd;
+    let stream = UnixStream::connect(path).ok()?;
+    let mut pid: libc::pid_t = 0;
+    let mut size = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+    // SAFETY: the descriptor is open for the length of the call, and `pid` has the `size` bytes
+    // the option fills.
+    let asked = unsafe {
+        libc::getsockopt(stream.as_raw_fd(), libc::SOL_LOCAL, libc::LOCAL_PEERPID, (&mut pid as *mut libc::pid_t).cast(), &mut size)
+    };
+    (asked == 0 && pid > 0).then_some(pid)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IpcError(pub String);
 
@@ -347,5 +362,18 @@ mod tests {
         assert_eq!(socket_path(), PathBuf::from("/tmp/bh/baboon.sock"));
         std::env::remove_var("BABOON_HOME");
         assert!(socket_path().ends_with("Library/Application Support/Baboon.sh Rust/baboon.sock"));
+    }
+
+    #[test]
+    fn whoever_answers_on_a_socket_is_known_by_its_process() {
+        let path = std::env::temp_dir().join(format!("bbn-pid-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(pid_serving(&path), None);
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        assert_eq!(pid_serving(&path), Some(std::process::id() as i32));
+        // The file outlives the process that made it: nobody is there.
+        drop(listener);
+        assert_eq!(pid_serving(&path), None);
+        let _ = std::fs::remove_file(&path);
     }
 }

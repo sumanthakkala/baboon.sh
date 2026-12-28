@@ -26,6 +26,24 @@
 	<string>public.app-category.developer-tools</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
+	<!-- What macOS asks the app for on behalf of the terminals, agents and git it runs. Without a
+	     reason here the request is refused, or the dialog says nothing about why. -->
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Baboon.sh opens commands in iTerm2 for you, and programs in its terminals may control other apps.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Baboon.sh reads the projects you keep on your Desktop. Agents and terminals in it may too.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Baboon.sh reads the projects you keep in Documents. Agents and terminals in it may too.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Baboon.sh reads the projects you keep in Downloads. Agents and terminals in it may too.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>A program running in one of Baboon.sh’s terminals wants to reach devices on your network.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>A program running in one of Baboon.sh’s terminals wants to use the microphone, such as an agent’s voice mode.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Baboon.sh reads the projects you keep on network volumes. Agents and terminals in it may too.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Baboon.sh reads the projects you keep on removable volumes. Agents and terminals in it may too.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Baboon reads the battery level of your Bluetooth keyboards, mice and other devices for the Pulse Deck. Nothing is sent anywhere.</string>
 	<key>NSHighResolutionCapable</key>

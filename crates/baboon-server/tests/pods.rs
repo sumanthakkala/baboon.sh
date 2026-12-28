@@ -808,6 +808,10 @@ fn github_stand_in(f: &Fixture) -> (baboon_core::http::standin::StandIn, PathBuf
     let made_at = remotes.clone();
     let server = StandIn::serve(move |asked| {
         let body: Value = serde_json::from_str(&asked.body).unwrap_or(Value::Null);
+        // What is public is not refused to nobody in particular: there is no such release.
+        if asked.header("authorization").is_none() && asked.path().ends_with("/releases/latest") {
+            return (404, "application/json", "{}".into());
+        }
         if asked.header("authorization") != Some("Bearer ghp_test") {
             return (401, "application/json", r#"{"message":"Bad credentials"}"#.into());
         }
@@ -864,9 +868,9 @@ fn a_check_for_updates_says_what_github_said() {
     f.api.updater.repo = "acme/lib".into();
     let checked = ask(&mut f, "update.check").unwrap();
     assert_eq!(checked["current"], baboon_ipc::VERSION);
-    assert_eq!(checked["status"], "No access to the releases of acme/lib (HTTP 404). The token needs read access to the repository.");
+    assert_eq!(checked["status"], "No release has been published yet.");
     assert_eq!((&checked["available"], &checked["checkedAt"]), (&Value::Null, &Value::Null));
-    assert!(ask(&mut f, "update.install").unwrap_err().starts_with("No update available (No access to the releases"));
+    assert!(ask(&mut f, "update.install").unwrap_err().starts_with("No update available (No release has been published yet"));
 }
 
 #[test]

@@ -7,20 +7,30 @@ use futures::StreamExt;
 use gpui::{point, prelude::*, px, size, App, Bounds, TitlebarOptions, WindowBounds, WindowOptions};
 use std::sync::{Arc, Mutex};
 
+/// A file of the repository this was built from, for a debug build run from its build folder. A
+/// release carries what it needs in its bundle, and nothing of where it was built.
+#[cfg(debug_assertions)]
+fn in_repository(path: &str) -> Option<std::path::PathBuf> {
+    Some(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(path))
+}
+
+#[cfg(not(debug_assertions))]
+fn in_repository(_: &str) -> Option<std::path::PathBuf> {
+    None
+}
+
 /// The picture the menu bar's item is drawn with: the bundle's, or the repository's when the
 /// app is run from a build folder.
 fn menu_bar_icon() -> Option<std::path::PathBuf> {
     let bundled = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/MenuBarIcon.png")));
-    let built = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/MenuBarIcon.png");
-    bundled.into_iter().chain([built]).find(|path| path.is_file())
+    bundled.into_iter().chain(in_repository("resources/MenuBarIcon.png")).find(|path| path.is_file())
 }
 
 /// The explorer's icon theme: the bundle's, or the repository's vendored copy when the app is
 /// run from a build folder; none when neither is there.
 fn file_icons() -> Option<baboon_app::files::FileIcons> {
     let bundled = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/file-icons")));
-    let built = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/file-icons");
-    bundled.into_iter().chain([built]).find_map(|root| baboon_app::files::FileIcons::at(&root))
+    bundled.into_iter().chain(in_repository("vendor/file-icons")).find_map(|root| baboon_app::files::FileIcons::at(&root))
 }
 
 fn main() {
@@ -29,10 +39,23 @@ fn main() {
     let _ = std::env::set_current_dir("/");
     baboon_core::system::raise_open_files();
     let dir = baboon_ipc::data_dir();
+    // One copy to a data folder: two would write over each other's state file. A second one
+    // (opened from the disk image, say) brings the first forward and goes.
+    if let Some(running) = baboon_ipc::pid_serving(&baboon_ipc::socket_path()) {
+        if !baboon_core::ax::bring_forward(running) {
+            baboon_core::system::alert(
+                "Baboon.sh is already running",
+                &format!("Process {running} is using its data. Quit that first, then open Baboon.sh again."),
+            );
+        }
+        std::process::exit(0);
+    }
     let mut engine = match Engine::open(&dir) {
         Ok(engine) => engine,
         Err(error) => {
+            // Opened from the Finder there is no terminal to read this in.
             eprintln!("Baboon.sh: {error}");
+            baboon_core::system::alert("Baboon.sh cannot open", &format!("{error}\n\nIts data is in {}.", dir.display()));
             std::process::exit(1);
         }
     };
@@ -41,7 +64,7 @@ fn main() {
     engine.hand_over_theme_default();
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
     // A backup reads these two folders and a restore writes into them.
-    let (backup_home, backup_data) = (home.clone(), dir.clone());
+    let (backup_home, backup_data, arrival_home) = (home.clone(), dir.clone(), home.clone());
     let scanner = baboon_core::sessions::Scanner::new(home, Some(dir.join("session-ties.json")));
     let mut api = Api::with_scanner(engine, scanner)
         .with_secrets(Box::new(baboon_core::secrets::Keychain::login(baboon_core::secrets::SERVICE)))
@@ -49,6 +72,7 @@ fn main() {
     // With no token pasted in Settings, GitHub's is the `gh` CLI's own sign-in.
     api.github_access.use_cli = true;
     api.launches_commands = true;
+    api.window_restarts = true;
     let selection = api.window();
     // An item in the menu bar, unless Settings says not: looked at when the app starts.
     let in_menu_bar = api.engine.setting_at(&["showInMenuBar"]).and_then(|value| value.as_bool()).unwrap_or(true);
@@ -142,6 +166,9 @@ fn main() {
                 shell.grotto.native_clipboard = true;
                 shell.grotto.drag_out = Some(std::rc::Rc::new(baboon_app::drag_native::begin));
                 shell.start_watching(cx);
+                shell.arrival.places = baboon_app::arrival::Places::of_this_app(&arrival_home);
+                shell.arrival.git = Some(Arc::new(baboon_core::shell::git_installed));
+                shell.look_for_git(cx);
                 shell.updates.auto = true;
                 shell.start_update_checks(cx);
                 // The agent CLIs that can write a commit message: a handful of stats, once.
@@ -214,6 +241,10 @@ fn main() {
                     store.perform(|api| baboon_core::shell::as_background(|| api.refresh_activity(false)));
                     // Keep Awake reaches its end, or its limit, with the window in use or not.
                     if this.update(cx, |shell, cx| shell.awake_tick(cx)).is_err() {
+                        return;
+                    }
+                    // An update installed over the socket restarts the app too.
+                    if this.update(cx, |shell, cx| shell.restart_into_update(cx)).is_err() {
                         return;
                     }
                     // Reviews asked of the user are found whether or not the window is in use.

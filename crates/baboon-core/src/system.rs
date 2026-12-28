@@ -93,6 +93,48 @@ pub fn raise_open_files() -> u64 {
     target
 }
 
+/// The system's own alert, with an OK button, for what has to be said before there is a window
+/// to say it in. Returns once it is closed. Needs no running app.
+pub fn alert(title: &str, message: &str) {
+    use std::ffi::{c_void, CString};
+    type Ref = *const c_void;
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFStringCreateWithCString(allocator: Ref, text: *const std::ffi::c_char, encoding: u32) -> Ref;
+        fn CFRelease(object: Ref);
+        fn CFUserNotificationDisplayAlert(
+            timeout: f64,
+            flags: usize,
+            icon: Ref,
+            sound: Ref,
+            localization: Ref,
+            header: Ref,
+            message: Ref,
+            default_button: Ref,
+            alternate_button: Ref,
+            other_button: Ref,
+            response: *mut usize,
+        ) -> i32;
+    }
+    const UTF8: u32 = 0x0800_0100;
+    let none = std::ptr::null();
+    let text = |text: &str| CString::new(text.replace('\0', "")).unwrap_or_default();
+    let (title, message) = (text(title), text(message));
+    // SAFETY: both strings are NUL-terminated UTF-8 and outlive the calls; null is allowed for
+    // every reference left out; what is created here is released here.
+    unsafe {
+        let (title, message) =
+            (CFStringCreateWithCString(none, title.as_ptr(), UTF8), CFStringCreateWithCString(none, message.as_ptr(), UTF8));
+        let mut response = 0;
+        CFUserNotificationDisplayAlert(0.0, 0, none, none, none, title, message, none, none, none, &mut response);
+        for made in [title, message] {
+            if !made.is_null() {
+                CFRelease(made);
+            }
+        }
+    }
+}
+
 /// The account's full name, as `NSFullUserName` gives it: the password database's name field
 /// up to its first comma, else the login name, else `$USER`. The stash signs messages with it.
 pub fn account_name() -> String {

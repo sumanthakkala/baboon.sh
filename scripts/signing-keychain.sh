@@ -1,11 +1,10 @@
-# Sourced by build-app.sh and make-dmg.sh.
+# Sourced by build-app.sh, make-dmg.sh and the certificate scripts.
 #
-# The "Baboon.sh Signing" identity lives in its own keychain, which must NOT stay in the
-# keychain search list: any app that searches the keychain while a custom keychain in the list
-# is locked (which it is after every reboot) shows "… wants to use the baboon-sh-signing
-# keychain. Please enter the keychain password." But codesign only finds the identity, and
-# evaluates trust in its self-signed certificate, when the keychain IS in the list. So the list
-# gains the keychain for the seconds a script signs and is restored on exit, whatever happens.
+# The "Baboon.sh Signing" identity lives in a keychain of its own, which is never put in the
+# keychain search list: any app that searches the keychain while a custom one in the list is
+# locked (as it is after every reboot) shows "… wants to use the baboon-sh-signing keychain."
+# codesign takes the keychain by path and the identity by its hash instead. Found that way the
+# certificate needs no trust settings either, so making it asks for no password.
 SIGN_KEYCHAIN="$HOME/Library/Keychains/baboon-sh-signing.keychain-db"
 
 # The keychain's password is random, made on this Mac by make-signing-cert.sh and kept in a file
@@ -32,30 +31,25 @@ signing_keychain_new_password() {
   signing_keychain_password
 }
 
-typeset -a ORIGINAL_SEARCH_LIST
-signing_keychain_enter() {
-  [[ -f "$SIGN_KEYCHAIN" ]] || return 0
-  # It locks on reboot; unlock it first, so codesign never pops a password dialog.
-  if ! security unlock-keychain -p "$(signing_keychain_password)" "$SIGN_KEYCHAIN" 2>/dev/null; then
-    echo "  the signing keychain could not be unlocked, so its identity is not used." >&2
-    echo "  Set BABOON_SIGN_KEYCHAIN_PASSWORD, or delete $SIGN_KEYCHAIN and run make cert again." >&2
-    return 0
+# Finds the identity called $1. Sets SIGN_HASH (empty when there is none) and SIGN_KEYCHAIN_ARGS,
+# what codesign needs beside it. The signing keychain is looked in first, then the usual ones,
+# where only an identity macOS trusts (a Developer ID) counts.
+typeset -a SIGN_KEYCHAIN_ARGS
+signing_identity() {
+  SIGN_HASH=""
+  SIGN_KEYCHAIN_ARGS=()
+  if [[ -f "$SIGN_KEYCHAIN" ]]; then
+    # It locks on reboot; unlock it first, so codesign never pops a password dialog.
+    if security unlock-keychain -p "$(signing_keychain_password)" "$SIGN_KEYCHAIN" 2>/dev/null; then
+      SIGN_HASH=$(security find-identity -p codesigning "$SIGN_KEYCHAIN" | awk -v name="\"$1\"" 'index($0, name) { print $2; exit }')
+      [[ -n "$SIGN_HASH" ]] && SIGN_KEYCHAIN_ARGS=(--keychain "$SIGN_KEYCHAIN")
+    else
+      echo "  the signing keychain could not be unlocked, so its identity is not used." >&2
+      echo "  Set BABOON_SIGN_KEYCHAIN_PASSWORD, or restore the identity from its backup (make-signing-cert.sh import)." >&2
+    fi
   fi
-  ORIGINAL_SEARCH_LIST=()
-  while IFS= read -r line; do
-    entry="${line#"${line%%[![:space:]]*}"}"   # trim leading spaces (never call this `path`: zsh ties that to PATH)
-    entry="${entry%\"}"; entry="${entry#\"}"      # strip quotes
-    [[ -f "$entry" && "$entry" != "$SIGN_KEYCHAIN" ]] && ORIGINAL_SEARCH_LIST+=("$entry")
-  done < <(security list-keychains -d user)
-  security list-keychains -d user -s "${ORIGINAL_SEARCH_LIST[@]}" "$SIGN_KEYCHAIN"
+  if [[ -z "$SIGN_HASH" ]]; then
+    SIGN_HASH=$(security find-identity -v -p codesigning 2>/dev/null | awk -v name="$1" 'index($0, "\"" name) { print $2; exit }')
+  fi
+  return 0
 }
-
-signing_keychain_leave() {
-  [[ ${#ORIGINAL_SEARCH_LIST[@]} -gt 0 ]] || return 0
-  security list-keychains -d user -s "${ORIGINAL_SEARCH_LIST[@]}"
-  ORIGINAL_SEARCH_LIST=()
-}
-
-# Script-scoped, not inside the function: in zsh an EXIT trap set within a function fires
-# when that function returns, which would take the keychain out again before signing.
-trap signing_keychain_leave EXIT

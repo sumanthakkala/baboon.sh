@@ -8,7 +8,8 @@ APP="/Applications/Baboon.sh.app"
 STATE_DIR="$HOME/Library/Application Support/Baboon.sh Rust"
 MARK="$STATE_DIR/installed-requirement.txt"
 mkdir -p "$STATE_DIR"
-NEW=$(codesign -d -r- "$APP" 2>&1 | grep '^designated' || true)
+# An ad-hoc signature's requirement is printed as a comment: "# designated => cdhash …".
+NEW=$(codesign -d -r- "$APP" 2>&1 | sed -n 's/^#* *\(designated .*\)/\1/p')
 OLD=$(cat "$MARK" 2>/dev/null || true)
 if [[ "$NEW" != "$OLD" ]]; then
   if [[ -n "$OLD" ]]; then

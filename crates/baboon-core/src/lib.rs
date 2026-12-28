@@ -51,6 +51,7 @@ pub mod palette;
 pub mod panes;
 pub mod persistence;
 pub mod pets;
+pub mod placement;
 pub mod pod_selection;
 pub mod pods_page;
 pub mod pricing;

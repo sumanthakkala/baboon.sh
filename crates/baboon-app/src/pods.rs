@@ -194,7 +194,14 @@ pub fn also_open(shell: &Shell) -> Vec<Worktree> {
 }
 
 /// A banner across the page: a glyph, a title over a line of explanation, buttons at the end.
-fn banner(palette: &Palette, glyph: &'static str, tint: gpui::Hsla, title: String, detail: &'static str, buttons: Vec<AnyElement>) -> Div {
+pub(crate) fn banner(
+    palette: &Palette,
+    glyph: &'static str,
+    tint: gpui::Hsla,
+    title: String,
+    detail: impl Into<gpui::SharedString>,
+    buttons: Vec<AnyElement>,
+) -> Div {
     div()
         .flex()
         .items_center()
@@ -212,15 +219,16 @@ fn banner(palette: &Palette, glyph: &'static str, tint: gpui::Hsla, title: Strin
                 .min_w_0()
                 .gap(pt(2.0))
                 .child(div().text_size(pt(13.0)).font_weight(FontWeight::SEMIBOLD).child(title))
-                .child(div().text_size(pt(11.5)).text_color(palette.secondary()).child(detail)),
+                .child(div().text_size(pt(11.5)).text_color(palette.secondary()).child(detail.into())),
         )
         .children(buttons)
 }
 
-/// Accessibility not granted: Cursor's windows cannot be read or moved until it is.
+/// Accessibility not granted: Cursor's windows cannot be read or moved until it is. Nothing to
+/// say on a Mac without Cursor; docking an app asks for it where it is needed.
 pub(crate) fn accessibility_banner(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
     let palette = &shell.palette;
-    if !shell.asks_accessibility || shell.snapshot.windows_readable {
+    if !shell.asks_accessibility || shell.snapshot.windows_readable || shell.app_icons.cursor.is_none() {
         return None;
     }
     Some(

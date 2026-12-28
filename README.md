@@ -59,9 +59,10 @@ the changes, and delete the pod when the work is done.
 ## Limits
 
 - macOS 14 or later only.
-- There is no release yet. You build it from source.
-- It is not notarized. Without a Developer ID certificate, macOS may ask for the Accessibility
-  permission again after each rebuild. `make cert` creates a local certificate that avoids this.
+- It is signed with its own certificate and not notarized by Apple, so the first launch of a copy
+  downloaded with a browser needs "Open Anyway" once.
+- A copy you build yourself is signed ad-hoc, and macOS asks for the Accessibility permission again
+  after each rebuild. `make cert` creates a local certificate that avoids this.
 - Fan control needs a build signed with a certificate.
 - Linear, Jira and deploys are tested against stand-in servers, not the live services.
 - Deploys are found by workflow name. The name must say that it deploys and where, such as
@@ -73,7 +74,26 @@ the changes, and delete the pod when the work is done.
 
 ## Install
 
-You need Xcode's command line tools and Rust through [rustup](https://rustup.rs).
+You need macOS 14 or later, on Apple silicon or Intel, and git.
+
+**From Terminal.** This downloads the latest release, checks it and puts it in Applications, with
+no dialogs:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/sumanthakkala/baboon.sh/main/scripts/install.sh | sh
+```
+
+**From the disk image.** Download it from the
+[latest release](https://github.com/sumanthakkala/baboon.sh/releases/latest), drag Baboon.sh into
+Applications and open it. macOS stops it the first time, because the app is signed but not
+registered with Apple:
+
+1. Click **Done**, not **Move to Trash**.
+2. In System Settings → Privacy & Security, scroll down and click **Open Anyway**, then confirm.
+
+This is once per Mac. Updates install from inside the app.
+
+**From source.** You need Xcode's command line tools and Rust through [rustup](https://rustup.rs).
 
 ```sh
 xcode-select --install
@@ -84,8 +104,8 @@ cd baboon.sh
 make install
 ```
 
-This builds the app and puts it in `/Applications`. The first build takes several minutes. To try
-it without installing, use `make dev`: it runs a separate copy with its own data.
+The first build takes several minutes. To try it without installing, use `make dev`: it runs a
+separate copy with its own data.
 
 Then create a project by choosing the folder that holds your repositories. Accessibility is needed
 only to manage Cursor windows and dock other apps. GitHub features use your `gh` sign-in or a token
@@ -138,7 +158,7 @@ keychain. The CLI uses a socket that only your user can open.
 | Service | When |
 | --- | --- |
 | Your git remotes | Fetching, cloning and publishing |
-| GitHub | Pull requests, reviews, deploys and avatars; update checks at launch and every 6 hours (can be turned off) |
+| GitHub | Pull requests, reviews, deploys and avatars; update checks, with no account needed, at launch and every 6 hours (can be turned off) |
 | Linear or Jira | Only when connected |
 | `api.anthropic.com` | Claude plan limits for Silicon Burn, using Claude Code's sign-in. **On by default**; turn it off in Settings → Silicon Burn |
 | `api.open-meteo.com` | Weather on the Pulse Deck, while that page shows |

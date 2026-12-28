@@ -23,6 +23,13 @@ if [[ -n "$DIRTY" ]]; then
   printf '  %s\n' "$DIRTY" >&2
   exit 1
 fi
+# What is published is what this commit builds: the bundle records the commit count it was made at.
+BUILT=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" -c "Print :CFBundleVersion" build.noindex/Baboon.sh.app/Contents/Info.plist | paste -sd ' ' -)
+if [[ "$BUILT" != "$VERSION $(git rev-list --count HEAD)" ]]; then
+  echo "the build ($BUILT) is not of this commit ($VERSION $(git rev-list --count HEAD)); run make dmg again" >&2
+  exit 1
+fi
+(cd dist && shasum -a 256 -c --status "Baboon.sh-$VERSION.sha256") || { echo "dist/ does not match its checksums; run make dmg again" >&2; exit 1; }
 git fetch -q origin
 if ! git branch -r --contains HEAD | grep -q .; then
   echo "HEAD is not on the remote yet; push first (the release tag must point at a pushed commit)" >&2

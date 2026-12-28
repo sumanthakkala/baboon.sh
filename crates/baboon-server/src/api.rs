@@ -87,6 +87,9 @@ pub struct Api {
     pub terminals: Option<Vec<terminals::TerminalApp>>,
     /// Whether a command is really handed to a terminal app; only the app itself says so.
     pub launches_commands: bool,
+    /// There is a window, and it restarts the app once an update is installed: it may have
+    /// unsaved files to ask about. With none, the install restarts it.
+    pub window_restarts: bool,
     /// What was handed to a terminal app, or would have been: the command, the folder, the app.
     pub launched: Vec<(String, String, String)>,
     /// Cursor and its windows; `None` where the desktop is left alone.
@@ -267,6 +270,7 @@ impl Api {
             activity: HashMap::new(),
             scanned: None,
             launches_commands: false,
+            window_restarts: false,
             launched: Vec::new(),
             attention: Default::default(),
             watching: Default::default(),
@@ -331,11 +335,13 @@ impl Api {
 
     /// Asks GitHub for the latest release and keeps the answer. One request, made here.
     pub fn check_for_updates(&mut self) {
-        let stored = self.github_stored();
-        let hint = self.github_access.auth_hint(stored.as_deref());
-        let github = self.github();
-        let updater = self.updater.clone();
-        self.updates.check(baboon_ipc::VERSION, baboon_core::time::now_seconds(), || updater.latest_release(&github?, &hint));
+        let (github, updater) = (self.github_for_releases(), self.updater.clone());
+        self.updates.check(baboon_ipc::VERSION, baboon_core::time::now_seconds(), || updater.latest_release(&github));
+    }
+
+    /// The app's releases are public: a token is used when there is one, and none is needed.
+    fn github_for_releases(&mut self) -> GitHub {
+        self.github().unwrap_or_else(|_| GitHub::new(&self.github_api, ""))
     }
 
     /// The banner about the release waiting was closed; a different release brings it back.
@@ -352,10 +358,12 @@ impl Api {
         }
         let target = std::env::current_exe().ok().and_then(|exe| update::bundle_of(&exe));
         let target = target.ok_or("This copy is not an app bundle, so there is nothing to install an update over.")?;
-        let (github, updater, phase) = (self.github()?, self.updater.clone(), self.updates.phase.clone());
+        let (github, updater, phase) = (self.github_for_releases(), self.updater.clone(), self.updates.phase.clone());
         let Some(release) = self.updates.available.clone() else { return Err("No update available.".into()) };
+        let window_restarts = self.window_restarts;
         std::thread::spawn(move || {
-            if update::Updates::install(&phase, &release, &updater, &github, &target).is_ok() && update::relaunch(&target).is_ok() {
+            let installed = update::Updates::install(&phase, &release, &updater, &github, &target).is_ok();
+            if installed && !window_restarts && update::relaunch(&target).is_ok() {
                 std::process::exit(0);
             }
         });

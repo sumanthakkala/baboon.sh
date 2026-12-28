@@ -11,6 +11,7 @@ pub mod app_icon;
 pub mod app_icon_native;
 pub mod app_icons;
 pub mod app_menu;
+pub mod arrival;
 pub mod awake_controls;
 pub mod backdrop;
 pub mod backup_sheets;

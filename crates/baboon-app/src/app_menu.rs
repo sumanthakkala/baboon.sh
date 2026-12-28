@@ -293,6 +293,7 @@ impl Shell {
             QuitAct::Cancel => {
                 self.quit_prompt = None;
                 self.relaunches = false;
+                self.updates.stay();
             }
             QuitAct::Anyway => {
                 self.quit_prompt = None;
@@ -318,7 +319,8 @@ impl Shell {
             // The relauncher waits for this process to be gone, then opens the bundle again; a
             // copy that is not an app bundle has nothing to open and only quits.
             if self.relaunches {
-                if let Some(bundle) = std::env::current_exe().ok().and_then(|exe| baboon_core::update::bundle_of(&exe)) {
+                let here = || std::env::current_exe().ok().and_then(|exe| baboon_core::update::bundle_of(&exe));
+                if let Some(bundle) = self.arrival.moved_to.take().or_else(here) {
                     let _ = baboon_core::update::relaunch(&bundle);
                 }
             }

@@ -34,5 +34,8 @@ make install      # build and put the app in /Applications
   socket (`~/.baboon-dev`). Use it to try a change; do not open `build.noindex/Baboon.sh.app`.
 - `make install` replaces the installed app. Agents: run it only when asked. It refuses while the
   app hosts terminals, because installing would end the sessions inside them. `FORCE=1` overrides.
+- `make dmg` builds what a release ships, universal and signed, into `dist/`; `make release`
+  publishes it. The version is in `Cargo.toml`, the notes in `CHANGELOG.md`. Installed copies only
+  accept updates signed with the certificate they carry, so releases keep using the same one.
 - The first build compiles GPUI and takes several minutes.
 - After changing a dependency, run `make notices`.

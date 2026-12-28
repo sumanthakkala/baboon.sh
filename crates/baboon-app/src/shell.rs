@@ -362,6 +362,8 @@ pub enum Act {
         pane: Uuid,
         zone: baboon_core::panes::DropZone,
     },
+    /// What a copy just downloaded still needs: a place in Applications, git.
+    Arrival(crate::arrival::ArrivalAct),
     /// Quitting, and the question about unsaved files.
     Quit(crate::app_menu::QuitAct),
     /// The menu bar panel: its page, the window brought forward, the app ended.
@@ -505,6 +507,8 @@ pub struct Shell {
     pub commit_agents: Option<std::sync::Arc<baboon_core::commit_message::Agents>>,
     /// What is known about updates, and the check by the clock (the app's alone).
     pub updates: crate::updates_pane::UpdatesView,
+    /// What a copy just downloaded still needs.
+    pub arrival: crate::arrival::Arrival,
     /// Where releases come from, for the pane to say.
     pub updates_repo: String,
     /// The terminal whose page should take the keys at the next draw.
@@ -694,6 +698,7 @@ impl Shell {
             screens: Default::default(),
             commit_agents: None,
             updates: crate::updates_pane::UpdatesView::default(),
+            arrival: Default::default(),
             updates_repo: baboon_core::update::Updater::default().repo,
             watching: None,
             scripts: Default::default(),
@@ -1556,9 +1561,15 @@ impl Shell {
             }
             Act::OpenInCursor(paths) => {
                 if !paths.is_empty() {
-                    self.ask(move |api| {
-                        let _ = api.open_in_cursor(&paths);
-                    });
+                    self.ask_then(
+                        cx,
+                        move |api| api.open_in_cursor(&paths),
+                        |shell, opened, cx| {
+                            if let Err(problem) = opened {
+                                shell.say(problem, cx);
+                            }
+                        },
+                    );
                 }
             }
             Act::OpenInTerminal(paths) => {
@@ -1566,6 +1577,10 @@ impl Shell {
                 return;
             }
             Act::MenuBar(act) => self.menu_bar_act(act, window, cx),
+            Act::Arrival(act) => {
+                self.arrival_act(act, cx);
+                return;
+            }
             Act::Quit(act) => {
                 self.quit_act(act, cx);
                 return;
@@ -1718,6 +1733,7 @@ impl Shell {
             Act::TurnMenu { session, turn } => self.turn_menu(&session, &turn, window, cx),
             Act::StepMenu { session, step } => self.step_menu(&session, &step, window, cx),
             Act::Tick => {
+                self.look_for_git(cx);
                 self.take_note_clicks(window, cx);
                 // The docked apps chosen for the top bar are listed whatever page shows.
                 if self.selection.available.contains(&baboon_core::window::MainView::DockedApps) {
@@ -2034,6 +2050,14 @@ impl Render for Shell {
         }
         let palette = self.palette.clone();
         self.prepare_pets(window, cx);
+        // What the app has to say over its main pages: what a new copy needs, then a release
+        // that waits. Never over another program's window.
+        let over_page = if self.selection.workbench.is_none() && self.selection.main_view != MainView::DockedApps {
+            let said: Vec<_> = crate::arrival::banners(self, cx).into_iter().chain(crate::updates_pane::banner(self, cx)).collect();
+            (!said.is_empty()).then(|| div().flex().flex_col().flex_none().children(said))
+        } else {
+            None
+        };
         let content = match &self.selection.workbench {
             // Settings take the window's content while they are open; the tabs wait behind.
             _ if self.settings_cover() => crate::settings::page(self, cx).into_any_element(),
@@ -2045,8 +2069,7 @@ impl Render for Shell {
                 let height = f32::from(viewport.height) / zoom - crate::topbar::HEIGHT - crate::tabstrip::HEIGHT;
                 crate::workbench::page(self, target, f32::from(viewport.width) / zoom, height, window, cx).into_any_element()
             }
-            // A release that waits is said over every main page but another program's window.
-            None => match crate::updates_pane::banner(self, cx).filter(|_| self.selection.main_view != MainView::DockedApps) {
+            None => match over_page {
                 Some(banner) => div()
                     .flex()
                     .flex_col()

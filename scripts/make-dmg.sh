@@ -45,15 +45,19 @@ if [[ $NOTARIZE == 1 ]]; then
   rm -rf "$WORK"
 fi
 
-STAGE="$(mktemp -d)/Baboon.sh $VERSION"
-mkdir -p "$STAGE"
-cp -R "$APP" "$STAGE/"
+STAGE="$(mktemp -d)/Baboon.sh"
+mkdir -p "$STAGE/.background"
+ditto "$APP" "$STAGE/Baboon.sh.app"
+# The window's layout and picture (scripts/dmg-layout.py). The picture is found by the volume's
+# name, so the name carries no version.
+cp resources/dmg/DS_Store "$STAGE/.DS_Store"
+cp resources/dmg/background.tiff "$STAGE/.background/background.tiff"
 ln -s /Applications "$STAGE/Applications"
 cp docs/READ-ME-FIRST.txt "$STAGE/Read Me First.txt"
 
 echo "▸ creating $DMG"
 rm -f "$DMG"
-hdiutil create -volname "Baboon.sh $VERSION" -srcfolder "$STAGE" -ov -format UDZO -quiet "$DMG"
+hdiutil create -volname "Baboon.sh" -srcfolder "$STAGE" -fs HFS+ -ov -format UDZO -quiet "$DMG"
 rm -rf "$(dirname "$STAGE")"
 
 # The disk image is signed only when it is also notarized. On macOS 15 and later Gatekeeper
