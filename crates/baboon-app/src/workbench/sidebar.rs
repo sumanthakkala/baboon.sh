@@ -45,6 +45,15 @@ pub mod metrics {
     pub const EDGE: f32 = 4.0;
     pub const CORNER: f32 = 8.0;
     pub const CHEVRON: f32 = 13.0;
+    /// The room under the lines of a row shown whole: one that fits as it is stays its height.
+    pub const GROWN_PAD: f32 = 1.0;
+    /// A port's chip with the gap after it, "+3" for those that do not fit, and what a running
+    /// row spends on everything else: its edges, its lines, its glyph and its markers.
+    pub const PORT: f32 = 62.0;
+    pub const MORE_PORTS: f32 = 22.0;
+    pub const BESIDE_PORTS: f32 = 150.0;
+    /// What more of its name a list's head keeps beside its ports.
+    pub const HEAD_TITLE: f32 = 60.0;
     /// A hierarchy line, the room before the repository's own and before the list's inside it,
     /// and the room after either.
     pub const GUIDE: f32 = 2.0;
@@ -556,7 +565,7 @@ impl Fill {
     }
 }
 
-/// The group a row's marker and its actions share: the one steps aside for the other.
+/// The group a row makes with its actions, which show while the pointer is on the row.
 fn action_group(id: &SharedString) -> SharedString {
     SharedString::from(format!("{id}-actions"))
 }
@@ -575,12 +584,14 @@ fn frame(
     trailing: Option<AnyElement>,
     selected: bool,
 ) -> Stateful<Div> {
-    let group = action_group(&id);
+    // Each column is as tall as the row is at rest: in one grown under the pointer the glyph and
+    // the markers stay where they were.
+    let column = || div().flex().flex_none().items_center().h(pt(height));
     div()
         .id(id)
         .flex()
         .flex_none()
-        .items_center()
+        .items_start()
         .w_full()
         .min_w_0()
         .h(pt(height))
@@ -590,23 +601,19 @@ fn frame(
         .rounded(pt(if height > m::ONE_LINE_ROW { m::CORNER } else { 5.0 }))
         .cursor_pointer()
         .when(selected, |this| this.bg(crate::controls::selection(palette)))
-        .child(div().flex().flex_none().items_center().justify_center().w(pt(m::CHEVRON)).children(
+        .child(column().justify_center().w(pt(m::CHEVRON)).children(
             chevron.map(|open| icon(if open { "chevron-down" } else { "chevron-right" }).size(pt(9.0)).text_color(palette.secondary())),
         ))
-        .child(div().flex().flex_none().items_center().justify_center().w(pt(m::GLYPH)).child(glyph))
-        .child(div().flex().flex_1().min_w_0().items_center().child(body))
-        .children(trailing.map(|trailing| {
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_end()
-                .gap(pt(m::TRAILING_GAP))
-                .ml(pt(m::TRAILING_GAP - m::GLYPH_GAP))
-                .h_full()
-                .group_hover(group, |style| style.opacity(0.0))
-                .child(trailing)
-        }))
+        .child(column().justify_center().w(pt(m::GLYPH)).child(glyph))
+        .child(div().flex().flex_1().min_w_0().min_h(pt(height)).items_center().child(body))
+        .children(
+            trailing.map(|trailing| column().justify_end().gap(pt(m::TRAILING_GAP)).ml(pt(m::TRAILING_GAP - m::GLYPH_GAP)).child(trailing)),
+        )
+}
+
+/// Lets a row be taller than it is at rest, for what it shows whole under the pointer.
+fn growing(row: Stateful<Div>, height: f32) -> Stateful<Div> {
+    row.h_auto().min_h(pt(height))
 }
 
 /// A row on the list's own ground, lit under the pointer.
@@ -667,6 +674,8 @@ fn row_action(
         .when(enabled, |this| this.child(glow(palette, id, m::GLOW)))
         .child(icon(glyph).size(pt(14.0)).text_color(if enabled { palette.secondary() } else { palette.tertiary().opacity(0.6) }))
         .tip(palette, help)
+        // A hand that slips a little on the button is not dragging the row under it.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
             // The row under the action keeps its own click.
             cx.stop_propagation();
@@ -677,26 +686,35 @@ fn row_action(
         .into_any_element()
 }
 
-/// Puts a row's actions at its trailing edge while the pointer is on the row: they take the
-/// place of the row's marker, and nothing in the row moves for them.
-fn with_actions(row: Stateful<Div>, id: &SharedString, ground: Hsla, actions: Vec<AnyElement>) -> Stateful<Div> {
+/// Puts a row's marker at its trailing edge, and its actions beside the marker while the pointer
+/// is on the row. They lie over the end of a long name; the marker stays, and nothing moves.
+fn with_actions(
+    row: Stateful<Div>,
+    id: &SharedString,
+    ground: Hsla,
+    actions: Vec<AnyElement>,
+    trailing: Option<AnyElement>,
+) -> Stateful<Div> {
+    let marker = div().relative().flex().flex_none().items_center().h_full().ml(pt(m::TRAILING_GAP - m::GLYPH_GAP)).children(trailing);
     if actions.is_empty() {
-        return row;
+        return row.child(marker);
     }
     let group = action_group(id);
-    row.relative().group(group.clone()).child(
-        div()
-            .absolute()
-            .top_0()
-            .right(pt(m::EDGE))
-            .h_full()
-            .flex()
-            .items_center()
-            .rounded(pt(5.0))
-            .bg(ground)
-            .opacity(0.0)
-            .group_hover(group, |style| style.opacity(1.0))
-            .children(actions),
+    row.group(group.clone()).child(
+        marker.child(
+            div()
+                .absolute()
+                .top_0()
+                .right(gpui::relative(1.0))
+                .h_full()
+                .flex()
+                .items_center()
+                .rounded(pt(5.0))
+                .bg(ground)
+                .opacity(0.0)
+                .group_hover(group, |style| style.opacity(1.0))
+                .children(actions),
+        ),
     )
 }
 
@@ -828,6 +846,66 @@ fn one_line(palette: &Palette, title: impl Into<SharedString>, selected: bool) -
         .into_any_element()
 }
 
+/// The two lines of a session or of something running: its name, then the ports it serves on and
+/// what it is doing. At rest each is one line, cut where the room ends, with the ports that fit
+/// and how many more there are; `whole` is the row under the pointer, which shows all of it.
+fn running_lines(
+    palette: &Palette,
+    title: String,
+    detail: String,
+    selected: bool,
+    whole: bool,
+    ports: Vec<AnyElement>,
+    room: usize,
+) -> AnyElement {
+    let more = if whole { 0 } else { ports.len().saturating_sub(room) };
+    let shown = ports.len() - more;
+    let chips = ports.into_iter().take(shown);
+    let line = |this: Div| if whole { this } else { this.truncate() };
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .min_w_0()
+        .gap(pt(1.0))
+        // The first line stays where it was when the lines under it need more room.
+        .when(whole, |this| this.pt(pt(1.0)).pb(pt(m::GROWN_PAD)))
+        .child(line(div().w_full().min_w_0()).font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).child(title))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .w_full()
+                .min_w_0()
+                .gap(pt(4.0))
+                .when(whole, |this| this.flex_wrap())
+                .children(chips)
+                .children((more > 0).then(|| more_ports(palette, more)))
+                // What was asked can be a page long; the tooltip and the session itself have it all.
+                .child(
+                    line(div().min_w_0().when(whole, |this| this.line_clamp(2).text_ellipsis()))
+                        .text_size(pt(12.0))
+                        .text_color(palette.secondary())
+                        .child(detail),
+                ),
+        )
+        .into_any_element()
+}
+
+/// "+3": how many ports there was no room for.
+pub fn more_ports(palette: &Palette, more: usize) -> Div {
+    div().flex_none().text_size(pt(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(palette.green()).child(format!("+{more}"))
+}
+
+/// How many ports a running row has room for at rest in a sidebar this wide: always one.
+pub fn ports_at_rest(width: f32, ports: usize) -> usize {
+    let room = width - m::BESIDE_PORTS;
+    if room >= ports as f32 * m::PORT {
+        return ports;
+    }
+    (((room - m::MORE_PORTS) / m::PORT).floor().max(1.0) as usize).min(ports)
+}
+
 fn two_lines(palette: &Palette, title: String, detail: String, selected: bool) -> AnyElement {
     div()
         .flex()
@@ -893,7 +971,7 @@ pub fn sidebar(shell: &Shell, target: &Target, worktrees: &[Worktree], width: f3
                 Some(item) => {
                     let repository = rows.repositories.get(index).copied().unwrap_or(0);
                     let lines = guides(&shell.palette, repository, item);
-                    let row = item_row(shell, &rows.showing, item.clone(), index, repository, rows.now, cx);
+                    let row = item_row(shell, &rows.showing, item.clone(), index, repository, rows.now, width, cx);
                     // Each row draws its own stretch of the lines, its whole height, so the
                     // stretches of consecutive rows join.
                     div()
@@ -1001,9 +1079,21 @@ fn open(page: Page, cx: &mut Context<Shell>) -> Click {
     }))
 }
 
-fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, repository: usize, now: f64, cx: &mut Context<Shell>) -> AnyElement {
+#[allow(clippy::too_many_arguments)]
+fn item_row(
+    shell: &Shell,
+    showing: &Page,
+    item: Item,
+    index: usize,
+    repository: usize,
+    now: f64,
+    width: f32,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
     let palette = &shell.palette;
     let id = SharedString::from(format!("sidebar-row-{index}"));
+    let row_key = item_key(&item);
+    let whole = shell.sidebar_whole.as_deref() == Some(row_key.as_str());
     match item {
         Item::SectionHead(worktree) => {
             let path = worktree.path.clone();
@@ -1288,10 +1378,10 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, repository:
                 Some(open),
                 icon("diff").size(pt(13.0)).text_color(palette.orange()).into_any_element(),
                 one_line(palette, "Changes", selected),
-                trailing,
+                None,
                 selected,
             );
-            with_actions(filled(built, palette, opened(open), selected), &id, ground(palette, selected, open), actions)
+            with_actions(filled(built, palette, opened(open), selected), &id, ground(palette, selected, open), actions, trailing)
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::ToggleChanges { path: path.clone() }, window, cx)))
                 .into_any_element()
         }
@@ -1334,10 +1424,10 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, repository:
                 None,
                 icon(glyph).size(pt(12.0)).text_color(tint).into_any_element(),
                 one_line(palette, title, false),
-                Some(pill(files, tint)),
+                None,
                 false,
             );
-            with_actions(built, &id, ground(palette, false, false), actions).cursor_default().into_any_element()
+            with_actions(built, &id, ground(palette, false, false), actions, Some(pill(files, tint))).cursor_default().into_any_element()
         }
         Item::ChangeNote(text) => row(
             palette,
@@ -1410,7 +1500,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, repository:
                     .into_any_element(),
                 _ => name.into_any_element(),
             };
-            // Under the pointer the status letter gives its place to what can be done here.
+            // Under the pointer what can be done here stands beside the status letter.
             let whole = format!("{at}/{}", file.path);
             let mut actions = Vec::new();
             match side {
@@ -1473,10 +1563,10 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, repository:
                 None,
                 crate::files::entry_icon(shell, file.path.rsplit('/').next().unwrap_or(&file.path), false, false, 12.0, false),
                 name,
-                Some(slot(letter)),
+                None,
                 picked,
             );
-            with_actions(built, &id, ground(palette, picked, false), actions)
+            with_actions(built, &id, ground(palette, picked, false), actions, Some(slot(letter)))
                 .pane_draggable(palette, Dragged::change(&at, file.clone(), side.clone()))
                 .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                     let beside = event.modifiers().alt;
@@ -1581,7 +1671,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, repository:
                 None,
                 false,
             );
-            with_actions(filled(built, palette, opened(open), false), &id, ground(palette, false, open), actions)
+            with_actions(filled(built, palette, opened(open), false), &id, ground(palette, false, open), actions, None)
                 .on_click(cx.listener(move |this, _, window, cx| this.run(Act::ToggleFiles { path: path.clone() }, window, cx)))
                 .on_mouse_down(
                     MouseButton::Right,
@@ -1696,8 +1786,8 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, repository:
                     .collect(),
                 false => Vec::new(),
             };
-            let built = row(palette, id.clone(), m::ONE_LINE_ROW, file.level, file.open, glyph, name, trailing.map(slot), selected);
-            with_actions(built, &id, ground(palette, selected, false), actions)
+            let built = row(palette, id.clone(), m::ONE_LINE_ROW, file.level, file.open, glyph, name, None, selected);
+            with_actions(built, &id, ground(palette, selected, false), actions, trailing.map(slot))
                 .when(!is_folder, |this| this.pane_draggable(palette, Dragged::page(Page::file(&path), file.entry.name.clone())))
                 .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                     let act = if is_folder {
@@ -1947,7 +2037,17 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, repository:
                 .items_center()
                 // The way in is as tall as the row, as the close of a running one is.
                 .h_full()
-                .children(fraction.map(|fraction| crate::indicators::ring(palette, fraction, 12.0)))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{id}-markers")))
+                        .flex()
+                        .items_center()
+                        .h_full()
+                        .gap(pt(4.0))
+                        .children(crate::indicators::compaction_mark(&session, 12.0))
+                        .children(fraction.map(|fraction| crate::indicators::ring(palette, fraction, 12.0)))
+                        .tip(palette, crate::indicators::context_summary(&session, now)),
+                )
                 .child(resume)
                 .into_any_element();
             row(
@@ -1957,10 +2057,12 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, repository:
                 0,
                 None,
                 provider_mark(session.provider, 16.0).opacity(0.75).into_any_element(),
-                two_lines(palette, title.clone(), detail, selected),
+                running_lines(palette, title.clone(), detail, selected, whole, Vec::new(), 0),
                 Some(trailing),
                 selected,
             )
+            .map(|this| growing(this, m::TWO_LINE_ROW))
+            .on_hover(shows_whole(row_key, cx))
             .when(marked && !selected, |this| crate::motion::row_halo(this, shell, m::CORNER))
             .pane_draggable(palette, Dragged::page(page.clone(), title))
             .on_click(open(page, cx))
@@ -2001,6 +2103,21 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, repository:
             } else {
                 ("Running elsewhere on this Mac", "window", "elsewhere")
             };
+            // Folded, the list still says what is served in it.
+            let origin = if hosted { Origin::Baboon } else { Origin::Elsewhere };
+            let items = shell.snapshot.running.get(&worktree.path).filter(|_| !open).map(Vec::as_slice).unwrap_or(&[]);
+            let mut servers: Vec<_> = items.iter().filter(|item| item.origin == origin).flat_map(|item| &item.servers).collect();
+            servers.sort_by_key(|server| server.order());
+            let room = ports_at_rest(width - m::HEAD_TITLE, servers.len());
+            let more = servers.len() - room;
+            let trailing = div()
+                .flex()
+                .items_center()
+                .gap(pt(4.0))
+                .children(servers.iter().take(room).map(|server| server_chip(palette, &format!("head-{id}"), server.port, cx)))
+                .children((more > 0).then(|| more_ports(palette, more)))
+                .child(pill(running, palette.accent))
+                .into_any_element();
             let built = frame(
                 palette,
                 id,
@@ -2009,7 +2126,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, repository:
                 Some(open),
                 icon(glyph).size(pt(12.0)).text_color(palette.accent).into_any_element(),
                 div().truncate().text_color(palette.accent).child(baboon_core::say::said(title)).into_any_element(),
-                Some(pill(running, palette.accent)),
+                Some(trailing),
                 false,
             );
             filled(built, palette, Fill::Running, false).on_click(toggle(fold_key(key, &worktree.path), cx)).into_any_element()
@@ -2027,13 +2144,47 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, repository:
                 None => div().size(pt(8.0)).rounded_full().border_2().border_color(state_tint(palette, session.state)).into_any_element(),
             });
             let detail = item.subtitle(now);
+            let group = action_group(&id);
+            // Its place is kept, so nothing gives way for it when the pointer comes.
+            let close = item.terminal.as_ref().map(|terminal| {
+                let terminal = terminal.id.clone();
+                let button = row_action(
+                    palette,
+                    format!("{id}-close"),
+                    "x",
+                    if item.session.is_some() {
+                        "Close this terminal (ends the agent’s session here; it can be continued later)"
+                    } else {
+                        "Close this terminal"
+                    },
+                    true,
+                    move |_| Act::CloseTerminal(terminal.clone()),
+                    cx,
+                );
+                div().h_full().flex_none().opacity(0.0).group_hover(group.clone(), |style| style.opacity(1.0)).child(button)
+            });
             let trailing = div()
                 .flex()
                 .items_center()
-                .gap(pt(4.0))
-                .children(item.servers.iter().take(2).map(|server| server_chip(palette, &format!("row-{id}"), server.port, cx)))
-                .children(ring.map(slot))
+                .h_full()
+                .children(close)
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{id}-markers")))
+                        .flex()
+                        .items_center()
+                        .h_full()
+                        .children(item.session.as_ref().and_then(|session| crate::indicators::compaction_mark(session, 12.0)))
+                        .children(ring.map(slot))
+                        .tip(
+                            palette,
+                            item.session.as_ref().map(|session| crate::indicators::context_summary(session, now)).unwrap_or_default(),
+                        ),
+                )
                 .into_any_element();
+            let ports: Vec<AnyElement> =
+                item.servers.iter().map(|server| server_chip(palette, &format!("row-{id}"), server.port, cx).into_any_element()).collect();
+            let room = ports_at_rest(width, ports.len());
             let title = match item.title() {
                 title if title.is_empty() => "Untitled session".to_string(),
                 title => title,
@@ -2045,24 +2196,30 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, repository:
                 .as_ref()
                 .and_then(|session| shell.snapshot.attention.iter().find(|event| event.session_id == session.id()))
                 .map(|event| event.kind);
-            // The ring's own account comes after the row's: one tip for the whole row.
-            let mut help = item.help(marked);
-            if let Some(context) = item.session.as_ref().map(|session| crate::indicators::context_summary(session, now)) {
-                if !context.is_empty() {
-                    help = format!("{help}\n{context}");
-                }
-            }
+            // Said by the glyph, and what the markers count by the markers: a tip of the whole
+            // row's would lie over the ports the pointer came for.
+            let glyph = div()
+                .id(SharedString::from(format!("{id}-glyph")))
+                .flex()
+                .items_center()
+                .justify_center()
+                .size_full()
+                .child(live_glyph(palette, &shell.motion, &item, 13.0))
+                .tip(palette, item.help(marked))
+                .into_any_element();
             let built = frame(
                 palette,
-                id.clone(),
+                id,
                 m::TWO_LINE_ROW,
                 0,
                 None,
-                live_glyph(palette, &shell.motion, &item, 13.0),
-                two_lines(palette, title.clone(), detail, selected),
+                glyph,
+                running_lines(palette, title.clone(), detail, selected, whole, ports, room),
                 Some(trailing),
                 selected,
             )
+            .map(|this| growing(this, m::TWO_LINE_ROW).group(group))
+            .on_hover(shows_whole(row_key, cx))
             .map(|this| filled(this, palette, Fill::Running, selected))
             // A session that wants the user lights its whole row, not only the dot on it.
             .when(marked.is_some() && !selected, |this| crate::motion::row_halo(this, shell, m::CORNER))
@@ -2070,7 +2227,6 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, repository:
                 Some(page) => this.pane_draggable(palette, Dragged::page(page, title)),
                 None => this,
             })
-            .tip(palette, help)
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, _, window, cx| {
@@ -2100,27 +2256,53 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, repository:
                     }
                 }),
             );
-            let actions = match item.terminal.as_ref().map(|terminal| terminal.id.clone()) {
-                Some(terminal) => vec![row_action(
-                    palette,
-                    format!("{id}-close"),
-                    "x",
-                    if item.session.is_some() {
-                        "Close this terminal (ends the agent’s session here; it can be continued later)"
-                    } else {
-                        "Close this terminal"
-                    },
-                    true,
-                    move |_| Act::CloseTerminal(terminal.clone()),
-                    cx,
-                )],
-                None => Vec::new(),
-            };
-            let built = with_actions(built, &id, ground(palette, selected, false), actions);
             match page {
                 Some(page) => built.on_click(open(page, cx)).into_any_element(),
                 None => built.into_any_element(),
             }
+        }
+    }
+}
+
+/// How long the pointer rests on a row before it shows all it has, so that crossing the list
+/// moves nothing in it.
+const WHOLE_AFTER: std::time::Duration = std::time::Duration::from_millis(150);
+/// How long before a port says what it opens: later than other tips, which would lie over the
+/// ports beside it while the pointer is on its way to one of them.
+const TIP_AFTER: std::time::Duration = std::time::Duration::from_millis(1000);
+
+/// Shows a row whole while the pointer rests on it.
+fn shows_whole(key: String, cx: &mut Context<Shell>) -> impl Fn(&bool, &mut gpui::Window, &mut gpui::App) + 'static + use<> {
+    let shell = cx.weak_entity();
+    move |over, _, cx| {
+        let _ = shell.update(cx, |this, cx| if *over { this.point_at_row(&key, cx) } else { this.leave_row(&key, cx) });
+    }
+}
+
+impl Shell {
+    fn point_at_row(&mut self, key: &str, cx: &mut Context<Shell>) {
+        self.sidebar_pointed = Some(key.to_string());
+        let key = key.to_string();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(WHOLE_AFTER).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.sidebar_pointed.as_ref() == Some(&key) && this.sidebar_whole.as_ref() != Some(&key) {
+                    this.sidebar_whole = Some(key);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The row the pointer went to may have been told first, so only this one's word is taken back.
+    fn leave_row(&mut self, key: &str, cx: &mut Context<Shell>) {
+        if self.sidebar_pointed.as_deref() == Some(key) {
+            self.sidebar_pointed = None;
+        }
+        if self.sidebar_whole.as_deref() == Some(key) {
+            self.sidebar_whole = None;
+            cx.notify();
         }
     }
 }
@@ -2148,6 +2330,9 @@ pub fn server_chip(palette: &Palette, place: &str, port: u16, cx: &mut Context<S
         .cursor_pointer()
         .hover(move |style| style.bg(tint.opacity(0.28)))
         .tip(palette, format!("Open http://localhost:{port}"))
+        .tooltip_show_delay(TIP_AFTER)
+        // A hand that slips a little on it is not dragging the row under it.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(move |this, _, window, cx| {
             // The row under it opens its session; the chip is a way out of the app instead.
             cx.stop_propagation();

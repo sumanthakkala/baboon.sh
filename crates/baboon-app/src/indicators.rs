@@ -208,13 +208,28 @@ pub fn ring_tinted(palette: &Palette, fraction: f64, size: f32, tint: gpui::Hsla
 
 const COMPACTION: u32 = 0x30B0C7;
 
+/// How many times a session was compacted, once it has been.
+pub fn compaction_mark(session: &Session, size: f32) -> Option<Div> {
+    let tint = crate::theme::hex(COMPACTION);
+    (session.compactions > 0).then(|| {
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(pt(2.0))
+            .tabular()
+            .text_color(tint)
+            .child(icon("compact").size(pt(size * 0.8)).text_color(tint))
+            .child(div().text_size(pt(size * 0.85)).font_weight(FontWeight::SEMIBOLD).child(session.compactions.to_string()))
+    })
+}
+
 /// A session's context at a glance: how often it was compacted, and the ring.
 pub fn context_glance(palette: &Palette, session: &Session, size: f32) -> Option<Div> {
     let fraction = session.context.as_ref().and_then(|context| context.fraction());
     if session.compactions == 0 && fraction.is_none() {
         return None;
     }
-    let tint = crate::theme::hex(COMPACTION);
     Some(
         div()
             .flex()
@@ -222,15 +237,7 @@ pub fn context_glance(palette: &Palette, session: &Session, size: f32) -> Option
             .items_center()
             .gap(pt(5.0))
             .tabular()
-            .children((session.compactions > 0).then(|| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(pt(2.0))
-                    .text_color(tint)
-                    .child(icon("compact").size(pt(size * 0.8)).text_color(tint))
-                    .child(div().text_size(pt(size * 0.85)).font_weight(FontWeight::SEMIBOLD).child(session.compactions.to_string()))
-            }))
+            .children(compaction_mark(session, size))
             .children(fraction.map(|fraction| ring(palette, fraction, size))),
     )
 }

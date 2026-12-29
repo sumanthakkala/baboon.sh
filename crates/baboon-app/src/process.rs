@@ -229,7 +229,7 @@ pub fn page(shell: &Shell, pid: i32, worktrees: &[Worktree], cx: &mut Context<Sh
         )));
     // What it listens on, each a link to the page it serves.
     let mut ports: Vec<u16> = process.listening_ports.clone();
-    ports.extend(item.servers.iter().filter(|server| server.pid == pid).map(|server| server.port));
+    ports.extend(item.servers.iter().filter(|server| server.pid == pid || server.owner == pid).map(|server| server.port));
     ports.sort_unstable();
     ports.dedup();
     let place = if item.terminal.is_some() { "in a terminal inside Baboon.sh" } else { "started from another window" };

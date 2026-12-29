@@ -309,8 +309,8 @@ pub fn items(sessions: &[Session], hosted: &[HostedTerminal], activity: &Worktre
             })
             .map(|kid| (*kid).clone())
             .collect();
-        let mut servers: Vec<WorktreeServer> = activity.servers.iter().filter(|server| pids.contains(&server.pid)).cloned().collect();
-        servers.sort_by_key(|server| server.port);
+        let mut servers: Vec<WorktreeServer> = activity.servers.iter().filter(|server| pids.contains(&server.owner)).cloned().collect();
+        servers.sort_by_key(WorktreeServer::order);
         (direct, servers)
     };
     let settled = |process: &WorktreeProcess| {
@@ -417,12 +417,12 @@ pub fn items(sessions: &[Session], hosted: &[HostedTerminal], activity: &Worktre
     // 5. Ports on processes that slipped through (an agent process the scan lists without a
     //    session, a process whose parent chain left the worktree): one item per process.
     let mut strays: std::collections::BTreeMap<i32, Vec<WorktreeServer>> = std::collections::BTreeMap::new();
-    for server in activity.servers.iter().filter(|server| !claimed.contains(&server.pid)) {
-        strays.entry(server.pid).or_default().push(server.clone());
+    for server in activity.servers.iter().filter(|server| !claimed.contains(&server.owner)) {
+        strays.entry(server.owner).or_default().push(server.clone());
     }
     for (pid, mut ports) in strays {
         claimed.insert(pid);
-        ports.sort_by_key(|server| server.port);
+        ports.sort_by_key(WorktreeServer::order);
         out.push(LiveItem {
             id: format!("s:{pid}"),
             origin: Origin::Elsewhere,
@@ -494,7 +494,15 @@ mod tests {
     }
 
     fn server(port: u16, pid: i32) -> WorktreeServer {
-        WorktreeServer { port, pid, process_name: "node".into(), command: "next dev".into(), cwd: "/w".into(), started_at: 1_800_000_000.0 }
+        WorktreeServer {
+            port,
+            pid,
+            owner: pid,
+            process_name: "node".into(),
+            command: "next dev".into(),
+            cwd: "/w".into(),
+            started_at: 1_800_000_000.0,
+        }
     }
 
     fn session(id: &str, state: State, host: Option<Host>) -> Session {
@@ -597,6 +605,18 @@ mod tests {
         assert_eq!(found[0].subtitle(NOW), "Waiting for you · 10m ago");
         assert_eq!(summary(&found), LiveSummary { working_agents: 0, waiting_agents: 1, servers: 1, shells: 1 });
         assert_eq!(past_sessions(&sessions).len(), 1);
+    }
+
+    #[test]
+    fn a_server_running_in_another_folder_is_on_the_row_that_started_it() {
+        let activity = WorktreeActivity {
+            processes: vec![process(20, 1, "zsh", &[]), process(21, 20, "node", &[8700])],
+            // The scan names it by the process of the worktree it runs under.
+            servers: vec![server(8700, 21), WorktreeServer { owner: 21, cwd: "/elsewhere".into(), ..server(8643, 90) }],
+        };
+        let found = items(&[], &[], &activity, 999, NOW);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].servers.iter().map(|server| server.port).collect::<Vec<_>>(), [8643, 8700]);
     }
 
     #[test]

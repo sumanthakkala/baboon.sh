@@ -29,6 +29,9 @@ pub struct WorktreeProcess {
 
 const SHELLS: [&str; 8] = ["zsh", "bash", "fish", "sh", "nu", "xonsh", "tcsh", "csh"];
 const INTERPRETERS: [&str; 10] = ["node", "python", "python3", "ruby", "perl", "bun", "deno", "sh", "bash", "zsh"];
+/// The lowest port a system hands out when none is asked for: Linux's range starts here, the
+/// Mac's higher up.
+const FIRST_HANDED_OUT: u16 = 32_768;
 /// `crush` subcommands that are not a session: they read or change Crush's files and exit.
 const CRUSH_ERRANDS: [&str; 14] = [
     "session",
@@ -190,6 +193,12 @@ impl WorktreeProcess {
         None
     }
 
+    /// A shell waiting for someone to type, not one running a command or a script. What is
+    /// started from it is that person's business, wherever this shell itself was opened from.
+    fn is_prompt(&self) -> bool {
+        self.is_shell() && self.arguments.iter().skip(1).all(|a| a.starts_with('-') && (a.starts_with("--") || !a.contains('c')))
+    }
+
     /// What to call it in a list: the command as typed when known, else the name.
     pub fn command_line(&self) -> String {
         if self.arguments.is_empty() {
@@ -224,7 +233,11 @@ impl WorktreeProcess {
 #[derive(Debug, Clone, PartialEq)]
 pub struct WorktreeServer {
     pub port: u16,
+    /// The process that listens.
     pub pid: i32,
+    /// The process in the worktree it runs under: itself, or the nearest one above it there
+    /// when it was started from the worktree and runs in some other folder.
+    pub owner: i32,
     pub process_name: String,
     pub command: String,
     pub cwd: String,
@@ -235,6 +248,12 @@ impl WorktreeServer {
     pub fn url(&self) -> String {
         format!("http://localhost:{}", self.port)
     }
+
+    /// Where it goes in a list: ports someone chose first, lowest first, then those the system
+    /// hands out (a dev server's own channel to its workers), which nobody opens.
+    pub fn order(&self) -> (bool, u16) {
+        (self.port >= FIRST_HANDED_OUT, self.port)
+    }
 }
 
 /// Everything live the process scan found for one worktree.
@@ -242,13 +261,17 @@ impl WorktreeServer {
 pub struct WorktreeActivity {
     /// Oldest first.
     pub processes: Vec<WorktreeProcess>,
-    /// By port.
+    /// By port, each port once: a server and the workers it forked hold the same socket.
     pub servers: Vec<WorktreeServer>,
 }
 
 /// Everything found, keyed by the root (as given) each process belongs to. Only processes whose
 /// working directory is one of `roots` or inside it are kept, so the rest of the machine costs
-/// nothing beyond the working-directory lookup. This process itself is never listed.
+/// nothing beyond a glance. This process itself is never listed.
+///
+/// Servers are the exception: one started from a worktree is that worktree's wherever it runs,
+/// so what descends from a process there is asked for its ports too. It is only ever a server,
+/// never one of the worktree's `processes`, which is what deleting a worktree stops.
 pub fn scan(roots: &[String]) -> HashMap<String, WorktreeActivity> {
     let canonical: Vec<(&str, String)> = roots.iter().map(|r| (r.as_str(), normalized(&canonical_path(r)))).collect();
     let mut by_root: HashMap<String, WorktreeActivity> = HashMap::new();
@@ -257,45 +280,100 @@ pub fn scan(roots: &[String]) -> HashMap<String, WorktreeActivity> {
     }
     let uid = unsafe { libc::getuid() };
     let own = std::process::id() as i32;
+    let read = |pid: i32, info: &Info, cwd: String| WorktreeProcess {
+        pid,
+        parent_pid: info.parent_pid,
+        name: info.name.clone(),
+        executable: executable_path(pid),
+        arguments: arguments(pid),
+        cwd,
+        started_at: info.started_at,
+        listening_ports: Vec::new(),
+    };
+    // Which root each process inside one belongs to, and everything of this user's outside.
+    let mut inside: HashMap<i32, &str> = HashMap::new();
+    let mut outside: HashMap<i32, (Info, String)> = HashMap::new();
     for pid in all_pids() {
         if pid == own {
             continue;
         }
         let Some(cwd) = current_directory(pid).map(|c| normalized(&c)) else { continue };
-        let Some(root) = root_for(&cwd, &canonical) else { continue };
-        let Some(info) = info(pid) else { continue };
-        if info.uid != uid {
+        let Some(info) = info(pid).filter(|info| info.uid == uid) else { continue };
+        let Some(root) = root_for(&cwd, &canonical) else {
+            outside.insert(pid, (info, cwd));
+            continue;
+        };
+        inside.insert(pid, root);
+        let process = WorktreeProcess { listening_ports: listening_ports(pid), ..read(pid, &info, cwd) };
+        let activity = by_root.entry(root.to_string()).or_default();
+        activity.servers.extend(servers_of(&process, pid));
+        activity.processes.push(process);
+    }
+    for (pid, (info, cwd)) in &outside {
+        let mut above = Vec::new();
+        let mut parent = info.parent_pid;
+        let owner = loop {
+            if inside.contains_key(&parent) {
+                break Some(parent);
+            }
+            match outside.get(&parent) {
+                // A chain cannot be longer than there are processes: one read while pids were
+                // being reused could otherwise go round.
+                Some((info, _)) if above.len() < outside.len() => {
+                    above.push(parent);
+                    parent = info.parent_pid;
+                }
+                _ => break None,
+            }
+        };
+        let Some(owner) = owner else { continue };
+        let ports = listening_ports(*pid);
+        if ports.is_empty() {
             continue;
         }
-        let (name, started_at) = (info.name, info.started_at);
-        let process = WorktreeProcess {
-            pid,
-            parent_pid: info.parent_pid,
-            name: name.clone(),
-            executable: executable_path(pid),
-            arguments: arguments(pid),
-            cwd: cwd.clone(),
-            started_at,
-            listening_ports: listening_ports(pid),
-        };
-        let activity = by_root.entry(root.to_string()).or_default();
-        for port in &process.listening_ports {
-            activity.servers.push(WorktreeServer {
-                port: *port,
-                pid,
-                process_name: name.clone(),
-                command: process.short_command(),
-                cwd: cwd.clone(),
-                started_at,
-            });
+        // Another shell or agent on the way is work of its own (a window of a terminal
+        // multiplexer that happened to be started here), not the worktree's.
+        let apart = above.iter().any(|pid| {
+            let (info, cwd) = &outside[pid];
+            let process = read(*pid, info, cwd.clone());
+            process.is_prompt() || process.agent_provider().is_some()
+        });
+        if apart {
+            continue;
         }
-        activity.processes.push(process);
+        let process = WorktreeProcess { listening_ports: ports, ..read(*pid, info, cwd.clone()) };
+        by_root.entry(inside[&owner].to_string()).or_default().servers.extend(servers_of(&process, owner));
     }
     for activity in by_root.values_mut() {
         activity.processes.sort_by(|a, b| a.started_at.total_cmp(&b.started_at));
-        activity.servers.sort_by_key(|s| s.port);
+        settle_servers(&mut activity.servers);
     }
     by_root
+}
+
+/// The ports a process serves on. An agent's own are none: it keeps one open for the editor
+/// extensions that talk to it, and there is no page behind it.
+fn servers_of(process: &WorktreeProcess, owner: i32) -> Vec<WorktreeServer> {
+    if process.agent_provider().is_some() {
+        return Vec::new();
+    }
+    let server = |port: &u16| WorktreeServer {
+        port: *port,
+        pid: process.pid,
+        owner,
+        process_name: process.name.clone(),
+        command: process.short_command(),
+        cwd: process.cwd.clone(),
+        started_at: process.started_at,
+    };
+    process.listening_ports.iter().map(server).collect()
+}
+
+/// Each port once, the oldest process that holds it speaking for it, in the order of a list.
+fn settle_servers(servers: &mut Vec<WorktreeServer>) {
+    servers.sort_by(|a, b| a.port.cmp(&b.port).then(a.started_at.total_cmp(&b.started_at)).then(a.pid.cmp(&b.pid)));
+    servers.dedup_by_key(|server| server.port);
+    servers.sort_by_key(WorktreeServer::order);
 }
 
 /// The root a working directory belongs to: the longest one it is inside, so a worktree nested
@@ -376,6 +454,7 @@ pub fn is_alive(pid: i32) -> bool {
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader};
+    use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
 
     /// Not a test of anything: what the test below starts, to have a process of its own to read.
@@ -452,6 +531,69 @@ mod tests {
         assert_eq!(process("crush", "/opt/homebrew/bin/crush", &["crush", "session", "list"]).agent_provider(), None);
         assert_eq!(process("zsh", "/bin/zsh", &["zsh", "-c", "claude"]).agent_provider(), None);
         assert!(process("zsh", "/bin/zsh", &[]).is_shell());
+    }
+
+    #[test]
+    fn an_agents_own_port_is_not_a_server_and_a_shared_socket_is_one() {
+        let listening = |process: WorktreeProcess, pid: i32, ports: &[u16]| WorktreeProcess {
+            pid,
+            started_at: pid as f64,
+            listening_ports: ports.to_vec(),
+            ..process
+        };
+        // The port Claude Code keeps open for an editor's extension leads nowhere in a browser.
+        assert_eq!(servers_of(&listening(process("claude", "", &["claude"]), 5, &[59674]), 5), []);
+        // A server and the workers it forked hold one socket: one server, the oldest's.
+        let mut found = servers_of(&listening(process("gunicorn", "", &["gunicorn", "app"]), 9, &[8000]), 9);
+        found.extend(servers_of(&listening(process("gunicorn", "", &["gunicorn", "app"]), 7, &[8000]), 7));
+        // The port that was chosen comes before one the system handed out.
+        found.extend(servers_of(&listening(process("node", "", &["next", "dev"]), 8, &[52000, 61000, 40123, 9000]), 8));
+        settle_servers(&mut found);
+        assert_eq!(
+            found.iter().map(|server| (server.port, server.pid)).collect::<Vec<_>>(),
+            [(8000, 7), (9000, 8), (40123, 8), (52000, 8), (61000, 8)]
+        );
+    }
+
+    #[test]
+    fn a_shell_at_its_prompt_is_told_from_one_running_something() {
+        assert!(process("zsh", "", &["-zsh"]).is_prompt() && process("bash", "", &["bash", "--login", "-i"]).is_prompt());
+        assert!(process("zsh", "", &[]).is_prompt());
+        assert!(!process("sh", "", &["sh", "-c", "next dev"]).is_prompt() && !process("zsh", "", &["zsh", "-lc", "x"]).is_prompt());
+        assert!(!process("bash", "", &["bash", "./start.sh"]).is_prompt() && !process("node", "", &["node"]).is_prompt());
+    }
+
+    #[test]
+    fn a_server_started_from_a_worktree_is_its_wherever_it_runs() {
+        let base = std::env::temp_dir().join(format!("baboon-elsewhere-{}", std::process::id()));
+        let (work, away) = (base.join("work"), base.join("away"));
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&away).unwrap();
+        let script = "import socket,time\ns=socket.socket()\ns.bind(('127.0.0.1',0))\ns.listen()\n\
+            print(s.getsockname()[1],flush=True)\ntime.sleep(60)";
+        // The shell stays in the worktree; what it starts moves away first.
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "(cd ../away && /usr/bin/python3 -c \"$0\"); true", script])
+            .current_dir(&work)
+            .stdout(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let port: u16 = line.trim().parse().unwrap();
+        let root = work.to_string_lossy().into_owned();
+        let found = scan(std::slice::from_ref(&root));
+        // Its own group: the shell, what it started, and what that started.
+        unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&base);
+
+        let activity = found.get(&root).expect("the shell is in the folder");
+        let server = activity.servers.iter().find(|server| server.port == port).expect("the port is listed");
+        assert!(server.cwd.ends_with("/away"), "{}", server.cwd);
+        assert!(activity.processes.iter().any(|process| process.pid == server.owner), "under a process of the worktree");
+        assert!(!activity.processes.iter().any(|process| process.pid == server.pid), "and not one a delete would stop");
     }
 
     #[test]

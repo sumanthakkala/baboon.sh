@@ -499,6 +499,9 @@ pub struct Shell {
     /// The sidebar's rows, scrolled by hand and, once, to a file that was just revealed.
     /// Each tab's sidebar list, by what the tab is open on.
     pub sidebar_lists: std::cell::RefCell<std::collections::HashMap<Target, crate::workbench::sidebar::SidebarList>>,
+    /// The sidebar row the pointer is on, by its key, and the one shown whole because it rests there.
+    pub sidebar_pointed: Option<String>,
+    pub sidebar_whole: Option<String>,
     /// The file whose row the sidebar goes to the next time it is there to go to.
     pub sidebar_reveal: std::cell::RefCell<Option<String>>,
     /// A screen per hosted terminal, kept while the terminal lives.
@@ -732,6 +735,8 @@ impl Shell {
             faces: crate::pulls::Faces::default(),
             file_icons: None,
             sidebar_lists: Default::default(),
+            sidebar_pointed: None,
+            sidebar_whole: None,
             sidebar_reveal: std::cell::RefCell::new(None),
             grotto: crate::grotto::GrottoView::default(),
             routines: crate::routines::RoutinesView::default(),

@@ -591,6 +591,7 @@ fn busy(theme: &str) -> Snapshot {
                 servers: vec![WorktreeServer {
                     port: 3000,
                     pid: 13,
+                    owner: 13,
                     process_name: "node".into(),
                     command: "next dev".into(),
                     cwd: api.clone(),
@@ -11311,4 +11312,114 @@ fn the_progress_sheet_can_be_told_to_close_by_itself_while_it_runs() {
     window.until("the setting", |shell| shell.snapshot.prefs.auto_close_log);
     drop(window);
     let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A pod whose first repository has a server with several ports running outside the app, a
+/// hosted agent with a long name, and sessions that were compacted.
+fn serving(theme: &str) -> Snapshot {
+    let mut snapshot = busy(theme);
+    let api = snapshot.groups[0].pods[0].members[0].worktree.path.clone();
+    let now = snapshot.minute as f64 * 60.0;
+    let server = |port: u16, pid: i32| WorktreeServer {
+        port,
+        pid,
+        owner: 30,
+        process_name: "node".into(),
+        command: "next dev".into(),
+        cwd: api.clone(),
+        started_at: now - 300.0,
+    };
+    let running = snapshot.running.get_mut(&api).unwrap();
+    let hosted = running[0].session.as_mut().unwrap();
+    hosted.title = "Fix the session refresh race when two tabs renew the same token at the same moment".into();
+    hosted.compactions = 3;
+    running[1].session.as_mut().unwrap().compactions = 12;
+    let mut dev = running[2].clone();
+    dev.id = "p:30".into();
+    let process = dev.process.as_mut().unwrap();
+    (process.pid, process.name) = (30, "node".into());
+    process.arguments = ["node", "/w/node_modules/.bin/next", "dev", "--port", "7876", "--experimental-https"].map(String::from).to_vec();
+    dev.children = Vec::new();
+    dev.servers = vec![server(3000, 30), server(3001, 31), server(7876, 32), server(9229, 33)];
+    running.insert(2, dev);
+    snapshot.past.get_mut(&api).unwrap()[0].compactions = 2;
+    snapshot
+}
+
+#[test]
+fn a_running_row_keeps_everything_under_the_pointer_and_grows_to_show_it_whole() {
+    let mut snapshot = serving("cursor-dark");
+    snapshot.prefs.workbench_sidebar = 260.0;
+    let target = pod_target(&snapshot);
+    let api = snapshot.groups[0].pods[0].members[0].worktree.path.clone();
+    let mut window = Driven::open(1400.0, 1000.0, snapshot, {
+        let target = target.clone();
+        move |shell| shell.selection.activate_workbench(&target)
+    });
+    let row = format!("live:{api}:t:{TERMINAL}");
+    let height = |window: &mut Driven, key: &str| {
+        window.read(|shell| {
+            let lists = shell.sidebar_lists.borrow();
+            let list = &lists[&target];
+            f32::from(list.state.bounds_for_item(list.position(key).expect("the row is listed")).expect("and drawn").size.height)
+        })
+    };
+    // Whether anything of a colour is drawn in a stretch of the row.
+    let drawn = |window: &mut Driven, from: f32, to: f32, colour: fn([u8; 4]) -> bool| {
+        let shot = window.shot();
+        let scale = shot.width() as f32 / 1400.0;
+        let (x, y) = ((from * scale) as u32..(to * scale) as u32, (376.0 * scale) as u32..(396.0 * scale) as u32);
+        x.flat_map(|x| y.clone().map(move |y| (x, y))).any(|(x, y)| colour(shot.get_pixel(x, y).0))
+    };
+    let compactions: fn([u8; 4]) -> bool = |[r, g, b, _]| r < 90 && g > 140 && b > 160;
+    let state: fn([u8; 4]) -> bool = |[r, g, b, _]| r < 90 && g > 170 && b < 110;
+    window.hover(1000.0, 900.0);
+    window.picture("sidebar-running");
+    let rest = height(&mut window, &row);
+    assert!(drawn(&mut window, 205.0, 226.0, compactions) && drawn(&mut window, 228.0, 244.0, state));
+
+    // Under the pointer the row is as tall as its whole title needs, with all it had.
+    window.hover(122.0, 376.0);
+    window.picture("sidebar-running-whole");
+    assert!(height(&mut window, &row) > rest + 40.0, "{rest}");
+    assert!(drawn(&mut window, 205.0, 226.0, compactions) && drawn(&mut window, 228.0, 244.0, state), "nothing gave way");
+    window.hover(1000.0, 900.0);
+    assert_eq!(height(&mut window, &row), rest, "and as it was once the pointer has left");
+
+    // A port is a way out to the browser: the row under it neither opens nor is dragged off,
+    // even by a hand that slips a little.
+    let showing = |shell: &Shell| shell.selection.layout_for(None).focused_page();
+    let dragging = |window: &mut Driven| window.cx.update(|cx| cx.has_active_drag());
+    window.click(97.0, 397.0);
+    window.hold((97.0, 397.0), &[(100.0, 398.0), (103.0, 398.0)]);
+    assert!(!dragging(&mut window));
+    window.release((103.0, 398.0));
+    // So is one on the head of a list that is folded, which stays folded.
+    window.click(172.0, 421.0);
+    assert!(!window.read(|shell| shell.folds.contains(&format!("elsewhere:{api}"))));
+    assert_eq!(window.read(showing), Page::Overview);
+    window.hold((122.0, 376.0), &[(125.0, 377.0), (130.0, 378.0)]);
+    assert!(dragging(&mut window), "the row itself is still one to drag");
+    window.release((130.0, 378.0));
+    window.click(122.0, 376.0);
+    assert!(matches!(window.read(showing), Page::Agent { .. }));
+
+    // With the lists open: a past session's compactions, and a row that fits stays as it is.
+    window.update(|shell, cx| {
+        shell.folds.extend([format!("elsewhere:{api}"), format!("history:{api}")]);
+        cx.notify();
+    });
+    let shell_row = format!("live:{api}:p:20");
+    let rest = height(&mut window, &shell_row);
+    window.hover(120.0, 790.0);
+    window.picture("sidebar-running-open");
+    assert_eq!(window.read(|shell| shell.sidebar_whole.clone()), Some(shell_row.clone()));
+    assert_eq!(height(&mut window, &shell_row), rest);
+}
+
+#[test]
+fn as_many_ports_show_as_there_is_room_for_and_always_one() {
+    use baboon_app::workbench::sidebar::ports_at_rest;
+    assert_eq!((ports_at_rest(260.0, 0), ports_at_rest(260.0, 1), ports_at_rest(260.0, 4)), (0, 1, 1));
+    assert_eq!((ports_at_rest(320.0, 4), ports_at_rest(420.0, 4), ports_at_rest(460.0, 9)), (2, 4, 4));
 }
