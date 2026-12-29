@@ -39,8 +39,9 @@ SOFTWARE.
   Not in this repository: `scripts/fetch-file-icons.sh` downloads a pinned version when the app
   is built, and its licence is copied into the bundle beside the icons.
 - **IBM Plex Sans** (SIL Open Font License 1.1, Copyright (c) 2017 IBM Corp., Reserved Font Name
-  "Plex") and **DejaVu Sans Mono** (Bitstream Vera licence; Copyright (c) 2003 Bitstream, Inc., and
-  the DejaVu changes in the public domain). The Linux build's typefaces. Not in this repository:
+  "Plex"), **DejaVu Sans Mono** (Bitstream Vera licence; Copyright (c) 2003 Bitstream, Inc., and
+  the DejaVu changes in the public domain) and **Noto Sans Symbols** and **Noto Sans Symbols 2**
+  (SIL Open Font License 1.1, Copyright 2022 The Noto Project Authors). The Linux build's typefaces. Not in this repository:
   `scripts/fetch-fonts.sh` downloads pinned versions, and their licences are installed beside them.
 - **Lucide** (ISC, Copyright (c) Lucide Contributors; parts from Feather, MIT, Copyright (c)
   2013-present Cole Bemis). Several of the line glyphs in `baboon-app/src/icons.rs` use the same

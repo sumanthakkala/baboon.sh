@@ -32,6 +32,26 @@ fn text_system() -> Arc<InItsOwnWords> {
     Arc::new(InItsOwnWords(text))
 }
 
+/// The marks Claude Code, Codex and the rest print, in the typeface terminals are drawn in: a system
+/// may have no font for them, and an empty box on every line reads as broken.
+#[cfg(target_os = "linux")]
+#[test]
+fn every_mark_an_agent_prints_has_a_glyph() {
+    use gpui::PlatformTextSystem;
+    let text = text_system();
+    let font_id = text.font_id(&gpui::font(baboon_app::terminal::FONT)).unwrap();
+    let marks = "⎿⏺⏵⏸⏹✻✢✳✶✽·●○◐◯⠋╭│└├─█▌▐▛▜▘▝❯↵…→✓✔✗✘☐☑☒⚠⚡⎯⏎◼◻▪⬢⏱≈";
+    let missing: String = marks
+        .chars()
+        .filter(|mark| {
+            let one = mark.to_string();
+            let line = text.layout_line(&one, gpui::px(13.0), &[gpui::FontRun { len: one.len(), font_id }]);
+            !line.runs.iter().flat_map(|run| &run.glyphs).any(|glyph| glyph.id.0 != 0)
+        })
+        .collect();
+    assert_eq!(missing, "", "drawn as empty boxes");
+}
+
 /// The text system, listening to what every page writes: a Mac's names and keys have no place
 /// on Linux (`baboon_core::say`), and a test that draws one fails.
 #[cfg(target_os = "linux")]
