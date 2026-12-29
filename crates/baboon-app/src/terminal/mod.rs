@@ -32,7 +32,7 @@ use std::time::Duration;
 
 /// The terminal's type, in points at zoom 1: the system's monospaced face at the size the
 /// agents' interfaces are laid out for.
-pub const FONT: &str = "Menlo";
+pub const FONT: &str = if cfg!(target_os = "macos") { "Menlo" } else { "DejaVu Sans Mono" };
 pub const FONT_SIZE: f32 = 12.5;
 const PADDING: f32 = 8.0;
 /// How long a new size has to stand still before the program is told of it.
@@ -181,6 +181,11 @@ impl TerminalView {
     pub fn feed(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         locked(&self.screen).feed(bytes);
         self.changed(cx);
+    }
+
+    /// Whether the program the terminal was opened for still runs.
+    pub fn is_running(&self) -> bool {
+        self.terminal.as_ref().is_some_and(|terminal| terminal.is_running())
     }
 
     pub fn frame(&self) -> Frame {
@@ -333,28 +338,43 @@ impl TerminalView {
         self.terminal.is_some() && mode.intersects(TermMode::MOUSE_MODE) && mode.contains(TermMode::SGR_MOUSE)
     }
 
+    fn paste(&mut self, cx: &mut Context<Self>) {
+        let item = cx.read_from_clipboard();
+        let picture = item.as_ref().is_some_and(|item| item.entries().iter().any(|entry| matches!(entry, gpui::ClipboardEntry::Image(_))));
+        match (&self.terminal, item.and_then(|item| item.text())) {
+            (Some(terminal), Some(text)) => {
+                terminal.paste(&text);
+                locked(&self.screen).scroll_to_bottom();
+                cx.notify();
+            }
+            // A picture and no text: the agents read the clipboard themselves when
+            // they are sent Ctrl-V.
+            (Some(terminal), None) if picture => {
+                terminal.send(b"\x16");
+            }
+            _ => {}
+        }
+    }
+
     fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
-        if stroke.modifiers.platform {
+        // The app's own keys here: Command's on a Mac; with Control and Shift on Linux, where
+        // Control alone is the program's.
+        let ours = if cfg!(target_os = "macos") {
+            stroke.modifiers.platform
+        } else {
+            (stroke.modifiers.control && stroke.modifiers.shift && matches!(stroke.key.as_str(), "c" | "v" | "k" | "backspace"))
+                || stroke.modifiers.platform
+        };
+        if !cfg!(target_os = "macos") && stroke.modifiers.shift && stroke.key == "insert" {
+            self.paste(cx);
+            cx.stop_propagation();
+            return;
+        }
+        if ours {
             match stroke.key.as_str() {
                 "v" => {
-                    let item = cx.read_from_clipboard();
-                    let picture = item
-                        .as_ref()
-                        .is_some_and(|item| item.entries().iter().any(|entry| matches!(entry, gpui::ClipboardEntry::Image(_))));
-                    match (&self.terminal, item.and_then(|item| item.text())) {
-                        (Some(terminal), Some(text)) => {
-                            terminal.paste(&text);
-                            locked(&self.screen).scroll_to_bottom();
-                            cx.notify();
-                        }
-                        // A picture and no text: the agents read the clipboard themselves when
-                        // they are sent Ctrl-V.
-                        (Some(terminal), None) if picture => {
-                            terminal.send(b"\x16");
-                        }
-                        _ => {}
-                    }
+                    self.paste(cx);
                     cx.stop_propagation();
                 }
                 "c" => {
@@ -369,7 +389,9 @@ impl TerminalView {
                     cx.stop_propagation();
                 }
                 key => {
-                    let held = Held { control: stroke.modifiers.control, alt: stroke.modifiers.alt, shift: stroke.modifiers.shift };
+                    let mac = cfg!(target_os = "macos");
+                    let held =
+                        Held { control: mac && stroke.modifiers.control, alt: stroke.modifiers.alt, shift: mac && stroke.modifiers.shift };
                     if let Some(bytes) = keys::command(key, held) {
                         self.send(bytes, cx);
                         cx.stop_propagation();
@@ -390,7 +412,7 @@ impl TerminalView {
         window.focus(&self.focus, cx);
         let (column, row) = self.cell_at(event.position);
         // ⌘-click opens the link under the pointer, whatever the program does with the mouse.
-        if event.modifiers.platform && self.open_at(column, row, cx) {
+        if crate::keys::command(&event.modifiers) && self.open_at(column, row, cx) {
             return;
         }
         let mode = locked(&self.screen).mode();

@@ -316,7 +316,9 @@ pub fn empty_state(palette: &Palette, glyph: &'static str, title: &str, message:
         .w_full()
         .min_h(pt(320.0))
         .child(icon(glyph).size(pt(40.0)).text_color(palette.tertiary()))
-        .child(div().text_size(pt(17.0)).font_weight(FontWeight::SEMIBOLD).text_color(palette.text()).child(title.to_string()))
-        .child(div().max_w(pt(460.0)).text_center().text_size(pt(13.0)).text_color(palette.secondary()).child(message.to_string()))
+        .child(div().text_size(pt(17.0)).font_weight(FontWeight::SEMIBOLD).text_color(palette.text()).child(baboon_core::say::said(title)))
+        .child(
+            div().max_w(pt(460.0)).text_center().text_size(pt(13.0)).text_color(palette.secondary()).child(baboon_core::say::said(message)),
+        )
         .children(action)
 }

@@ -328,6 +328,8 @@ fn window_tools_need_the_desktop_and_unknown_tools_are_unknown() {
         ask(&mut f, json!({ "pod": "windows" })),
         "No default terminal is set; pass app (e.g. Ghostty) or choose one in Settings → Opening & Windows."
     );
+    // The one terminal every Mac has.
+    #[cfg(target_os = "macos")]
     assert_eq!(ask(&mut f, json!({ "pod": "windows", "app": "terminal" })), "this server does not drive Cursor's windows");
     let made = f.call("create_pod", json!({ "name": "Opened", "repos": ["web"], "open": true })).unwrap();
     assert_eq!(
@@ -1163,6 +1165,8 @@ fn the_workbench_opens_on_a_pod_or_a_folder_and_remembers_its_tabs() {
     assert_eq!(changes["page"], format!("changes(path: {:?})", text(&api)));
 
     // One file, relative to the first worktree or absolute; never one outside the pod.
+    let named = ask(&mut f, "workbench.open", json!({ "path": text(&web), "page": "changes" })).unwrap();
+    assert!(named["page"].as_str().unwrap().contains(&text(&web)), "the worktree that was named: {named}");
     let file = ask(&mut f, "workbench.open", json!({ "pod": "tabs", "page": "file", "file": "README.md" })).unwrap();
     assert_eq!(file["page"], format!("file(path: {:?})", text(&api.join("README.md"))));
     let absolute = ask(&mut f, "workbench.open", json!({ "pod": "tabs", "page": "file", "file": text(&web.join("README.md")) })).unwrap();
@@ -1233,7 +1237,7 @@ fn the_workbench_opens_on_a_pod_or_a_folder_and_remembers_its_tabs() {
     assert_eq!(saved["activeTab"], json!({ "worktree": { "path": text(&f.path("api")) } }));
     assert_eq!(saved["openWorkbenches"], saved["tabs"]);
     let pod_panes = &saved["tabLayouts"][0]["layout"]["root"]["pane"]["_0"];
-    assert_eq!(pod_panes["tabs"].as_array().unwrap().len(), 4, "the Overview, the changes and the two files");
+    assert_eq!(pod_panes["tabs"].as_array().unwrap().len(), 5, "the Overview, both worktrees' changes and the two files");
     assert_eq!(pod_panes["page"], json!({ "file": { "path": text(&web.join("README.md")) } }));
 
     // Closing the tab showing goes back to the one before it; with none left, the main pages.

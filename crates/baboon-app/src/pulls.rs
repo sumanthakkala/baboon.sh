@@ -754,7 +754,7 @@ fn row(shell: &Shell, row: &PullRow, all_projects: bool, place_in: Place, cx: &m
                 .text_color(palette.secondary())
                 .when(!branch.is_empty(), |this| {
                     this.child(icon("branch").size(pt(12.0)).text_color(palette.secondary()))
-                        .child(div().truncate().font_family("Menlo").child(branch.clone()))
+                        .child(div().truncate().font_family(crate::terminal::FONT).child(branch.clone()))
                 })
                 .when(branch.is_empty(), |this| this.child(" ")),
         );

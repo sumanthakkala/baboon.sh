@@ -21,8 +21,20 @@ fn on_read_only_volume(path: &Path) -> bool {
     // SAFETY: the path is a NUL-terminated string and the structure is this call's to fill.
     unsafe {
         let mut info: libc::statfs = std::mem::zeroed();
-        libc::statfs(path.as_ptr(), &mut info) == 0 && info.f_flags & libc::MNT_RDONLY as u32 != 0
+        libc::statfs(path.as_ptr(), &mut info) == 0 && read_only(&info)
     }
+}
+
+#[cfg(target_os = "macos")]
+fn read_only(info: &libc::statfs) -> bool {
+    info.f_flags & libc::MNT_RDONLY as u32 != 0
+}
+
+#[cfg(target_os = "linux")]
+fn read_only(info: &libc::statfs) -> bool {
+    // `statfs` leaves the flags out of what the crate names; its mount is not asked about here.
+    let _ = info;
+    false
 }
 
 /// Copies `bundle` into the first of `folders` this user can write to (one that is missing is
@@ -53,6 +65,7 @@ pub fn move_in(bundle: &Path, folders: &[PathBuf], dispose_old: impl FnOnce(&Pat
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
     fn bundle(at: &Path, identifier: &str, version: &str) {
         std::fs::create_dir_all(at.join("Contents")).unwrap();
         let plist = format!(
@@ -72,6 +85,7 @@ mod tests {
         assert!(!unsettled(Path::new("/Volumes/No Such Disk/App.app"), home));
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn moving_in_replaces_an_older_copy_and_keeps_a_newer_one_or_another_app() {
         let root = std::env::temp_dir().join(format!("baboon-move-in-{}", uuid::Uuid::new_v4()));

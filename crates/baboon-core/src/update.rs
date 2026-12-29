@@ -397,6 +397,13 @@ pub fn verify(file: &Path, checksums: &str) -> Result<(), String> {
 }
 
 /// SHA-256 through the system's own library.
+#[cfg(target_os = "linux")]
+pub fn sha256_hex(data: &[u8]) -> String {
+    openssl::sha::sha256(data).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// SHA-256 through the system's own library.
+#[cfg(target_os = "macos")]
 pub fn sha256_hex(data: &[u8]) -> String {
     extern "C" {
         fn CC_SHA256(data: *const libc::c_void, len: u32, md: *mut u8) -> *mut u8;
@@ -662,6 +669,7 @@ mod tests {
         assert_eq!(may_replace(adhoc.as_deref(), ours.as_deref()), Ok(()));
     }
 
+    #[cfg(target_os = "macos")]
     fn bundle(at: &Path, identifier: &str, version: &str, marker: &str) {
         std::fs::create_dir_all(at.join("Contents/MacOS")).unwrap();
         let plist = format!(
@@ -671,11 +679,13 @@ mod tests {
         std::fs::write(at.join("Contents/MacOS/marker"), marker).unwrap();
     }
 
+    #[cfg(target_os = "macos")]
     fn zipped(app: &Path, zip: &Path) {
         let result = tool("/usr/bin/ditto", &["-c", "-k", "--keepParent", &app.to_string_lossy(), &zip.to_string_lossy()], 60).unwrap();
         assert!(result.ok(), "{}", result.output());
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn an_install_swaps_the_bundle_in_place_and_refuses_what_is_not_this_app() {
         let root = std::env::temp_dir().join(format!("baboon-update-install-{}", std::process::id()));

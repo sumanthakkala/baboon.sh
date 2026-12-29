@@ -12,7 +12,7 @@ use std::time::Duration;
 
 pub const FILE: &str = "window.json";
 /// The smallest the window goes.
-pub const SMALLEST: Size<Pixels> = size(px(720.0), px(480.0));
+pub const SMALLEST: Size<Pixels> = size(px(baboon_core::toolbar::SMALLEST_WINDOW), px(480.0));
 /// What it opens at the first time.
 const FIRST: Size<Pixels> = size(px(1320.0), px(860.0));
 /// How long the window has been still before its place is written: a drag is one write.
@@ -145,8 +145,8 @@ mod tests {
             assert_eq!(fitted(same, room), same);
         }
         assert_eq!(fitted(at(0.0, 30.0, 2500.0, 1400.0), room), at(0.0, 30.0, 1500.0, 900.0), "no bigger than the display");
-        assert_eq!(fitted(at(2000.0, 1200.0, 800.0, 600.0), room), at(1340.0, 890.0, 800.0, 600.0), "back within reach");
-        assert_eq!(fitted(at(-3000.0, -50.0, 800.0, 600.0), room), at(-640.0, 30.0, 800.0, 600.0));
+        assert_eq!(fitted(at(2000.0, 1200.0, 900.0, 600.0), room), at(1340.0, 890.0, 900.0, 600.0), "back within reach");
+        assert_eq!(fitted(at(-3000.0, -50.0, 900.0, 600.0), room), at(-740.0, 30.0, 900.0, 600.0));
         assert_eq!(fitted(at(10.0, 40.0, 5.0, 5.0), room).size, SMALLEST);
     }
 

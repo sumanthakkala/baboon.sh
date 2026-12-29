@@ -123,7 +123,7 @@ fn list(
                     .text_size(pt(11.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(palette.tertiary())
-                    .child(title.clone()),
+                    .child(baboon_core::say::said(title)),
             ),
             MenuItem::Action { title, glyph, checked, enabled, act } => {
                 let act = act.clone();
@@ -142,7 +142,7 @@ fn list(
                         .text_color(ink)
                         .child(div().w(pt(12.0)).flex_none().children(checked.then(|| icon("check").size(pt(11.0)).text_color(ink))))
                         .children(glyph.map(|name| icon(name).size(pt(13.0)).text_color(ink)))
-                        .child(div().flex_1().truncate().child(title.clone()))
+                        .child(div().flex_1().truncate().child(baboon_core::say::said(title)))
                         .when(top, |this| this.on_hover(points(None, cx)))
                         .when(*enabled, |this| {
                             let this = this.cursor_pointer().hover(move |style| style.bg(accent).text_color(on_accent));
@@ -183,7 +183,7 @@ fn list(
                         .when(shown, |this| this.bg(palette.primary(0.1)))
                         .hover(move |style| style.bg(accent).text_color(on_accent))
                         .child(div().w(pt(12.0)).flex_none())
-                        .child(div().flex_1().truncate().child(title.clone()))
+                        .child(div().flex_1().truncate().child(baboon_core::say::said(title)))
                         .child(icon("chevron-right").flex_none().size(pt(10.0)).text_color(palette.secondary()))
                         .on_hover(points(Some(index), cx))
                         // A press opens it too, for a pointer that never moved.

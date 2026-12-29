@@ -1261,13 +1261,11 @@ fn explore(shell: &Shell, sheet: &RepoSheet, explore: &Explore, cx: &mut Context
                         this.child(div().truncate().text_size(pt(10.0)).text_color(palette.tertiary()).child(facts))
                     })
                     .when(!here.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .truncate()
-                                .text_size(pt(10.0))
-                                .text_color(palette.green())
-                                .child(format!("On this Mac: {}", here.join(", "))),
-                        )
+                        this.child(div().truncate().text_size(pt(10.0)).text_color(palette.green()).child(format!(
+                            "{}: {}",
+                            baboon_core::say::said("On this Mac"),
+                            here.join(", ")
+                        )))
                     }),
             )
             .children(buttons)

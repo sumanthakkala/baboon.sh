@@ -49,6 +49,7 @@ pub fn inventory(shell: &Shell) -> Inventory {
         top_bar_apps: bar_apps,
         tab_badge: Some(shell.pulls.board.unseen).filter(|unseen| *unseen > 0),
         has_filter: shell.selection.workbench.is_none() && shell.selection.main_view.has_filter(),
+        filter_open: shell.filter_open || !shell.search.is_empty(),
         has_terminal: shell.snapshot.selected().is_some(),
         has_activity: !shell.operations.list().is_empty(),
         zoom_percent: selection::zoom_percent(shell.snapshot.zoom),
@@ -67,14 +68,18 @@ pub fn layout(shell: &Shell, width: f32) -> Layout {
 pub fn more_menu(shell: &Shell, layout: &Layout) -> Vec<MenuItem> {
     use baboon_core::settings_catalog::Tab;
     let settings = |tab| Act::Settings(crate::settings::SettingsAct::Open(Some(tab)));
-    let mut items = vec![
-        MenuItem::action(
-            if shell.pulse.awake.requested { "Stop Keeping Awake" } else { "Keep Awake" },
-            Act::Pulse(crate::pulse::PulseAct::ToggleAwake),
-        ),
-        MenuItem::action("Awake Options…", settings(Tab::KeepAwake)),
-        MenuItem::Separator,
-    ];
+    let mut items = if !baboon_core::platform::KEEPS_AWAKE {
+        Vec::new()
+    } else {
+        vec![
+            MenuItem::action(
+                if shell.pulse.awake.requested { "Stop Keeping Awake" } else { "Keep Awake" },
+                Act::Pulse(crate::pulse::PulseAct::ToggleAwake),
+            ),
+            MenuItem::action("Awake Options…", settings(Tab::KeepAwake)),
+            MenuItem::Separator,
+        ]
+    };
     let favorites: Vec<&baboon_core::themes::Theme> =
         shell.snapshot.favorite_themes.iter().filter_map(|id| baboon_core::themes::find(id)).collect();
     let mut themes: Vec<MenuItem> = favorites
@@ -124,6 +129,8 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
     let (folds, tight) = (layout.folds(), layout.density == Density::Tight);
     let folds_buttons = layout.folds_buttons();
     let has_filter = shell.selection.workbench.is_none() && shell.selection.main_view.has_filter();
+    // Folded to its glyph, it opens while it is typed in.
+    let filter_open = shell.filter_open || !shell.search.is_empty();
     let faces = crate::pulse::bar_faces(shell);
     let stats = crate::pulse::bar_stats(shell);
     let showing_page = shell.selection.workbench.is_none();
@@ -233,7 +240,7 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
     if !stats.is_empty() && (readings > 0 || !tight) {
         actions = actions.child(crate::pulse::bar_readings(shell, &stats, readings, cx));
     }
-    if has_filter && layout.filter_width().is_none() {
+    if has_filter && layout.filter_width().is_none() && !filter_open {
         actions = actions.child(
             icon_button(palette, "filter-button", "search", 15.0)
                 .tip(palette, "Filter this page\n⌘F")
@@ -246,7 +253,7 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
                 .flex_none()
                 .items_center()
                 .gap(pt(6.0))
-                .w(pt(layout.filter_width().unwrap_or(120.0)))
+                .w(pt(layout.filter_width().unwrap_or(baboon_core::toolbar::FILTER_OPEN)))
                 .h(pt(28.0))
                 .px(pt(10.0))
                 .rounded_full()
@@ -384,7 +391,11 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
             icon_button(palette, "more-button", "more", 16.0)
                 .tip(
                     palette,
-                    "More\nKeep awake, the theme, jump to anything, a terminal, Settings — what the bar has no room for at this width",
+                    if baboon_core::platform::KEEPS_AWAKE {
+                        "More\nKeep awake, the theme, jump to anything, a terminal, Settings — what the bar has no room for at this width"
+                    } else {
+                        "More\nThe theme, jump to anything, a terminal, Settings — what the bar has no room for at this width"
+                    },
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     let items = more_menu(this, &layout);
@@ -395,7 +406,10 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
     if !folds_buttons {
         // The cup is drawn larger than its neighbours: how full it is says whether the Mac is kept awake.
         actions = actions
-            .child(crate::awake_controls::button(shell, "awake-button", baboon_core::toolbar::CUP, false, cx))
+            .children(
+                baboon_core::platform::KEEPS_AWAKE
+                    .then(|| crate::awake_controls::button(shell, "awake-button", baboon_core::toolbar::CUP, false, cx)),
+            )
             .child(brush(shell, cx))
             .child(
                 icon_button(palette, "palette-button", "command", 16.0)
@@ -431,6 +445,10 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
             ));
     }
 
+    let this = cx.entity().downgrade();
+    let buttons = crate::frame::buttons(palette, HEIGHT, true, window, move |window, cx| {
+        let _ = this.update(cx, |shell, cx| shell.run(Act::Quit(crate::app_menu::QuitAct::Ask), window, cx));
+    });
     div()
         .flex()
         .flex_none()
@@ -438,7 +456,7 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
         .w_full()
         .h(pt(HEIGHT))
         .pl(px(TRAFFIC_LIGHTS))
-        .pr(pt(12.0))
+        .when(buttons.is_none(), |this| this.pr(pt(12.0)))
         .gap(pt(10.0))
         .relative()
         .child(handle(cx))
@@ -451,12 +469,14 @@ pub fn bar(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Div {
                     .min_w_0()
                     .items_center()
                     .gap(pt(8.0))
+                    .children(crate::frame::menu_button(shell, cx))
                     .child(project)
                     .when(clocks > 0, |this| this.child(crate::pulse::bar_clocks(shell, &faces[..clocks], cx))),
             ),
         )
         .child(div().occlude().flex().flex_none().items_center().child(switcher).children(bar_apps))
         .child(div().flex().flex_1().min_w_0().items_center().justify_end().child(actions.occlude()))
+        .children(buttons)
 }
 
 /// The bar's empty part is the window's handle. A double-click there zooms the window as a
@@ -474,7 +494,12 @@ fn handle(cx: &mut Context<Shell>) -> Div {
             cx.listener(|shell, event: &gpui::MouseDownEvent, window, _| {
                 if event.click_count == 2 {
                     shell.bar_pressed = false;
-                    window.titlebar_double_click();
+                    // A Mac does what its settings say; elsewhere a double-click maximizes.
+                    if crate::frame::OWN {
+                        window.zoom_window();
+                    } else {
+                        window.titlebar_double_click();
+                    }
                 } else {
                     shell.bar_pressed = true;
                 }

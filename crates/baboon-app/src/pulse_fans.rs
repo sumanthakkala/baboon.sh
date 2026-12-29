@@ -94,10 +94,12 @@ impl Shell {
         }
         if worker.revision() != card.state.revision {
             card.state = worker.state();
-            if !card.state.busy {
-                // Whatever the helper decided is the truth from here.
-                card.pending.clear();
-            }
+            cx.notify();
+        }
+        // Whatever the helper decided is the truth from here. Its answer may have come with the
+        // click itself, so this does not wait for another change.
+        if !card.state.busy && !card.pending.is_empty() {
+            card.pending.clear();
             cx.notify();
         }
     }
@@ -171,7 +173,7 @@ impl Shell {
 // MARK: Drawing
 
 fn note(palette: &Palette, text: impl Into<SharedString>) -> Div {
-    div().text_size(pt(11.5)).text_color(palette.secondary()).child(text.into())
+    div().text_size(pt(11.5)).text_color(palette.secondary()).child(baboon_core::say::said(&text.into()))
 }
 
 fn press(act: FanAct, cx: &mut Context<Shell>) -> crate::sheets::Clicked {

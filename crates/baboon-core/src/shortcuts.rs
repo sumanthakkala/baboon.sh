@@ -21,7 +21,10 @@ pub const GROUPS: &[Group] = &[
             Shortcut { keys: "⌘,", title: "Settings", detail: None },
             Shortcut { keys: "⌘F", title: "Filter", detail: Some("The toolbar's filter, in the Pods and Repositories views") },
             Shortcut { keys: "⌘R", title: "Refresh", detail: Some("Rescans every project: repositories, pods, worktrees, windows") },
+            #[cfg(target_os = "macos")]
             Shortcut { keys: "⌘Q", title: "Quit Baboon.sh", detail: Some("The menu bar item stays; ⌥⌘Q quits completely. Terminals hosted in the app end with it") },
+            #[cfg(not(target_os = "macos"))]
+            Shortcut { keys: "⌘Q", title: "Quit Baboon.sh", detail: Some("Terminals hosted in the app end with it, so it asks first while one is running") },
         ],
     },
     Group {
@@ -33,7 +36,9 @@ pub const GROUPS: &[Group] = &[
             Shortcut { keys: "⌘4", title: "Silicon Burn", detail: None },
             Shortcut { keys: "⌘5", title: "Pulse Deck", detail: Some("When enabled in Settings → Pulse Deck") },
             Shortcut { keys: "⌘6", title: "Grotto", detail: Some("When enabled in Settings → Grotto") },
+            #[cfg(target_os = "macos")]
             Shortcut { keys: "⌘7", title: "Docked Apps", detail: Some("Your own apps' windows, docked; once an app is chosen in Settings → Docked Apps") },
+            #[cfg(target_os = "macos")]
             Shortcut { keys: "⌥⌘K", title: "Keep Awake", detail: Some("Fill or empty the coffee cup") },
         ],
     },
@@ -90,6 +95,7 @@ pub const GROUPS: &[Group] = &[
             Shortcut { keys: "⌥⌘F", title: "Find in the conversation", detail: Some("Blocks without the words fold to their prompt line; ⎋ closes the bar") },
         ],
     },
+    #[cfg(target_os = "macos")]
     Group {
         title: "Terminal (hosted)",
         shortcuts: &[
@@ -100,6 +106,19 @@ pub const GROUPS: &[Group] = &[
             Shortcut { keys: "⌘← ⌘→", title: "Start and end of the line", detail: None },
             Shortcut { keys: "⌥← ⌥→", title: "Back and forward a word", detail: None },
             Shortcut { keys: "⌥⌫", title: "Delete a word", detail: None },
+        ],
+    },
+    // A terminal's Ctrl keys are the program's inside it, so the app's take Shift as well.
+    #[cfg(not(target_os = "macos"))]
+    Group {
+        title: "Terminal (hosted)",
+        shortcuts: &[
+            Shortcut { keys: "Ctrl+Shift+C", title: "Copy the selection", detail: None },
+            Shortcut { keys: "Ctrl+Shift+V", title: "Paste", detail: Some("Shift+Insert does too. A picture on the clipboard is handed to the agent as an image") },
+            Shortcut { keys: "Ctrl+C", title: "Interrupt", detail: Some("Stops what runs; an agent's turn ends") },
+            Shortcut { keys: "Ctrl+Shift+K", title: "Clear the scrollback", detail: None },
+            Shortcut { keys: "Alt+← Alt+→", title: "Back and forward a word", detail: None },
+            Shortcut { keys: "Alt+Backspace", title: "Delete a word", detail: None },
         ],
     },
     Group {
@@ -130,6 +149,6 @@ mod tests {
                 assert!(seen.insert(shortcut.keys), "{} twice in {}", shortcut.keys, group.title);
             }
         }
-        assert_eq!(GROUPS.iter().map(|group| group.shortcuts.len()).sum::<usize>(), 46);
+        assert_eq!(GROUPS.iter().map(|group| group.shortcuts.len()).sum::<usize>(), if cfg!(target_os = "macos") { 46 } else { 43 });
     }
 }

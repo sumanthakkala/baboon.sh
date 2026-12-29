@@ -64,17 +64,20 @@ pub trait Desktop: Send {
 }
 
 /// The Mac itself.
+#[cfg(target_os = "macos")]
 #[derive(Default)]
 pub struct Mac {
     observers: HashMap<i32, baboon_core::ax::Observer>,
 }
 
+#[cfg(target_os = "macos")]
 impl Mac {
     fn pids(entry: &Entry) -> Vec<i32> {
         entry.bundle_id.as_deref().map(baboon_core::ax::running_bundle).unwrap_or_else(|| baboon_core::ax::running_pids(&entry.path))
     }
 }
 
+#[cfg(target_os = "macos")]
 impl Desktop for Mac {
     fn pid(&mut self, entry: &Entry) -> Option<i32> {
         Mac::pids(entry).into_iter().next()
@@ -515,7 +518,7 @@ impl Shell {
                     prompt: Some("Dock".into()),
                 });
                 cx.spawn_in(window, async move |this, cx| {
-                    if let Ok(Ok(Some(paths))) = chosen.await {
+                    if let Some(paths) = crate::choose::paths(chosen.await, &this, cx) {
                         if let Some(path) = paths.first().map(|path| path.to_string_lossy().into_owned()) {
                             let _ = this
                                 .update_in(cx, |shell: &mut Shell, window, cx| shell.run(Act::Docked(DockedAct::Add(path)), window, cx));

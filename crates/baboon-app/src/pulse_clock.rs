@@ -362,7 +362,7 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
                 .items_center()
                 .gap(pt(8.0))
                 .child(icon("location").size(pt(13.0)).text_color(palette.secondary()))
-                .child(div().flex_1().child("Follow my Mac’s time zone"))
+                .child(div().flex_1().child(baboon_core::say::said("Follow my Mac’s time zone")))
                 .child(
                     pill_button(palette, "zones-follow", None, if follows { "Main clock" } else { "Use as main" }, false)
                         .when(follows, |this| this.opacity(0.45))

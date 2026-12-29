@@ -3,6 +3,26 @@
 Versions follow [semantic versioning](https://semver.org). Before 1.0, a minor version may change
 how something works; the state file from an earlier version is always read.
 
+## 0.9.2
+
+- **Baboon.sh runs on Linux.** The same app, from the same source: pods, agents, terminals, the
+  editor, Git Ops, Silicon Burn, Pulse Deck and the Grotto. There is a `.deb` for Ubuntu and
+  Debian and an archive for other systems, both for x86_64 and arm64. Docked apps, fan control, Keep
+  Awake, graphics, temperature and battery readings, the menu bar panel and backup stay on the Mac.
+- **Tooltips** no longer cover a menu that was just opened.
+- **The filter field** can be typed in when a narrow window has folded it to its icon.
+- **A question** asked while the New Project sheet is open shows over it, not behind.
+- **Long text** in the quit question and the terminal chooser wraps instead of being cut off or
+  running out of its card.
+- **Changes made while a pod was closed** are counted as soon as it is opened.
+- **Free space** on the Pulse Deck is counted the way Settings and the Finder count it.
+- **The speed test's dial** moves while a test runs; it stayed empty.
+- **A fan's switch** always shows what the helper decided, however quickly it answers.
+- **Keep Awake** says in Settings why it could not start.
+- **`baboon workbench <folder> --changes`** and `--graph` open that folder's page, not the page of
+  the pod's first repository.
+- **A process** started with an interpreter's flag keeps its name: `python3 -m http.server`.
+
 ## 0.9.1
 
 - **Accessibility that looks on but does not work.** macOS holds the permission to the exact build

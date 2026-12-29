@@ -353,9 +353,13 @@ pub fn view(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let host = pane.status.jira_config.host().filter(|_| matches!(pane.jira, Check::Connected(_)));
     let signed = if pane.status.jira_config.auth == JiraAuth::Server { "personal access token" } else { "email and API token" };
     let mut modes = crate::controls::segmented_well(palette);
-    for (mode, title) in
-        [(JiraAuth::Cloud, "Email and API token (Jira Cloud)"), (JiraAuth::Server, "Personal access token (Server / Data Center)")]
-    {
+    for (mode, title) in [
+        (JiraAuth::Cloud, "Email and API token (Jira Cloud)"),
+        (
+            JiraAuth::Server,
+            if cfg!(target_os = "macos") { "Personal access token (Server / Data Center)" } else { "Access token (Server)" },
+        ),
+    ] {
         let one = crate::controls::Segment {
             id: SharedString::from(format!("tickets-mode-{mode:?}")),
             title: title.into(),

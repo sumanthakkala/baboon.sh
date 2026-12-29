@@ -19,18 +19,37 @@ fn in_repository(_: &str) -> Option<std::path::PathBuf> {
     None
 }
 
+/// A file the app was shipped with: in the bundle's resources on a Mac, in `share/baboon` beside
+/// the `bin` the app is in on Linux.
+fn shipped(path: &str) -> Option<std::path::PathBuf> {
+    let beside = std::env::current_exe().ok()?.parent()?.parent()?.to_path_buf();
+    Some(beside.join(if cfg!(target_os = "macos") { "Resources" } else { "share/baboon" }).join(path))
+}
+
 /// The picture the menu bar's item is drawn with: the bundle's, or the repository's when the
 /// app is run from a build folder.
+#[cfg(target_os = "macos")]
 fn menu_bar_icon() -> Option<std::path::PathBuf> {
-    let bundled = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/MenuBarIcon.png")));
-    bundled.into_iter().chain(in_repository("resources/MenuBarIcon.png")).find(|path| path.is_file())
+    shipped("MenuBarIcon.png").into_iter().chain(in_repository("resources/MenuBarIcon.png")).find(|path| path.is_file())
 }
 
 /// The explorer's icon theme: the bundle's, or the repository's vendored copy when the app is
 /// run from a build folder; none when neither is there.
 fn file_icons() -> Option<baboon_app::files::FileIcons> {
-    let bundled = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/file-icons")));
-    bundled.into_iter().chain(in_repository("vendor/file-icons")).find_map(|root| baboon_app::files::FileIcons::at(&root))
+    shipped("file-icons").into_iter().chain(in_repository("vendor/file-icons")).find_map(|root| baboon_app::files::FileIcons::at(&root))
+}
+
+/// The typefaces the Linux build carries (`scripts/fetch-fonts.sh`), under the names GPUI and
+/// `terminal::FONT` ask for them by. Without them the text is in whatever the system has.
+#[cfg(target_os = "linux")]
+fn load_fonts(cx: &App) {
+    let folder = shipped("fonts").into_iter().chain(in_repository("vendor/fonts")).find(|path| path.is_dir());
+    let files = folder.and_then(|folder| std::fs::read_dir(folder).ok()).into_iter().flatten().flatten().map(|entry| entry.path());
+    let fonts =
+        files.filter(|path| path.extension().is_some_and(|extension| extension == "ttf")).filter_map(|path| std::fs::read(path).ok());
+    if let Err(error) = cx.text_system().add_fonts(fonts.map(std::borrow::Cow::Owned).collect()) {
+        eprintln!("Baboon.sh: its fonts could not be loaded: {error}");
+    }
 }
 
 fn main() {
@@ -66,6 +85,7 @@ fn main() {
     // A backup reads these two folders and a restore writes into them.
     let (backup_home, backup_data, arrival_home) = (home.clone(), dir.clone(), home.clone());
     let window_place = dir.join(baboon_app::window_place::FILE);
+    #[cfg(target_os = "macos")]
     let signature_seen = dir.join("accessibility-signature.txt");
     let scanner = baboon_core::sessions::Scanner::new(home, Some(dir.join("session-ties.json")));
     let mut api = Api::with_scanner(engine, scanner)
@@ -77,6 +97,7 @@ fn main() {
     api.window_restarts = true;
     let selection = api.window();
     // An item in the menu bar, unless Settings says not: looked at when the app starts.
+    #[cfg(target_os = "macos")]
     let in_menu_bar = api.engine.setting_at(&["showInMenuBar"]).and_then(|value| value.as_bool()).unwrap_or(true);
     let first = Snapshot::of(&api);
     let api = Arc::new(Mutex::new(api));
@@ -96,6 +117,8 @@ fn main() {
     });
 
     gpui_platform::application().with_assets(baboon_app::icons::Assets).run(move |cx: &mut App| {
+        #[cfg(target_os = "linux")]
+        load_fonts(cx);
         baboon_app::shell::bind(cx);
         cx.set_menus(baboon_app::app_menu::menus());
         // The window's close button hides the app while its item is in the menu bar (see
@@ -116,6 +139,9 @@ fn main() {
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(14.0), px(14.0))),
             }),
+            app_id: Some("sh.baboon.Baboon".into()),
+            // On Linux the top bar is the window's own title bar, buttons and all.
+            window_decorations: cfg!(target_os = "linux").then_some(gpui::WindowDecorations::Client),
             window_min_size: Some(baboon_app::window_place::SMALLEST),
             ..Default::default()
         };
@@ -148,39 +174,45 @@ fn main() {
                 shell.file_icons = file_icons();
                 shell.grotto.who = baboon_core::system::account_name();
                 shell.faces.base = Some("https://github.com".to_string());
-                shell.asks_accessibility = true;
+                shell.asks_accessibility = baboon_core::platform::DRIVES_WINDOWS;
                 // Settings in a window of their own.
                 shell.settings_windowed = true;
                 shell.sets_menus = true;
                 shell.login_item = baboon_app::login_item_native::for_this_app();
                 // Reset & Grant Again: macOS forgets what it holds for this identifier (an
                 // older build's signature), then System Settings opens for the new grant.
-                let bundle = std::env::current_exe().ok().and_then(|exe| baboon_core::update::bundle_of(&exe));
-                if let Some(bundle) = bundle.clone() {
-                    // An older build's grant is found by itself too, once for each signature.
-                    cx.background_executor()
-                        .spawn(async move {
-                            let trusted = baboon_core::ax::is_trusted();
-                            baboon_core::grant::clear_stale(&bundle, &signature_seen, trusted, baboon_core::grant::forget);
-                        })
-                        .detach();
-                }
-                shell.accessibility_reset = Some(std::sync::Arc::new(move || {
-                    let wait = std::time::Duration::from_secs(20);
-                    if let Some(identifier) = bundle.as_deref().and_then(baboon_core::grant::identifier) {
-                        baboon_core::grant::forget(&identifier);
+                #[cfg(target_os = "macos")]
+                {
+                    let bundle = std::env::current_exe().ok().and_then(|exe| baboon_core::update::bundle_of(&exe));
+                    if let Some(bundle) = bundle.clone() {
+                        // An older build's grant is found by itself too, once for each signature.
+                        cx.background_executor()
+                            .spawn(async move {
+                                let trusted = baboon_core::ax::is_trusted();
+                                baboon_core::grant::clear_stale(&bundle, &signature_seen, trusted, baboon_core::grant::forget);
+                            })
+                            .detach();
                     }
-                    // Asked again with the system's own prompt, as a fresh grant is.
-                    baboon_core::ax::ask_trust();
-                    let settings = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
-                    let _ = baboon_core::shell::run("/usr/bin/open", &[settings], None, wait);
-                }));
+                    shell.accessibility_reset = Some(std::sync::Arc::new(move || {
+                        let wait = std::time::Duration::from_secs(20);
+                        if let Some(identifier) = bundle.as_deref().and_then(baboon_core::grant::identifier) {
+                            baboon_core::grant::forget(&identifier);
+                        }
+                        // Asked again with the system's own prompt, as a fresh grant is.
+                        baboon_core::ax::ask_trust();
+                        let settings = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+                        let _ = baboon_core::shell::run("/usr/bin/open", &[settings], None, wait);
+                    }));
+                }
                 // The pets' choices are their own each launch, and their clock runs here only.
                 let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |since| since.as_nanos() as u64);
                 shell.pets = baboon_app::pets::PetsView::new(&shell.snapshot.pets, seed);
                 shell.pets.runs = true;
                 shell.grotto.native_clipboard = true;
-                shell.grotto.drag_out = Some(std::rc::Rc::new(baboon_app::drag_native::begin));
+                #[cfg(target_os = "macos")]
+                {
+                    shell.grotto.drag_out = Some(std::rc::Rc::new(baboon_app::drag_native::begin));
+                }
                 shell.start_watching(cx);
                 shell.arrival.places = baboon_app::arrival::Places::of_this_app(&arrival_home);
                 shell.arrival.git = Some(Arc::new(baboon_core::shell::git_installed));
@@ -192,21 +224,33 @@ fn main() {
                     shell.commit_agents =
                         Some(std::sync::Arc::new(baboon_core::commit_message::Agents::installed_for(std::path::Path::new(&home))));
                 }
-                shell.dock_icon = Some(std::rc::Rc::new(baboon_app::dock_icon_native::set));
-                shell.wear_icon();
+                #[cfg(target_os = "macos")]
+                {
+                    shell.dock_icon = Some(std::rc::Rc::new(baboon_app::dock_icon_native::set));
+                    shell.wear_icon();
+                }
                 shell.app_icons.reader = Some(std::sync::Arc::new(baboon_app::app_icon_native::png));
                 shell.look_for_opening_apps(cx);
-                shell.docked.desktop = Some(std::sync::Arc::new(std::sync::Mutex::new(Box::new(baboon_app::docked::Mac::default()))));
-                // This window ordered against the docked ones, and what the apps do on their own.
-                shell.docked.windowing = Some(std::rc::Rc::new(baboon_app::docked_control::NativeWindowing));
-                shell.docked_listen(baboon_app::docked_control::native_events(), cx);
+                #[cfg(target_os = "macos")]
+                {
+                    shell.docked.desktop = Some(std::sync::Arc::new(std::sync::Mutex::new(Box::new(baboon_app::docked::Mac::default()))));
+                    // This window ordered against the docked ones, and what the apps do on their own.
+                    shell.docked.windowing = Some(std::rc::Rc::new(baboon_app::docked_control::NativeWindowing));
+                    shell.docked_listen(baboon_app::docked_control::native_events(), cx);
+                }
                 shell.pulse.reader = Some(Box::new(|| Box::new(baboon_core::system::Reader::default())));
-                shell.pulse.battery_reader = Some(std::sync::Arc::new(baboon_core::bluetooth::system_profile));
-                // Other makers' devices, asked through CoreBluetooth once the user allows it.
-                shell.pulse.central.central = Some(std::rc::Rc::new(baboon_app::pulse_bluetooth::NativeCentral));
-                shell.pulse_bluetooth_listen(baboon_app::pulse_bluetooth::native_news(), cx);
+                if baboon_core::platform::READS_SENSORS {
+                    shell.pulse.battery_reader = Some(std::sync::Arc::new(baboon_core::bluetooth::system_profile));
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    // Other makers' devices, asked through CoreBluetooth once the user allows it.
+                    shell.pulse.central.central = Some(std::rc::Rc::new(baboon_app::pulse_bluetooth::NativeCentral));
+                    shell.pulse_bluetooth_listen(baboon_app::pulse_bluetooth::native_news(), cx);
+                }
                 // The fans' owner: the helper's client and registration, and a reader of its own for
                 // automatic cooling's reading (the chip's sensors and the fans, no counters).
+                #[cfg(target_os = "macos")]
                 {
                     use baboon_core::pulse::{fan_wire, fan_worker, fans};
                     use baboon_core::system::Reading;
@@ -230,7 +274,9 @@ fn main() {
                 // The one thing on the deck that leaves the Mac: a zone's coordinates, for its sky.
                 shell.pulse.weather_service =
                     Some(std::sync::Arc::new(std::sync::Mutex::new(Box::new(baboon_core::weather::OpenMeteo::default()))));
-                shell.pulse.awake_driver = Some(Box::new(baboon_core::system::PowerAssertions::default()));
+                if baboon_core::platform::KEEPS_AWAKE {
+                    shell.pulse.awake_driver = Some(Box::new(baboon_core::system::PowerAssertions::default()));
+                }
                 cx.spawn(async move |this, cx| {
                     while let Some(update) = updates.next().await {
                         let applied = this.update(cx, |shell, cx| {
@@ -279,6 +325,14 @@ fn main() {
                 shell
             })
         });
+        #[cfg(not(target_os = "macos"))]
+        cx.spawn(async move |_| {
+            if let Err(error) = opened.await {
+                eprintln!("Baboon.sh: {error}");
+            }
+        })
+        .detach();
+        #[cfg(target_os = "macos")]
         cx.spawn(async move |cx| match opened.await {
             Ok(window) => {
                 cx.update(|cx| {

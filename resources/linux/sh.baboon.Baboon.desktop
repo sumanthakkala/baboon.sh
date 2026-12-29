@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Baboon.sh
+GenericName=Coding agent workspace
+Comment=Tasks as pods of git worktrees, with the coding agents working in them
+Exec=baboon-app
+Icon=baboon
+Terminal=false
+Categories=Development;
+Keywords=git;worktree;agent;claude;codex;terminal;
+StartupWMClass=sh.baboon.Baboon
+StartupNotify=true

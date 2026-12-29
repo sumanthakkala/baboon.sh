@@ -14,6 +14,9 @@ use std::sync::Arc;
 /// Apple's app that asks before it downloads the command line tools.
 const GIT_INSTALLER: &str = "com.apple.dt.CommandLineTools.installondemand";
 
+/// What puts git on a Debian or an Ubuntu.
+const GIT_COMMAND: &str = "sudo apt install git";
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum ArrivalAct {
     /// Copies the app into the Applications folder, then opens it there.
@@ -79,6 +82,10 @@ impl Shell {
                     });
                 })
                 .detach();
+            }
+            // A distribution's own installer asks for a password, which is the user's to give.
+            ArrivalAct::InstallGit if !cfg!(target_os = "macos") => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(GIT_COMMAND.into()));
             }
             ArrivalAct::InstallGit => {
                 cx.background_executor()
@@ -147,9 +154,13 @@ pub fn banners(shell: &Shell, cx: &mut Context<Shell>) -> Option<Div> {
                 palette,
                 "warning",
                 palette.orange(),
-                "Git is not installed on this Mac".into(),
-                "Pods are git worktrees, so they need it. Apple's command line tools include it; this goes away by itself once they are installed.",
-                vec![pill_button(palette, "arrival-git", None, "Install…", true)
+                format!("Git is not installed on this {}", baboon_core::platform::MACHINE),
+                if cfg!(target_os = "macos") {
+                    "Pods are git worktrees, so they need it. Apple's command line tools include it; this goes away by itself once they are installed.".to_string()
+                } else {
+                    format!("Pods are git worktrees, so they need it. In a terminal: {GIT_COMMAND}. This goes away by itself once it is installed.")
+                },
+                vec![pill_button(palette, "arrival-git", None, if cfg!(target_os = "macos") { "Install…" } else { "Copy Command" }, true)
                     .on_click(cx.listener(|this, _, window, cx| this.run(Act::Arrival(ArrivalAct::InstallGit), window, cx)))
                     .into_any_element()],
             )

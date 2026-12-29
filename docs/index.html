@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Baboon.sh: an open-source agentic development environment</title>
-<meta name="description" content="An open-source agentic development environment for macOS. Built around tasks and the agents working on them, not files.">
+<meta name="description" content="An open-source agentic development environment for macOS and Linux. Built around tasks and the agents working on them, not files.">
 <meta property="og:title" content="Baboon.sh">
-<meta property="og:description" content="An open-source agentic development environment. Native macOS, written in Rust.">
+<meta property="og:description" content="An open-source agentic development environment. Native on macOS and Linux, written in Rust.">
 <meta property="og:image" content="https://sumanthakkala.github.io/baboon.sh/images/share.png">
 <link rel="icon" href="images/icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -95,7 +95,7 @@ footer{padding:40px 0 56px;border-top:1.5px solid #e3dcd1;font-size:16px;color:v
   <header class="hero">
     <h1>Mental clarity while agents build.</h1>
     <div class="row">
-      <p><b>Baboon.sh is an open-source agentic development environment.</b> <span class="soft">Many agents, many repos, one window. Always know what is running, which task it belongs to and what it changed.</span></p>
+      <p><b>Baboon.sh is an open-source agentic development environment.</b> <span class="soft">Many agents, many repos, one window. Always know what is running, which task it belongs to and what it changed. For macOS and Linux.</span></p>
       <div class="btns"><a class="btn a" href="#install">Install</a><a class="btn b" href="#look">Look inside</a></div>
     </div>
   </header>
@@ -142,13 +142,16 @@ footer{padding:40px 0 56px;border-top:1.5px solid #e3dcd1;font-size:16px;color:v
 </div>
 
 <section class="dark" id="install"><div class="w two">
-  <div><h2>Install it in a minute.</h2><p class="soft" style="margin-top:20px;max-width:40ch">You need macOS 14 or later and git. Or <a href="https://github.com/sumanthakkala/baboon.sh/releases/latest">download the disk image</a>: the first launch then needs one “Open Anyway” in System Settings.</p></div>
-  <pre><s># install the latest release</s>
+  <div><h2>Install it in a minute.</h2><p class="soft" style="margin-top:20px;max-width:40ch">One command for both. You need git, and macOS 14 or later or Linux: Ubuntu 22.04, Debian 12 or newer, on x86_64 or arm64.</p><p class="soft" style="margin-top:14px;max-width:40ch">Or <a href="https://github.com/sumanthakkala/baboon.sh/releases/latest">download it</a>: a <b>.deb</b> for Ubuntu and Debian, an archive for other Linux systems, or a disk image for the Mac, whose first launch needs one “Open Anyway” in System Settings.</p></div>
+  <pre><s># install the latest release, on macOS or Linux</s>
 curl -fsSL https://raw.githubusercontent.com/sumanthakkala/baboon.sh/main/scripts/install.sh | sh
 
-<s># let Claude Code make its own pods</s>
+<s># let Claude Code make its own pods: on a Mac</s>
 claude mcp add -s user baboon-sh -- \
-  /Applications/Baboon.sh.app/Contents/MacOS/baboon mcp</pre>
+  /Applications/Baboon.sh.app/Contents/MacOS/baboon mcp
+
+<s># and on Linux</s>
+claude mcp add -s user baboon-sh -- baboon mcp</pre>
 </div></section>
 
 <section><div class="w two">
@@ -156,7 +159,8 @@ claude mcp add -s user baboon-sh -- \
   <ul class="limits" style="margin-top:0">
     <li>There is no Baboon.sh server and no telemetry. Your agents still talk to their own providers.</li>
     <li>It asks Anthropic for your Claude plan limits, using Claude Code's sign-in. You can turn that off.</li>
-    <li>It is signed, but not notarized by Apple. A browser download needs “Open Anyway” once.</li>
+    <li>On a Mac it is signed, but not notarized by Apple. A browser download needs “Open Anyway” once.</li>
+    <li>Docked apps, Keep Awake, fans and temperatures, the menu bar panel and backup are only on the Mac.</li>
     <li>It can't merge pull requests yet.</li>
   </ul>
 </div></section>
@@ -181,7 +185,7 @@ ask.innerHTML=shots.map(s=>`<li><button type="button"><b>${s[3]}</b><span><i>${s
 view.innerHTML=shots.map(s=>`<div>${img(s[0],s[5])}</div>`).join("");
 list.innerHTML=shots.map(s=>`<div><h3>${s[3]}</h3><p>${s[4]}</p>${img(s[0],s[5])}</div>`).join("");
 const rows=[["Open it up when you need detail",[["conversation","Agent conversation"],["graph","Commit graph"],["tree","Changes and files"],["editor","Editor"],["markdown","Markdown preview"],["process","Processes and ports"],["review","Agent code review"],["gitops","Deploys"]]],
-["Let the rest run itself",[["newpod","New task"],["routines","Scheduled agents"],["jump","Jump to anything"],["menubar","Menu bar"],["context","Agent memory"],["burn","Tokens and spend"],["pulse","Mac health"],["themes","29 themes"]]]];
+["Let the rest run itself",[["newpod","New task"],["routines","Scheduled agents"],["jump","Jump to anything"],["menubar","Menu bar, on a Mac"],["context","Agent memory"],["burn","Tokens and spend"],["pulse","Machine health"],["themes","29 themes"]]]];
 strips.innerHTML=rows.map(([t,p])=>`<div class="strip"><h3>${t}</h3><div>${p.map(([n,l])=>`<button type="button"><img src="images/w-${n}.webp" width="1500" height="938" loading="lazy" alt=""><em>${l}</em></button>`).join("")}</div></div>`).join("");
 const still=matchMedia("(prefers-reduced-motion: reduce)").matches,clamp=(v,a,b)=>Math.min(b,Math.max(a,v)),N=shots.length,SPAN=N-.35;
 const screens=[...view.children],asks=[...ask.querySelectorAll("button")];

@@ -228,7 +228,11 @@ pub(crate) fn banner(
 /// say on a Mac without Cursor; docking an app asks for it where it is needed.
 pub(crate) fn accessibility_banner(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
     let palette = &shell.palette;
-    if !shell.asks_accessibility || shell.snapshot.windows_readable || shell.app_icons.cursor.is_none() {
+    if !baboon_core::platform::DRIVES_WINDOWS
+        || !shell.asks_accessibility
+        || shell.snapshot.windows_readable
+        || shell.app_icons.cursor.is_none()
+    {
         return None;
     }
     Some(
@@ -1041,7 +1045,7 @@ fn tile(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
                 .text_ellipsis_middle()
                 .overflow_hidden()
                 .whitespace_nowrap()
-                .font_family("Menlo")
+                .font_family(crate::terminal::FONT)
                 .text_size(pt(11.5))
                 .child(pod.branch().unwrap_or_else(|| "detached HEAD".into())),
         )
@@ -1182,7 +1186,7 @@ fn tile(shell: &Shell, pod: &Pod, cx: &mut Context<Shell>) -> AnyElement {
                 Act::OpenPod { project, slug: slug.clone() }
             } else if this.pod_selection.active() {
                 Act::Choose(ChooseAct::Toggle(project, slug.clone()))
-            } else if event.modifiers().platform {
+            } else if crate::keys::command(&event.modifiers()) {
                 Act::Choose(ChooseAct::Begin(Some((project, slug.clone()))))
             } else {
                 Act::OpenPod { project, slug: slug.clone() }

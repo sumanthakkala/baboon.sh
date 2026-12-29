@@ -43,9 +43,16 @@ pub fn home_dir() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into()))
 }
 
-/// The data folder: `BABOON_HOME`, else `~/Library/Application Support/<DATA_FOLDER>`.
+/// The data folder: `BABOON_HOME`, else `~/Library/Application Support/<DATA_FOLDER>` on a Mac
+/// and `baboon` under `$XDG_DATA_HOME` (`~/.local/share`) on Linux.
 pub fn data_dir() -> PathBuf {
-    home_override().unwrap_or_else(|| home_dir().join("Library/Application Support").join(DATA_FOLDER))
+    home_override().unwrap_or_else(|| {
+        if cfg!(target_os = "macos") {
+            return home_dir().join("Library/Application Support").join(DATA_FOLDER);
+        }
+        let shared = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|path| path.is_absolute());
+        shared.unwrap_or_else(|| home_dir().join(".local/share")).join("baboon")
+    })
 }
 
 /// The Unix domain socket the app listens on. Lives next to the app's state, mode 0600.
@@ -56,8 +63,27 @@ pub fn socket_path() -> PathBuf {
 /// The process answering on the socket at `path`, or none when nobody is. Asked of the kernel,
 /// so a server too busy to answer still counts.
 pub fn pid_serving(path: &Path) -> Option<i32> {
+    #[cfg(target_os = "linux")]
     use std::os::fd::AsRawFd;
     let stream = UnixStream::connect(path).ok()?;
+    #[cfg(target_os = "linux")]
+    {
+        let mut peer = libc::ucred { pid: 0, uid: 0, gid: 0 };
+        let mut size = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        // SAFETY: the descriptor is open for the length of the call, and `peer` has the `size`
+        // bytes the option fills.
+        let asked = unsafe {
+            libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&mut peer as *mut libc::ucred).cast(), &mut size)
+        };
+        (asked == 0 && peer.pid > 0).then_some(peer.pid)
+    }
+    #[cfg(target_os = "macos")]
+    peer_of(&stream)
+}
+
+#[cfg(target_os = "macos")]
+fn peer_of(stream: &UnixStream) -> Option<i32> {
+    use std::os::fd::AsRawFd;
     let mut pid: libc::pid_t = 0;
     let mut size = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
     // SAFETY: the descriptor is open for the length of the call, and `pid` has the `size` bytes
@@ -359,7 +385,8 @@ mod tests {
         std::env::set_var("BABOON_HOME", "/tmp/bh");
         assert_eq!(socket_path(), PathBuf::from("/tmp/bh/baboon.sock"));
         std::env::remove_var("BABOON_HOME");
-        assert!(socket_path().ends_with("Library/Application Support/Baboon.sh Rust/baboon.sock"));
+        let kept = if cfg!(target_os = "macos") { "Library/Application Support/Baboon.sh Rust/baboon.sock" } else { "baboon/baboon.sock" };
+        assert!(socket_path().ends_with(kept));
     }
 
     #[test]

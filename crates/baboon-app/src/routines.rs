@@ -638,7 +638,7 @@ fn detail(palette: &Palette, glyph: &'static str, text: String, mono: bool) -> D
         .text_size(pt(12.0))
         .text_color(palette.secondary())
         .child(div().flex().flex_none().justify_center().w(pt(14.0)).child(icon(glyph).size(pt(13.0)).text_color(palette.tertiary())))
-        .child(div().flex_1().min_w_0().truncate().when(mono, |this| this.font_family("Menlo")).child(text))
+        .child(div().flex_1().min_w_0().truncate().when(mono, |this| this.font_family(crate::terminal::FONT)).child(text))
 }
 
 fn routine_card(shell: &Shell, row: &Row, cx: &mut Context<Shell>) -> AnyElement {
@@ -909,7 +909,7 @@ fn editor(shell: &Shell, editor: &Editor, cx: &mut Context<Shell>) -> Div {
             .flex()
             .items_center()
             .gap(pt(8.0))
-            .child(div().w(pt(260.0)).font_family("Menlo").child(boxed(palette, &editor.invocation)))
+            .child(div().w(pt(260.0)).font_family(crate::terminal::FONT).child(boxed(palette, &editor.invocation)))
             .child(div().text_size(pt(11.0)).text_color(palette.tertiary()).child("{invocation} in the message")),
     ));
     form = form
@@ -925,7 +925,7 @@ fn editor(shell: &Shell, editor: &Editor, cx: &mut Context<Shell>) -> Div {
                 .border_1()
                 .border_color(palette.primary(0.14))
                 .bg(palette.primary(0.04))
-                .font_family("Menlo")
+                .font_family(crate::terminal::FONT)
                 .text_size(pt(12.5))
                 .child(editor.prompt.clone()),
         ))
@@ -979,10 +979,10 @@ fn editor(shell: &Shell, editor: &Editor, cx: &mut Context<Shell>) -> Div {
             .child(labelled(
                 palette,
                 "",
-                div().text_size(pt(11.0)).text_color(palette.tertiary()).child(format!(
+                div().text_size(pt(11.0)).text_color(palette.tertiary()).child(baboon_core::say::said(&format!(
                     "A time the Mac was asleep or the app was closed for still counts for {} hours after it.",
                     baboon_core::routines::Schedule::GRACE / 3600
-                )),
+                ))),
             ));
     }
     if let Some(problem) = &editor.problem {

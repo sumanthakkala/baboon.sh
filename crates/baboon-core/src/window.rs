@@ -971,7 +971,8 @@ mod tests {
     #[test]
     fn the_window_survives_a_relaunch() {
         let (mut engine, _home) = crate::board::tests::engine("window", false);
-        assert_eq!(engine.available_main_views(), MainView::ALL);
+        let every = MainView::ALL.into_iter().filter(|view| crate::platform::DRIVES_WINDOWS || *view != MainView::DockedApps);
+        assert_eq!(engine.available_main_views(), every.collect::<Vec<_>>());
         let fresh = engine.window();
         assert_eq!((fresh.open.len(), fresh.workbench.clone(), fresh.main_view, fresh.is_split()), (0, None, MainView::Pods, false));
 

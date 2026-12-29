@@ -26,6 +26,9 @@ pub enum Problem {
 impl Problem {
     pub fn explanation(&self) -> String {
         match self {
+            Problem::CliNotFound if !cfg!(target_os = "macos") => {
+                "The gh CLI wasn’t found on your PATH. Install it (on Ubuntu: `sudo apt install gh`).".into()
+            }
             Problem::CliNotFound => "The gh CLI wasn't found — not on the PATH a login shell sets up (it reads ~/.zprofile, not ~/.zshrc), nor in /opt/homebrew/bin or /usr/local/bin.".into(),
             Problem::CliNotLoggedIn(path) => format!("The gh CLI ({path}) isn't signed in to github.com."),
         }

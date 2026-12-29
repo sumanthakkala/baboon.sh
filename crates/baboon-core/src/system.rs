@@ -48,6 +48,13 @@ struct RawPower {
     charging: i32,
 }
 
+#[cfg(target_os = "linux")]
+#[path = "linux/system.rs"]
+mod native;
+#[cfg(target_os = "linux")]
+use native::*;
+
+#[cfg(target_os = "macos")]
 extern "C" {
     fn bbn_smc_open() -> u32;
     fn bbn_smc_close(connection: u32);
@@ -95,6 +102,7 @@ pub fn raise_open_files() -> u64 {
 
 /// The system's own alert, with an OK button, for what has to be said before there is a window
 /// to say it in. Returns once it is closed. Needs no running app.
+#[cfg(target_os = "macos")]
 pub fn alert(title: &str, message: &str) {
     use std::ffi::{c_void, CString};
     type Ref = *const c_void;
@@ -131,6 +139,23 @@ pub fn alert(title: &str, message: &str) {
             if !made.is_null() {
                 CFRelease(made);
             }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn alert(title: &str, message: &str) {
+    let (text, titled) = (format!("--text={message}"), format!("--title={title}"));
+    let null = std::process::Stdio::null;
+    // Whichever dialog tool the desktop came with; with none, a notification.
+    let tools: [(&str, Vec<&str>); 3] = [
+        ("zenity", vec!["--error", "--no-markup", &titled, &text]),
+        ("kdialog", vec!["--title", title, "--error", message]),
+        ("notify-send", vec!["--urgency=critical", title, message]),
+    ];
+    for (program, args) in tools {
+        if std::process::Command::new(program).args(args).stdin(null()).stdout(null()).stderr(null()).status().is_ok() {
+            return;
         }
     }
 }
@@ -172,6 +197,14 @@ pub fn reduce_motion() -> bool {
 pub fn uptime() -> f64 {
     // SAFETY: reads a clock.
     unsafe { bbn_uptime() }
+}
+
+/// The kernel's word on memory: 1 normal, 2 warning, 4 critical. Normal when it says nothing.
+pub fn memory_pressure() -> i32 {
+    let mut memory = RawMemory::default();
+    // SAFETY: the struct is the one the helper fills.
+    unsafe { bbn_memory(&mut memory) };
+    memory.pressure.max(1)
 }
 
 /// The kernel's one-minute load average over this Mac's cores: 1.0 is every core busy. One
@@ -222,6 +255,7 @@ pub fn power() -> PowerReading {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn sysctl_string(name: &str) -> Option<String> {
     let name = CString::new(name).ok()?;
     let mut size = 0usize;
@@ -241,9 +275,13 @@ fn sysctl_string(name: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes[..end]).into_owned()).filter(|text| !text.is_empty())
 }
 
+#[cfg(target_os = "linux")]
+pub use native::chip;
+
 /// The chip's name as macOS gives it: "Apple M2 Max".
+#[cfg(target_os = "macos")]
 pub fn chip() -> String {
-    sysctl_string("machdep.cpu.brand_string").or_else(|| sysctl_string("hw.model")).unwrap_or_else(|| "This Mac".into())
+    sysctl_string("machdep.cpu.brand_string").or_else(|| sysctl_string("hw.model")).unwrap_or_else(|| crate::say::said("This Mac"))
 }
 
 fn smc_key(name: &str) -> u32 {
@@ -550,6 +588,8 @@ impl Reader {
         raw[..count]
             .iter()
             .map(|interface| {
+                // C's `char` is signed on some machines and not on others.
+                #[allow(clippy::unnecessary_cast)]
                 let name: Vec<u8> = interface.name.iter().take_while(|byte| **byte != 0).map(|byte| *byte as u8).collect();
                 (String::from_utf8_lossy(&name).into_owned(), (interface.received, interface.sent))
             })
@@ -582,7 +622,8 @@ impl Reading for Reader {
         let _trace = crate::trace::span(c"PulseDeck.Sample");
         self.prepare();
         let now = uptime();
-        let mut snapshot = Snapshot { chip: self.chip.clone().unwrap_or_else(|| "This Mac".into()), uptime: now, ..Default::default() };
+        let mut snapshot =
+            Snapshot { chip: self.chip.clone().unwrap_or_else(|| crate::say::said("This Mac")), uptime: now, ..Default::default() };
         snapshot.cpu = self.cpu_load();
         let mut gpu = 0.0;
         // SAFETY: the double is this frame's.
@@ -632,6 +673,17 @@ impl Reading for Reader {
                 snapshot.temperature_sensor = Some(sensor.name);
             }
             snapshot.fans = smc.fans();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let (sensors, fans) = native::hardware();
+            let readings = Readings { sensors };
+            if let Some(hottest) = readings.hottest_chip() {
+                snapshot.temperature = Some(hottest.celsius);
+                snapshot.temperature_sensor = Some(hottest.name.clone());
+            }
+            snapshot.fans = Some(fans).filter(|fans| !fans.is_empty());
+            snapshot.thermals = include_thermal_details.then_some(readings);
         }
         snapshot.power = power();
         snapshot.thermal_state = thermal_state().into();
@@ -700,7 +752,7 @@ impl AwakeDriving for PowerAssertions {
             let assertion = unsafe { bbn_awake_create(with_display as c_int, timeout.unwrap_or(0.0), &mut code) };
             if assertion == 0 {
                 self.release();
-                return Err(format!("macOS could not enable Keep Awake ({code})."));
+                return Err(crate::say::said(&format!("macOS could not enable Keep Awake ({code}).")));
             }
             self.held.push(assertion);
         }
@@ -770,7 +822,8 @@ mod tests {
         assert_eq!(first.download_bytes, None);
         assert!(first.disk_total.is_some_and(|total| total > 0.0) && first.disk_free.is_some());
         assert!(first.uptime > 0.0 && !first.chip.is_empty());
-        assert!(["Nominal", "Warm", "Serious", "Critical"].contains(&first.thermal_state.as_str()));
+        let unknown = if cfg!(target_os = "macos") { "Nominal" } else { "Unknown" };
+        assert!([unknown, "Nominal", "Warm", "Serious", "Critical"].contains(&first.thermal_state.as_str()));
         assert!(["Normal", "Elevated", "Critical"].contains(&first.memory_pressure.as_str()));
         std::thread::sleep(std::time::Duration::from_millis(120));
         let second = reader.sample(true);
@@ -792,6 +845,7 @@ mod tests {
 
     /// A real assertion, held for an instant and released: what `caffeinate` does, and gone
     /// with this process whatever happens.
+    #[cfg(target_os = "macos")]
     #[test]
     fn power_assertions_are_taken_replaced_and_released() {
         let mut driver = PowerAssertions::default();

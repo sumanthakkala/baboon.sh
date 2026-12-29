@@ -4,6 +4,10 @@
 
 pub mod attention;
 pub mod avatars;
+#[cfg(target_os = "macos")]
+pub mod ax;
+#[cfg(target_os = "linux")]
+#[path = "linux/ax.rs"]
 pub mod ax;
 pub mod backup;
 pub mod bluetooth;
@@ -53,6 +57,7 @@ pub mod panes;
 pub mod persistence;
 pub mod pets;
 pub mod placement;
+pub mod platform;
 pub mod pod_selection;
 pub mod pods_page;
 pub mod pricing;
@@ -65,6 +70,7 @@ pub mod review_runs;
 pub mod review_settings;
 pub mod reviews;
 pub mod routines;
+pub mod say;
 pub mod scan;
 pub mod scripts;
 pub mod secrets;

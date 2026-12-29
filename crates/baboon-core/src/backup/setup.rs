@@ -69,6 +69,7 @@ pub fn capture(apps: Vec<String>, home: &Path) -> Toolchain {
     chain
 }
 
+#[cfg(target_os = "macos")]
 /// The apps and the Git identity alone: what a test records of a "Mac" without asking the real
 /// one for its tools.
 #[cfg(test)]

@@ -166,6 +166,7 @@ fn settings_keep_the_pick_and_the_layout_agreed() {
     assert_eq!(damaged.selected_id.as_deref(), Some("/Applications/A.app"), "a pick that is no longer docked falls to the first");
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn nothing_is_docked_until_chosen_and_the_row_reorders() {
     let calculator = entry("com.apple.calculator", "Calculator");

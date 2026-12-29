@@ -278,7 +278,7 @@ impl Shell {
                             prompt: Some("Choose".into()),
                         });
                         cx.spawn_in(window, async move |this, cx| {
-                            if let Ok(Ok(Some(paths))) = chosen.await {
+                            if let Some(paths) = crate::choose::paths(chosen.await, &this, cx) {
                                 if let Some(path) = paths.into_iter().next() {
                                     let _ = this.update_in(cx, |shell: &mut Shell, window, cx| {
                                         shell.run(Act::Backup(BackupAct::File(path)), window, cx)
@@ -686,7 +686,7 @@ fn file_row(palette: &Palette, path: Option<&PathBuf>, empty: &str, button: &'st
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .font_family("Menlo")
+                .font_family(crate::terminal::FONT)
                 .text_size(pt(11.5))
                 .text_color(if path.is_some() { palette.text() } else { palette.secondary() })
                 .child(path.map_or(empty.to_string(), |path| path.to_string_lossy().into_owned())),
@@ -701,7 +701,9 @@ fn note(palette: &Palette, text: impl Into<SharedString>) -> Div {
 fn backup_body(palette: &Palette, sheet: &BackupSheet, backup: &Backup, cx: &mut Context<Shell>) -> Div {
     let mut body = div().flex().flex_col().gap(pt(12.0));
     let Some(catalog) = &backup.catalog else {
-        return body.child(div().text_size(pt(12.5)).text_color(palette.secondary()).child("Looking at what this Mac has…"));
+        return body.child(
+            div().text_size(pt(12.5)).text_color(palette.secondary()).child(baboon_core::say::said("Looking at what this Mac has…")),
+        );
     };
     body = body.child(heading("Baboon and the agents"));
     for section in Section::ALL.into_iter().filter(|section| !matches!(section, Section::Repos | Section::Postgres)) {

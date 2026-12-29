@@ -1305,6 +1305,11 @@ impl Api {
         let (title, paths) = self.workbench_of(&target);
         if let Some(page) = text(params, "page") {
             self.refresh_activity(true);
+            // A page of the worktree that was named, not of whichever is the pod's first.
+            let mut paths = paths.clone();
+            if let Some(asked) = text(params, "path") {
+                paths.sort_by_key(|root| !std::path::Path::new(asked).starts_with(root));
+            }
             let page = match page {
                 "overview" => Some(Page::Overview),
                 "changes" => paths.first().map(|path| Page::changes(path)),

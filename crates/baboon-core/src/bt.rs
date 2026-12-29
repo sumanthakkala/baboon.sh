@@ -6,18 +6,12 @@
 //! already allowed or the user asked for it, and only when `usage_described`.
 
 use crate::bluetooth::{Access, LiveReading};
-use std::ffi::CStr;
-use std::os::raw::{c_char, c_int};
 
-unsafe extern "C" {
-    fn bbn_bt_authorization() -> c_int;
-    fn bbn_bt_usage_described() -> c_int;
-    fn bbn_bt_start(on_state: extern "C" fn(c_int), on_change: extern "C" fn());
-    fn bbn_bt_resume();
-    fn bbn_bt_pause();
-    fn bbn_bt_rescan();
-    fn bbn_bt_readings() -> *mut c_char;
-}
+#[cfg_attr(target_os = "macos", path = "macos/bt.rs")]
+#[cfg_attr(target_os = "linux", path = "linux/bt.rs")]
+mod native;
+
+pub use native::{authorization, pause, readings, rescan, resume, start, usage_described};
 
 /// What macOS has decided about this app and Bluetooth, before any central is made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +22,7 @@ pub enum Authorization {
 }
 
 impl Authorization {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     fn from_raw(raw: i32) -> Authorization {
         match raw {
             0 => Authorization::NotDetermined,
@@ -57,51 +52,6 @@ pub fn parse_readings(text: &str) -> Vec<LiveReading> {
             Some(LiveReading { name: name.to_string(), percent: percent.trim().parse().ok()? })
         })
         .collect()
-}
-
-pub fn authorization() -> Authorization {
-    // SAFETY: a class property read.
-    Authorization::from_raw(unsafe { bbn_bt_authorization() })
-}
-
-pub fn usage_described() -> bool {
-    // SAFETY: a read of the main bundle's Info.plist.
-    unsafe { bbn_bt_usage_described() == 1 }
-}
-
-/// Makes the central once. Main thread.
-pub fn start(on_state: extern "C" fn(c_int), on_change: extern "C" fn()) {
-    if std::env::var_os("BABOON_NO_BLUETOOTH").is_some() {
-        return;
-    }
-    // SAFETY: main thread, as the app's caller is; the callbacks live for the process.
-    unsafe { bbn_bt_start(on_state, on_change) }
-}
-
-pub fn resume() {
-    // SAFETY: a no-op without a central.
-    unsafe { bbn_bt_resume() }
-}
-
-pub fn pause() {
-    // SAFETY: as above.
-    unsafe { bbn_bt_pause() }
-}
-
-pub fn rescan() {
-    // SAFETY: as above.
-    unsafe { bbn_bt_rescan() }
-}
-
-pub fn readings() -> Vec<LiveReading> {
-    // SAFETY: a strdup'd string, freed here.
-    let raw = unsafe { bbn_bt_readings() };
-    if raw.is_null() {
-        return Vec::new();
-    }
-    let text = unsafe { CStr::from_ptr(raw) }.to_string_lossy().into_owned();
-    unsafe { libc::free(raw.cast()) };
-    parse_readings(&text)
 }
 
 #[cfg(test)]

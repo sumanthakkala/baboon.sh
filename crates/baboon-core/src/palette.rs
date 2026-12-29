@@ -158,7 +158,7 @@ impl Command {
     }
 
     fn shortcut(mut self, shortcut: &str) -> Command {
-        self.shortcut = Some(shortcut.to_string());
+        self.shortcut = Some(crate::say::said(shortcut));
         self
     }
 
@@ -536,11 +536,11 @@ fn here(context: &Context) -> Vec<Command> {
     // The Finder, the one way out of the app that is not an editor or a terminal.
     out.extend(per_worktree(
         "finder",
-        "Reveal in Finder",
+        &crate::say::said("Reveal in Finder"),
         symbol("folder"),
         &["finder", "folder", "show", "reveal", "open"],
         worktrees,
-        "one of these repositories' folders, in the Finder",
+        &crate::say::said("one of these repositories' folders, in the Finder"),
         |wt| Action::RevealInFinder { path: wt.path.clone() },
     ));
 
@@ -910,18 +910,20 @@ fn actions(context: &Context) -> Vec<Command> {
             .shortcut("⇧⌘N")
             .runs(Action::NewProject),
     );
-    out.push(
-        Command::new("backup", "Back Up Baboon…", symbol("externaldrive.badge.plus"), section)
-            .subtitle("sessions, repositories, databases and settings, to one file")
-            .keywords(["backup", "export", "migrate", "transfer", "new mac", "archive"])
-            .runs(Action::BackUp),
-    );
-    out.push(
-        Command::new("restore", "Restore from Backup…", symbol("externaldrive.badge.timemachine"), section)
-            .subtitle("set this Mac up from a backup file")
-            .keywords(["restore", "import", "migrate", "transfer", "new mac"])
-            .runs(Action::Restore),
-    );
+    if crate::platform::BACKS_UP {
+        out.push(
+            Command::new("backup", "Back Up Baboon…", symbol("externaldrive.badge.plus"), section)
+                .subtitle("sessions, repositories, databases and settings, to one file")
+                .keywords(["backup", "export", "migrate", "transfer", "new mac", "archive"])
+                .runs(Action::BackUp),
+        );
+        out.push(
+            Command::new("restore", "Restore from Backup…", symbol("externaldrive.badge.timemachine"), section)
+                .subtitle("set this Mac up from a backup file")
+                .keywords(["restore", "import", "migrate", "transfer", "new mac"])
+                .runs(Action::Restore),
+        );
+    }
     out.push(
         Command::new("refresh", "Refresh", symbol("arrow.clockwise.circle"), section)
             .subtitle("re-read the page in front")
@@ -1237,7 +1239,9 @@ mod tests {
                 "Run Standup",
                 "New Routine…",
                 "New Project…",
+                #[cfg(target_os = "macos")]
                 "Back Up Baboon…",
+                #[cfg(target_os = "macos")]
                 "Restore from Backup…",
                 "Refresh",
                 "Close this column",

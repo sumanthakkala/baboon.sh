@@ -3,7 +3,7 @@ CARGO := PATH="/opt/homebrew/opt/rustup/bin:$(HOME)/.cargo/bin:$(PATH)" cargo
 
 LSREGISTER := /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
-.PHONY: build debug run dev dev-stop dev-fresh install test check notices clean icon dmg release cert cert-export notarize-setup cli-link
+.PHONY: linux linux-check build debug run dev dev-stop dev-fresh install test check notices clean icon dmg release cert cert-export notarize-setup cli-link
 
 build: ## Build the release .app bundle into build.noindex/ (a folder Spotlight leaves alone)
 	./scripts/build-app.sh release
@@ -44,13 +44,19 @@ notarize-setup: ## One-time: store the App Store Connect credentials notarytool 
 	xcrun notarytool store-credentials baboon-sh --apple-id "$(APPLE_ID)" --team-id "$(TEAM_ID)"
 	@echo "now build with: BABOON_SIGN_IDENTITY=\"Developer ID Application: <name> ($(TEAM_ID))\" BABOON_NOTARY_PROFILE=baboon-sh make dmg"
 
-release: dmg ## Build dist/ and publish it as GitHub release v<version>, which the in-app updater installs: make release [NOTES=notes.md]
+release: dmg ## Build the Mac's dist/, add the Linux packages this commit's checks built, and publish both as GitHub release v<version>, which the in-app updater installs: make release [NOTES=notes.md]
 	./scripts/publish-release.sh "$(NOTES)"
 
 cli-link: ## Symlink the bundled `baboon` command into /usr/local/bin
 	@mkdir -p /usr/local/bin 2>/dev/null || sudo mkdir -p /usr/local/bin
 	@ln -sf "/Applications/Baboon.sh.app/Contents/MacOS/baboon" /usr/local/bin/baboon 2>/dev/null || sudo ln -sf "/Applications/Baboon.sh.app/Contents/MacOS/baboon" /usr/local/bin/baboon
 	@echo "baboon -> /Applications/Baboon.sh.app/Contents/MacOS/baboon"
+
+linux: ## The Linux packages into dist/, built in a container: make linux [ARCH=amd64|arm64]
+	./scripts/linux.sh package release
+
+linux-check: ## `make check` for Linux, in a container
+	./scripts/linux.sh check
 
 icon: ## Redraw resources/AppIcon.icns and the menu bar glyph from shapes (crates/baboon-art)
 	$(CARGO) run -q -p baboon-art
@@ -60,7 +66,7 @@ test: ## Every test of the workspace
 
 check: ## What a change has to pass: formatting, lints and tests
 	$(CARGO) fmt --check
-	$(CARGO) clippy --all-targets
+	$(CARGO) clippy --workspace --all-targets -- -D warnings
 	$(CARGO) test --workspace
 
 notices: ## Rewrite the list of Rust dependencies in THIRD_PARTY_NOTICES.md

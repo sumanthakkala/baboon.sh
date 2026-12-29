@@ -146,6 +146,10 @@ pub fn decode(data: &[u8]) -> Option<(Token, Option<f64>)> {
 /// What the login keychain holds under Claude Code's name, through the `security` tool. Never
 /// called by a test.
 pub fn read_keychain() -> Option<Vec<u8>> {
+    // On Linux Claude Code keeps them in its file alone.
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
     let out = std::process::Command::new("/usr/bin/security")
         .args(["find-generic-password", "-s", "Claude Code-credentials", "-w"])
         .stdin(std::process::Stdio::null())
@@ -171,7 +175,7 @@ pub fn credentials(home: &Path, now: f64, keychain: impl FnOnce() -> Option<Vec<
 /// Asks Anthropic (at `api`; a test names a stand-in) for the plan's windows. Blocks for as
 /// long as the request does: call it off the window's thread.
 pub fn fetch(api: &str, token: Option<&Token>) -> Result<PlanLimits, String> {
-    let token = token.ok_or("No Claude Code sign-in found on this Mac. Run `claude` once, then refresh.")?;
+    let token = token.ok_or_else(|| crate::say::said("No Claude Code sign-in found on this Mac. Run `claude` once, then refresh."))?;
     let mut request = Request::get(format!("{api}/api/oauth/usage"))
         .header("Authorization", &format!("Bearer {}", token.access_token))
         .header("Accept", "application/json")
@@ -286,7 +290,10 @@ mod tests {
         assert_eq!(with("busy").unwrap_err(), "Anthropic is rate limiting the usage endpoint. It will be tried again on the next refresh.");
         assert_eq!(with("odd").unwrap_err(), "Anthropic's usage response could not be read.");
         assert_eq!(with("other").unwrap_err(), "Anthropic returned HTTP 500 for the usage endpoint.");
-        assert_eq!(fetch(&server.url, None).unwrap_err(), "No Claude Code sign-in found on this Mac. Run `claude` once, then refresh.");
+        assert_eq!(
+            fetch(&server.url, None).unwrap_err(),
+            crate::say::said("No Claude Code sign-in found on this Mac. Run `claude` once, then refresh.")
+        );
         let asked = server.asked();
         assert_eq!(
             (asked[0].path(), asked[0].header("anthropic-beta"), asked[0].header("user-agent")),

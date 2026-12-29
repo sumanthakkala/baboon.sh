@@ -9,5 +9,6 @@ publish.workspace = true
 name = "baboon-fan-helper"
 path = "src/main.rs"
 
-[dependencies]
+# The fans are Apple's controller: elsewhere the helper is empty.
+[target.'cfg(target_os = "macos")'.dependencies]
 baboon-core = { path = "../baboon-core" }

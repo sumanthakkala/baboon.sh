@@ -7,7 +7,7 @@
 
 pub mod alerts;
 pub mod app_icon;
-#[cfg(target_os = "macos")]
+#[cfg_attr(target_os = "linux", path = "linux/app_icon.rs")]
 pub mod app_icon_native;
 pub mod app_icons;
 pub mod app_menu;
@@ -19,6 +19,7 @@ pub mod badges;
 pub mod brand;
 pub mod burn;
 pub mod changes;
+pub mod choose;
 pub mod columns;
 pub mod controls;
 pub mod conversation;
@@ -27,11 +28,13 @@ pub mod dock_icon_native;
 pub mod docked;
 pub mod docked_control;
 pub mod docked_overlay;
+#[cfg(target_os = "macos")]
 pub mod drag_native;
 pub mod editor;
 pub mod files;
 pub mod first_click;
 pub mod forms;
+pub mod frame;
 pub mod github_pane;
 pub mod gitops;
 pub mod glyphs;
@@ -41,7 +44,8 @@ pub mod icons;
 pub mod indicators;
 pub mod input;
 pub mod jump;
-#[cfg(target_os = "macos")]
+pub mod keys;
+#[cfg_attr(target_os = "linux", path = "linux/login_item.rs")]
 pub mod login_item_native;
 pub mod markdown;
 pub mod menu;
@@ -50,7 +54,7 @@ pub mod menubar;
 pub mod menubar_native;
 pub mod motion;
 pub mod notify;
-#[cfg(target_os = "macos")]
+#[cfg_attr(target_os = "linux", path = "linux/notify.rs")]
 pub mod notify_native;
 pub mod page_type;
 pub mod pane_drag;

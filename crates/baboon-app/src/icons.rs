@@ -8,6 +8,11 @@ use std::borrow::Cow;
 /// The drawing of a glyph, as the inside of an SVG.
 fn drawing(name: &str) -> Option<&'static str> {
     Some(match name {
+        "menu" => r#"<path d="M4 7h16M4 12h16M4 17h16"/>"#,
+        "window-maximize" => r#"<rect x="5" y="5" width="14" height="14" rx="1.500"/>"#,
+        "window-restore" => {
+            r#"<rect x="4" y="8" width="12" height="12" rx="1.500"/><path d="M8 8V5.500A1.500 1.500 0 0 1 9.500 4h9A1.500 1.500 0 0 1 20 5.500v9a1.500 1.500 0 0 1-1.500 1.500H16"/>"#
+        }
         "plus" => r#"<path d="M12 5v14M5 12h14"/>"#,
         "bold" => r#"<path d="M7 5h6a3.500 3.500 0 0 1 0 7H7zM7 12h7a3.500 3.500 0 0 1 0 7H7z"/>"#,
         "italic" => r#"<path d="M19 4h-9M14 20H5M15 4L9 20"/>"#,

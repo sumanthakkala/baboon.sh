@@ -1,9 +1,13 @@
 fn main() {
+    // The system's SQLite, for Crush's sessions (read-only).
+    println!("cargo:rustc-link-lib=sqlite3");
+    // Everything below is macOS's; what stands in for it on Linux is Rust (`src/linux`).
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+        return;
+    }
     println!("cargo:rerun-if-changed=csrc/ports.c");
     println!("cargo:rerun-if-changed=csrc/watch.c");
     cc::Build::new().file("csrc/ports.c").file("csrc/watch.c").warnings(true).compile("baboon_ports");
-    // The system's SQLite, for Crush's sessions (read-only).
-    println!("cargo:rustc-link-lib=sqlite3");
     // File-system events, for the worktree watcher.
     println!("cargo:rustc-link-lib=framework=CoreServices");
     // Other applications' windows, through Accessibility.

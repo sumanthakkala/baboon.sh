@@ -21,9 +21,9 @@ use crate::theme::pt;
 use baboon_core::syntax::{Kind, Language, Span, State};
 use gpui::{
     actions, div, fill, point, prelude::*, px, relative, size, App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId,
-    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, GlobalElementId, Hsla, KeyBinding,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ScrollEvent, ShapedLine, SharedString,
-    Style, TextRun, UTF16Selection, UnderlineStyle, Window,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, GlobalElementId, Hsla, LayoutId,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ScrollEvent, ShapedLine, SharedString, Style,
+    TextRun, UTF16Selection, UnderlineStyle, Window,
 };
 use std::ops::Range;
 
@@ -107,65 +107,69 @@ struct MinimapMetrics {
 /// The keys an editor answers, bound once when the app starts.
 pub fn bind(cx: &mut App) {
     let on = Some(CONTEXT);
-    cx.bind_keys([
-        KeyBinding::new("backspace", Backspace, on),
-        KeyBinding::new("delete", Delete, on),
-        KeyBinding::new("left", Left, on),
-        KeyBinding::new("right", Right, on),
-        KeyBinding::new("up", Up, on),
-        KeyBinding::new("down", Down, on),
-        KeyBinding::new("shift-left", SelectLeft, on),
-        KeyBinding::new("shift-right", SelectRight, on),
-        KeyBinding::new("shift-up", SelectUp, on),
-        KeyBinding::new("shift-down", SelectDown, on),
-        KeyBinding::new("alt-left", WordLeft, on),
-        KeyBinding::new("alt-right", WordRight, on),
-        KeyBinding::new("alt-shift-left", SelectWordLeft, on),
-        KeyBinding::new("alt-shift-right", SelectWordRight, on),
-        KeyBinding::new("alt-backspace", DeleteWordLeft, on),
-        KeyBinding::new("cmd-backspace", DeleteToStart, on),
-        KeyBinding::new("cmd-a", SelectAll, on),
-        KeyBinding::new("cmd-left", Home, on),
-        KeyBinding::new("cmd-right", End, on),
-        KeyBinding::new("home", Home, on),
-        KeyBinding::new("end", End, on),
-        KeyBinding::new("ctrl-a", Home, on),
-        KeyBinding::new("ctrl-e", End, on),
-        KeyBinding::new("cmd-shift-left", SelectHome, on),
-        KeyBinding::new("cmd-shift-right", SelectEnd, on),
-        KeyBinding::new("shift-home", SelectHome, on),
-        KeyBinding::new("shift-end", SelectEnd, on),
-        KeyBinding::new("cmd-up", DocumentStart, on),
-        KeyBinding::new("cmd-down", DocumentEnd, on),
-        KeyBinding::new("cmd-shift-up", SelectDocumentStart, on),
-        KeyBinding::new("cmd-shift-down", SelectDocumentEnd, on),
-        KeyBinding::new("pageup", PageUp, on),
-        KeyBinding::new("pagedown", PageDown, on),
-        KeyBinding::new("enter", Newline, on),
-        KeyBinding::new("tab", Indent, on),
-        KeyBinding::new("shift-tab", Outdent, on),
-        KeyBinding::new("cmd-z", Undo, on),
-        KeyBinding::new("cmd-f", Find, on),
-        // Monaco's folding chords; ⌘⌥[ is the window's, for the pane before.
-        KeyBinding::new("cmd-k cmd-[", Fold, on),
-        KeyBinding::new("cmd-k cmd-]", Unfold, on),
-        KeyBinding::new("cmd-k cmd-0", FoldAll, on),
-        KeyBinding::new("cmd-k cmd-j", UnfoldAll, on),
-        KeyBinding::new("cmd-g", FindNext, on),
-        KeyBinding::new("cmd-shift-g", FindPrevious, on),
-        KeyBinding::new("cmd-f", Find, Some(FIND_CONTEXT)),
-        KeyBinding::new("cmd-g", FindNext, Some(FIND_CONTEXT)),
-        KeyBinding::new("cmd-shift-g", FindPrevious, Some(FIND_CONTEXT)),
-        KeyBinding::new("shift-enter", FindPrevious, Some(FIND_CONTEXT)),
-        KeyBinding::new("alt-cmd-f", Replace, on),
-        KeyBinding::new("alt-cmd-f", Replace, Some(FIND_CONTEXT)),
-        KeyBinding::new("alt-cmd-enter", ReplaceAll, Some(FIND_CONTEXT)),
-        KeyBinding::new("ctrl-g", GoToLine, on),
-        KeyBinding::new("cmd-shift-z", Redo, on),
-        KeyBinding::new("cmd-v", Paste, on),
-        KeyBinding::new("cmd-c", Copy, on),
-        KeyBinding::new("cmd-x", Cut, on),
-    ]);
+    cx.bind_keys(
+        [
+            crate::keys::on("backspace", Backspace, on),
+            crate::keys::on("delete", Delete, on),
+            crate::keys::on("left", Left, on),
+            crate::keys::on("right", Right, on),
+            crate::keys::on("up", Up, on),
+            crate::keys::on("down", Down, on),
+            crate::keys::on("shift-left", SelectLeft, on),
+            crate::keys::on("shift-right", SelectRight, on),
+            crate::keys::on("shift-up", SelectUp, on),
+            crate::keys::on("shift-down", SelectDown, on),
+            crate::keys::on("alt-left", WordLeft, on),
+            crate::keys::on("alt-right", WordRight, on),
+            crate::keys::on("alt-shift-left", SelectWordLeft, on),
+            crate::keys::on("alt-shift-right", SelectWordRight, on),
+            crate::keys::on("alt-backspace", DeleteWordLeft, on),
+            crate::keys::on("cmd-backspace", DeleteToStart, on),
+            crate::keys::on("cmd-a", SelectAll, on),
+            crate::keys::on("cmd-left", Home, on),
+            crate::keys::on("cmd-right", End, on),
+            crate::keys::on("home", Home, on),
+            crate::keys::on("end", End, on),
+            crate::keys::on("ctrl-a", Home, on),
+            crate::keys::on("ctrl-e", End, on),
+            crate::keys::on("cmd-shift-left", SelectHome, on),
+            crate::keys::on("cmd-shift-right", SelectEnd, on),
+            crate::keys::on("shift-home", SelectHome, on),
+            crate::keys::on("shift-end", SelectEnd, on),
+            crate::keys::on("cmd-up", DocumentStart, on),
+            crate::keys::on("cmd-down", DocumentEnd, on),
+            crate::keys::on("cmd-shift-up", SelectDocumentStart, on),
+            crate::keys::on("cmd-shift-down", SelectDocumentEnd, on),
+            crate::keys::on("pageup", PageUp, on),
+            crate::keys::on("pagedown", PageDown, on),
+            crate::keys::on("enter", Newline, on),
+            crate::keys::on("tab", Indent, on),
+            crate::keys::on("shift-tab", Outdent, on),
+            crate::keys::on("cmd-z", Undo, on),
+            crate::keys::on("cmd-f", Find, on),
+            // Monaco's folding chords; ⌘⌥[ is the window's, for the pane before.
+            crate::keys::on("cmd-k cmd-[", Fold, on),
+            crate::keys::on("cmd-k cmd-]", Unfold, on),
+            crate::keys::on("cmd-k cmd-0", FoldAll, on),
+            crate::keys::on("cmd-k cmd-j", UnfoldAll, on),
+            crate::keys::on("cmd-g", FindNext, on),
+            crate::keys::on("cmd-shift-g", FindPrevious, on),
+            crate::keys::on("cmd-f", Find, Some(FIND_CONTEXT)),
+            crate::keys::on("cmd-g", FindNext, Some(FIND_CONTEXT)),
+            crate::keys::on("cmd-shift-g", FindPrevious, Some(FIND_CONTEXT)),
+            crate::keys::on("shift-enter", FindPrevious, Some(FIND_CONTEXT)),
+            crate::keys::on("alt-cmd-f", Replace, on),
+            crate::keys::on("alt-cmd-f", Replace, Some(FIND_CONTEXT)),
+            crate::keys::on("alt-cmd-enter", ReplaceAll, Some(FIND_CONTEXT)),
+            crate::keys::on("ctrl-g", GoToLine, on),
+            crate::keys::on("cmd-shift-z", Redo, on),
+            crate::keys::on("cmd-v", Paste, on),
+            crate::keys::on("cmd-c", Copy, on),
+            crate::keys::on("cmd-x", Cut, on),
+        ]
+        .into_iter()
+        .flatten(),
+    );
 }
 
 /// The one thing an editor says: its text is no longer what it was.
@@ -765,7 +769,7 @@ impl Editor {
                 .border_color(colors.line)
                 .child(input)
         };
-        let word = |id: &'static str, title: &'static str| {
+        let word = |id: &'static str, title: SharedString| {
             div()
                 .id(id)
                 .flex()
@@ -792,8 +796,11 @@ impl Editor {
                 .pb(pt(2.0))
                 .child(crate::icons::icon("brush").size(pt(13.0)).text_color(colors.quiet))
                 .child(field(input))
-                .child(word("replace-one", "Replace").on_click(cx.listener(|editor, _, window, cx| editor.replace_one(window, cx))))
-                .child(word("replace-all", "All (⌥⌘↩)").on_click(cx.listener(|editor, _, window, cx| editor.replace_all(window, cx))))
+                .child(word("replace-one", "Replace".into()).on_click(cx.listener(|editor, _, window, cx| editor.replace_one(window, cx))))
+                .child(
+                    word("replace-all", baboon_core::say::said("All (⌥⌘↩)").into())
+                        .on_click(cx.listener(|editor, _, window, cx| editor.replace_all(window, cx))),
+                )
         });
         let first = div()
             .flex()
@@ -2119,7 +2126,7 @@ mod tests {
     #[test]
     fn every_kind_of_text_has_a_colour_and_runs_cover_the_line_as_drawn() {
         assert_eq!(Kind::Heading as usize, KINDS - 1, "a new kind needs a colour");
-        let font = gpui::font("Menlo");
+        let font = gpui::font(crate::terminal::FONT);
         let (base, mut colors) = (gpui::white(), [gpui::white(); KINDS]);
         colors[Kind::Keyword as usize] = gpui::red();
         colors[Kind::Comment as usize] = gpui::green();

@@ -1265,11 +1265,8 @@ fn host_for(process: &WorktreeProcess, processes: &[WorktreeProcess], hosted: &[
         if let Some(terminal) = hosted.iter().find(|h| h.pid == pid) {
             return Host::Baboon { terminal_id: terminal.terminal_id.clone(), pid: process.pid };
         }
-        let parent = processes
-            .iter()
-            .find(|p| p.pid == pid)
-            .map(|p| p.parent_pid)
-            .or_else(|| process::bsd_info(pid).map(|info| info.pbi_ppid as i32));
+        let parent =
+            processes.iter().find(|p| p.pid == pid).map(|p| p.parent_pid).or_else(|| process::info(pid).map(|info| info.parent_pid));
         match parent {
             Some(parent) if parent > 0 && parent != pid => pid = parent,
             _ => break,

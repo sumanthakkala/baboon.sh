@@ -147,6 +147,11 @@ pub fn fahrenheit(temperature_unit: Option<&str>, locale: Option<&str>) -> bool 
 
 /// The Mac's own setting, read from its preferences.
 pub fn mac_reads_fahrenheit() -> bool {
+    if !cfg!(target_os = "macos") {
+        let locale = ["LC_ALL", "LC_MEASUREMENT", "LANG"].iter().find_map(|key| std::env::var(key).ok().filter(|value| !value.is_empty()));
+        // "en_US.UTF-8": the region is what counts.
+        return fahrenheit(None, locale.as_deref().map(|locale| locale.split('.').next().unwrap_or("")));
+    }
     let read = |key: &str| {
         crate::shell::run("/usr/bin/defaults", &["read", "-g", key], None, std::time::Duration::from_secs(5))
             .ok()

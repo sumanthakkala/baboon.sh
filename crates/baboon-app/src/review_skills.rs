@@ -354,7 +354,7 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
             .flex()
             .items_center()
             .gap(pt(10.0))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Found on this Mac"))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(baboon_core::say::said("Found on this Mac")))
             .child(div().flex_1())
             .child(providers)
             .child(div().w(pt(160.0)).child(boxed(palette, &sheet.filter))),

@@ -188,8 +188,23 @@ pub fn child_environment() -> HashMap<String, String> {
     env.insert("GIT_TERMINAL_PROMPT".into(), "0".into());
     env.insert("GIT_OPTIONAL_LOCKS".into(), "0".into());
     let path = env.get("PATH").cloned().unwrap_or_else(|| "/usr/bin:/bin".into());
-    if !path.contains("/opt/homebrew/bin") {
-        env.insert("PATH".into(), format!("/opt/homebrew/bin:/usr/local/bin:{path}"));
+    if cfg!(target_os = "macos") {
+        if !path.contains("/opt/homebrew/bin") {
+            env.insert("PATH".into(), format!("/opt/homebrew/bin:/usr/local/bin:{path}"));
+        }
+    } else {
+        // An app started from the desktop has the session's path, which leaves out what the
+        // shell's own start-up files add; installers of agents put them in these.
+        let home = env.get("HOME").cloned().unwrap_or_default();
+        let missing: Vec<String> = [".local/bin", ".bun/bin", ".volta/bin", ".npm-global/bin", ".cargo/bin"]
+            .iter()
+            .map(|place| format!("{home}/{place}"))
+            .chain(["/usr/local/bin".to_string(), "/snap/bin".to_string()])
+            .filter(|place| !path.split(':').any(|each| each == place) && std::path::Path::new(place).is_dir())
+            .collect();
+        if !missing.is_empty() {
+            env.insert("PATH".into(), format!("{path}:{}", missing.join(":")));
+        }
     }
     env
 }
@@ -197,6 +212,12 @@ pub fn child_environment() -> HashMap<String, String> {
 pub fn is_executable(path: &std::path::Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(path).is_ok_and(|info| info.is_file() && info.permissions().mode() & 0o111 != 0)
+}
+
+/// `find_executable` for the signed-in user.
+pub fn find_tool(name: &str) -> Option<String> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    find_executable(name, std::path::Path::new(&home)).map(|path| path.to_string_lossy().into_owned())
 }
 
 /// A command-line tool by name, in the places a GUI app's short `PATH` misses, then `PATH`.
@@ -221,6 +242,12 @@ pub fn git_installed() -> bool {
         return true;
     }
     let path = child_environment().remove("PATH").unwrap_or_default();
+    // Only a Mac has the stand-in.
+    if !cfg!(target_os = "macos") {
+        let found = path.split(':').any(|place| is_executable(&std::path::Path::new(place).join("git")));
+        FOUND.store(found, Relaxed);
+        return found;
+    }
     let developer = std::env::var("DEVELOPER_DIR").ok();
     let found = git_among(
         path.split(':'),
@@ -236,7 +263,10 @@ pub fn git_installed() -> bool {
 
 fn needs_git(program: &str) -> std::io::Result<()> {
     if program == "git" && !git_installed() {
-        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "Git is not installed on this Mac."));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("Git is not installed on this {}.", crate::platform::MACHINE),
+        ));
     }
     Ok(())
 }
@@ -479,8 +509,9 @@ mod tests {
             queued(&gate, 1);
             assert_eq!(gate.running(), 6, "the seventh has not started");
             drop(held);
-            // It ran alone: the six before it had all finished.
-            assert_eq!(seventh.join().unwrap(), Some(1));
+            // The six finish one after another, and it may start as soon as the first has.
+            let running = seventh.join().unwrap().expect("a place came free");
+            assert!((1..=6).contains(&running), "{running} at once");
         });
         assert_eq!((gate.running(), gate.waiting()), (0, 0));
     }

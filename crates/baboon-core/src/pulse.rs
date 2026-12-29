@@ -9,10 +9,13 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub mod deck;
+#[cfg(target_os = "macos")]
 pub mod fan_wire;
 pub mod fan_worker;
 pub mod fans;
 pub mod helper;
+#[cfg(not(target_os = "macos"))]
+mod speed;
 pub mod thermal;
 
 fn flag(value: &Value, key: &str, default: bool) -> bool {
@@ -117,6 +120,11 @@ pub enum Stat {
 
 impl Stat {
     pub const ALL: [Stat; 6] = [Stat::Cpu, Stat::Memory, Stat::Storage, Stat::Temperature, Stat::Gpu, Stat::Bluetooth];
+
+    /// Whether this system offers the reading.
+    pub fn offered(self) -> bool {
+        crate::platform::READS_SENSORS || matches!(self, Stat::Cpu | Stat::Memory | Stat::Storage)
+    }
 
     pub fn raw(self) -> &'static str {
         match self {
@@ -475,7 +483,7 @@ impl Default for Snapshot {
             thermal_state: "Unavailable".into(),
             power: PowerReading::unavailable(),
             fans: None,
-            chip: "This Mac".into(),
+            chip: crate::say::said("This Mac"),
             uptime: 0.0,
         }
     }

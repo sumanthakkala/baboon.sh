@@ -13,10 +13,12 @@
 //! privilege: a process of the same user). A process with neither on a file hands over to its
 //! children, since a shell started for a command is often the one found while its child writes.
 
+#[cfg(target_os = "macos")]
 use std::ffi::{c_char, c_int, CStr};
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 
+#[cfg(target_os = "macos")]
 extern "C" {
     fn baboon_fd_destination(pid: c_int, fd: c_int, path: *mut c_char, capacity: c_int) -> c_int;
 }
@@ -30,25 +32,41 @@ pub enum Destination {
     None,
 }
 
+/// A path a descriptor is open on: a terminal, nothing worth reading, or a file.
+fn at_path(path: String) -> Destination {
+    if path.starts_with("/dev/tty") || path.starts_with("/dev/pts") {
+        Destination::Terminal(path)
+    } else if path == "/dev/null" || path.is_empty() {
+        Destination::None
+    } else {
+        Destination::File(path)
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn destination(pid: i32, fd: i32) -> Destination {
     let mut path = [0 as c_char; 1024];
     // SAFETY: the buffer is ours and its length is passed; the C side never writes past it.
     let kind = unsafe { baboon_fd_destination(pid, fd, path.as_mut_ptr(), path.len() as c_int) };
     match kind {
-        1 => {
-            // SAFETY: `strlcpy` always terminates within the capacity given.
-            let path = unsafe { CStr::from_ptr(path.as_ptr()) }.to_string_lossy().into_owned();
-            if path.starts_with("/dev/tty") || path.starts_with("/dev/pts") {
-                Destination::Terminal(path)
-            } else if path == "/dev/null" || path.is_empty() {
-                Destination::None
-            } else {
-                Destination::File(path)
-            }
-        }
+        // SAFETY: `strlcpy` always terminates within the capacity given.
+        1 => at_path(unsafe { CStr::from_ptr(path.as_ptr()) }.to_string_lossy().into_owned()),
         2 => Destination::Pipe,
         3 => Destination::Socket,
         _ => Destination::None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn destination(pid: i32, fd: i32) -> Destination {
+    let Ok(target) = std::fs::read_link(format!("/proc/{pid}/fd/{fd}")) else { return Destination::None };
+    let target = target.to_string_lossy().into_owned();
+    match target.split_once(':') {
+        Some(("pipe", _)) => Destination::Pipe,
+        Some(("socket", _)) => Destination::Socket,
+        // Something of the kernel's with no file behind it, or a file deleted since.
+        _ if !target.starts_with('/') || target.ends_with(" (deleted)") => Destination::None,
+        _ => at_path(target),
     }
 }
 

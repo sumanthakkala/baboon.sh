@@ -1,4 +1,4 @@
-#!/bin/zsh
+#!/usr/bin/env bash
 # Fetches the Material Icon Theme (the file and folder icons most VS Code and Cursor users see in
 # the explorer; MIT) into vendor/file-icons, for the Workbench's file tree. Pinned; re-run after
 # bumping VERSION. Kept: the SVGs and the mapping from file names, extensions and folder names to

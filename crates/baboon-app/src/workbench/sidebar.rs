@@ -1848,7 +1848,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, repository:
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .font_family("Menlo")
+                        .font_family(crate::terminal::FONT)
                         .text_size(pt(11.0))
                         .text_color(palette.tertiary())
                         .child(script.body.clone()),
@@ -2008,7 +2008,7 @@ fn item_row(shell: &Shell, showing: &Page, item: Item, index: usize, repository:
                 0,
                 Some(open),
                 icon(glyph).size(pt(12.0)).text_color(palette.accent).into_any_element(),
-                div().truncate().text_color(palette.accent).child(title).into_any_element(),
+                div().truncate().text_color(palette.accent).child(baboon_core::say::said(title)).into_any_element(),
                 Some(pill(running, palette.accent)),
                 false,
             );

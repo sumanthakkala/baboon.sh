@@ -173,45 +173,70 @@ pub fn titles(shell: &Shell, tab: Tab) -> Vec<String> {
 
 fn pane_rows(tab: Tab, view: &SettingsView) -> Vec<Row> {
     match tab {
-        Tab::General => vec![
-            toggle("Show Baboon.sh in the menu bar", &["showInMenuBar"], true),
+        Tab::General => {
+            let mut rows = vec![
             toggle("Launch at login", &["launchAtLogin"], false),
             toggle("Close the progress sheet by itself once a pod operation is done", &["autoCloseOperationLog"], false),
             Row::Head("Data"),
             Row::Fact { title: "Data folder", text: view.data_folder.clone() },
             Row::Button { title: "Reveal Data Folder", act: Act::RevealInFinder(view.data_folder.clone()) },
+            ];
+            if cfg!(target_os = "macos") {
+                rows.insert(0, toggle("Show Baboon.sh in the menu bar", &["showInMenuBar"], true));
+            }
+            if baboon_core::platform::BACKS_UP {
+                rows.extend([
             Row::Head("Back up and restore"),
             Row::Button { title: "Back Up Baboon…", act: Act::Backup(crate::backup_sheets::BackupAct::OpenBackup) },
             Row::Button { title: "Restore from a Backup…", act: Act::Backup(crate::backup_sheets::BackupAct::OpenRestore) },
             Row::Note("One file with the app's data, the agents' sessions and settings, your repositories' unpushed work and your databases.".into()),
-        ],
-        Tab::Notifications => vec![
+                ]);
+            }
+            rows
+        }
+        Tab::Notifications => {
+            let mut rows = vec![
             Row::Head("When an agent finishes or stops"),
             toggle("Play a sound", &["agentAlertSound"], true),
             choice(
                 "Sound",
                 &["agentAlertSoundName"],
-                &["Baboon chime", "Glass", "Ping", "Submarine", "Hero", "Purr", "Tink", "Sosumi", "Bottle"].map(|name| (name, name)),
+                &baboon_core::attention::SOUND_NAMES.map(|name| (name, name)),
                 "Baboon chime",
             ),
             toggle("Show a notification", &["agentAlertNotify"], true),
             Row::Head("Try it"),
             Row::Button { title: "Send a Test Notification", act: Act::Settings(SettingsAct::TestNotification) },
+            ];
+            if cfg!(target_os = "macos") {
+                rows.extend([
             Row::Button {
                 title: "Open macOS Notification Settings",
                 act: Act::OpenUrl("x-apple.systempreferences:com.apple.Notifications-Settings.extension".into()),
             },
             Row::Note("If nothing appears, allow notifications for Baboon.sh in macOS's settings, and check that no Focus is on.".into()),
-        ],
+                ]);
+            } else {
+                rows.push(Row::Note("If nothing appears, check that notifications are on for Baboon.sh in the system settings, and that Do Not Disturb is off.".into()));
+            }
+            rows
+        }
         Tab::Updates => vec![toggle("Check when the app starts, and every 6 hours", &["checkForUpdatesOnLaunch"], true)],
-        Tab::Cursor => vec![
+        Tab::Cursor => {
+            let mut rows = vec![
             choice("Opening a pod or worktree uses", &["clickOpens"], &[("Cursor", "cursor"), ("Terminal", "terminal"), ("Cursor and a terminal", "both")], "cursor"),
             Row::Head("Cursor"),
             toggle("Open a new terminal in each Cursor window (⌃⇧`)", &["openTerminalOnLaunch"], true),
+            ];
+            if baboon_core::platform::DRIVES_WINDOWS {
+                rows.extend([
             choice("Cursor windows", &["cursorWindowSize"], &SIZES, "appDefault"),
             choice("Terminal windows", &["terminalWindowSize"], &SIZES, "appDefault"),
             Row::Note("Sizing a window needs Accessibility, which macOS asks for the first time.".into()),
-        ],
+                ]);
+            }
+            rows
+        }
         Tab::Terminals => vec![
             choice("Clicking a running agent opens", &["hostedRowOpens"], &[("Terminal", "terminal"), ("Conversation", "conversation")], "terminal"),
             choice("Scroll back through", &["terminalScrollback"], &[("2,000 lines", "short"), ("10,000 lines", "long"), ("50,000 lines", "huge")], "long"),
@@ -244,7 +269,8 @@ fn pane_rows(tab: Tab, view: &SettingsView) -> Vec<Row> {
             Row::Note("Your personal tab: the Stash, a thread with yourself, and spaces — folders of your own opened like a pod. Switched off, nothing of it is read.".into()),
             Row::Button { title: "Reveal the Stash in Finder", act: Act::RevealInFinder(format!("{}/Stash", view.data_folder)) },
         ],
-        Tab::PulseDeck => vec![
+        Tab::PulseDeck => {
+            let mut rows = vec![
             toggle("Show the Pulse Deck tab", &["pulseDeck", "enabled"], true),
             Row::Head("Clock"),
             toggle("Show clock and date", &["pulseDeck", "showClock"], true),
@@ -256,12 +282,20 @@ fn pane_rows(tab: Tab, view: &SettingsView) -> Vec<Row> {
             Row::Member { title: "Processor", path: &["pulseDeck", "toolbarStats"], member: "cpu", order: &READOUTS },
             Row::Member { title: "Memory", path: &["pulseDeck", "toolbarStats"], member: "memory", order: &READOUTS },
             Row::Member { title: "Storage", path: &["pulseDeck", "toolbarStats"], member: "storage", order: &READOUTS },
-            Row::Member { title: "Temperature", path: &["pulseDeck", "toolbarStats"], member: "temperature", order: &READOUTS },
-            Row::Member { title: "Graphics", path: &["pulseDeck", "toolbarStats"], member: "gpu", order: &READOUTS },
-            Row::Member { title: "Bluetooth batteries", path: &["pulseDeck", "toolbarStats"], member: "bluetooth", order: &READOUTS },
             Row::Note("Shown beside the zoom while the tab is on, as many as the bar has room for; the rest wait behind +N. The Mac is sampled while any is chosen.".into()),
             Row::Head("Readings"),
             choice("Refresh readings", &["pulseDeck", "refreshSeconds"], &[("Every second", 1), ("Every 2 seconds", 2), ("Every 5 seconds", 5)], 2),
+            ];
+            if baboon_core::platform::READS_SENSORS {
+                let after = rows.iter().rposition(|row| matches!(row, Row::Member { .. })).map_or(rows.len(), |last| last + 1);
+                let member = |title, member| Row::Member { title, path: &["pulseDeck", "toolbarStats"], member, order: &READOUTS };
+                rows.splice(
+                    after..after,
+                    [member("Temperature", "temperature"), member("Graphics", "gpu"), member("Bluetooth batteries", "bluetooth")],
+                );
+            }
+            if baboon_core::platform::CONTROLS_FANS {
+                rows.extend([
             Row::Head("Cooling"),
             Row::Toggle {
                 title: "Automatic cooling",
@@ -269,7 +303,10 @@ fn pane_rows(tab: Tab, view: &SettingsView) -> Vec<Row> {
                 default: false,
                 note: Some("Raises the fans as the chip warms, ahead of macOS; needs the fan helper."),
             },
-        ],
+                ]);
+            }
+            rows
+        }
         Tab::KeepAwake => vec![
             toggle("Activate when Baboon launches", &["awake", "activateOnLaunch"], true),
             toggle("Keep the display awake too", &["awake", "keepDisplayAwake"], true),
@@ -753,7 +790,9 @@ fn standing(shell: &Shell, tab: Tab, cx: &mut Context<Shell>) -> Option<Div> {
                     .child(switch(palette, awake.requested))
                     .on_click(cx.listener(|this, _, window, cx| this.run(Act::Pulse(crate::pulse::PulseAct::ToggleAwake), window, cx))),
             );
-            Some(forms::section(palette, Some("Right now"), vec![row.into_any_element()]))
+            // Why it is not what the switch asks for, when it is not.
+            let refused = awake.message.as_ref().map(|message| forms::footer(palette, message));
+            Some(forms::section(palette, Some("Right now"), vec![row.into_any_element()]).children(refused))
         }
         Tab::Headroom => {
             // Only what was measured: the Mac is not sampled for this pane.
@@ -762,13 +801,17 @@ fn standing(shell: &Shell, tab: Tab, cx: &mut Context<Shell>) -> Option<Div> {
             let rows = vec![forms::labelled("Free on disk").child(div().text_color(palette.secondary()).child(free)).into_any_element()];
             Some(forms::section(palette, Some("Right now"), rows))
         }
-        Tab::Cursor => Some(accessibility(shell, "Window sizes, minimize and restore need it", cx)),
+        Tab::Cursor if baboon_core::platform::DRIVES_WINDOWS => {
+            Some(accessibility(shell, "Window sizes, minimize and restore need it", cx))
+        }
         _ => None,
     }
 }
 
 fn status_line(dot: gpui::Hsla, text: impl Into<SharedString>) -> Div {
-    forms::line().child(div().flex_none().size(pt(8.0)).rounded_full().bg(dot)).child(div().min_w_0().truncate().child(text.into()))
+    forms::line()
+        .child(div().flex_none().size(pt(8.0)).rounded_full().bg(dot))
+        .child(div().min_w_0().truncate().child(baboon_core::say::said(&text.into())))
 }
 
 /// Whether macOS lets the app see and move other apps' windows, and the way to allow it.
@@ -932,7 +975,7 @@ fn favourites(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                 .tip(palette, "What the toolbar's theme button does (⌥⌘T)")
                 .when(list.len() >= 2, |this| this.on_click(cx.listener(|this, _, window, cx| this.run(Act::CycleTheme, window, cx)))),
         );
-    let note = |text: &'static str| div().text_size(pt(11.0)).text_color(palette.secondary()).child(text);
+    let note = |text: &str| div().text_size(pt(11.0)).text_color(palette.secondary()).child(baboon_core::say::said(text));
     let mut section = div().flex().flex_col().gap(pt(8.0)).w_full().child(head);
     if list.is_empty() {
         return section.child(note("None yet. Star a theme below; the theme button in the toolbar cycles through the starred ones."));
@@ -1015,7 +1058,7 @@ fn theme_card(shell: &Shell, theme: &'static baboon_core::themes::Theme, cx: &mu
         .hover(|style| if selected { style } else { style.bg(palette.primary(0.05)) })
         .child(theme_swatch(theme, shell.system_dark))
         .child(div().mt(pt(6.0)).truncate().text_size(pt(12.0)).font_weight(FontWeight::SEMIBOLD).child(theme.name))
-        .child(div().truncate().text_size(pt(11.0)).text_color(palette.secondary()).child(theme.tagline))
+        .child(div().truncate().text_size(pt(11.0)).text_color(palette.secondary()).child(baboon_core::say::said(theme.tagline)))
         .child(
             // On a ground of its own, so it is seen over a light swatch as over a dark one.
             div().absolute().top(pt(13.0)).right(pt(13.0)).rounded_full().bg(gpui::black().opacity(0.35)).child(
@@ -1069,10 +1112,14 @@ fn icons(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         grid = grid.child(icon_card(shell, look, cx));
     }
     div().flex().flex_col().gap(pt(8.0)).w_full().child(forms::heading(palette, "App Icon")).child(grid).child(
-        div().text_size(pt(11.0)).text_color(palette.secondary()).child(format!(
-            "Worn in the Dock while Baboon.sh is open. The Finder, and the Dock once it has quit, keep {}.",
-            AppIcon::default().name()
-        )),
+        div().text_size(pt(11.0)).text_color(palette.secondary()).child(if cfg!(target_os = "macos") {
+            format!(
+                "Worn in the Dock while Baboon.sh is open. The Finder, and the Dock once it has quit, keep {}.",
+                AppIcon::default().name()
+            )
+        } else {
+            "Worn by the app's own window list. Your launcher follows after the next login on some desktops.".to_string()
+        }),
     )
 }
 
@@ -1104,7 +1151,7 @@ fn shortcuts(palette: &Palette) -> Div {
         div()
             .text_size(pt(12.5))
             .text_color(palette.secondary())
-            .child("Every key the app answers to. The palette (⌘P) shows a command’s key beside it as well."),
+            .child(baboon_core::say::said("Every key the app answers to. The palette (⌘P) shows a command’s key beside it as well.")),
     );
     for group in baboon_core::shortcuts::GROUPS {
         let mut list = div()
@@ -1114,30 +1161,33 @@ fn shortcuts(palette: &Palette) -> Div {
             .gap(pt(8.0))
             .child(div().text_size(pt(14.0)).font_weight(FontWeight::SEMIBOLD).child(group.title));
         for shortcut in group.shortcuts {
-            list =
-                list.child(
-                    div()
-                        .flex()
-                        .items_start()
-                        .gap(pt(12.0))
-                        .w_full()
-                        .text_size(pt(13.0))
-                        .child(
-                            div().flex().flex_none().w(pt(96.0)).child(
-                                div()
-                                    .px(pt(7.0))
-                                    .py(pt(2.0))
-                                    .rounded(pt(5.0))
-                                    .bg(palette.primary(0.08))
-                                    .font_family("Menlo")
-                                    .text_size(pt(12.0))
-                                    .child(shortcut.keys),
-                            ),
-                        )
-                        .child(div().flex().flex_col().flex_1().min_w_0().gap(pt(2.0)).child(shortcut.title).children(
-                            shortcut.detail.map(|detail| div().text_size(pt(11.5)).text_color(palette.secondary()).child(detail)),
-                        )),
-                );
+            list = list.child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(pt(12.0))
+                    .w_full()
+                    .text_size(pt(13.0))
+                    .child(
+                        div().flex().flex_none().w(pt(96.0)).child(
+                            div()
+                                .px(pt(7.0))
+                                .py(pt(2.0))
+                                .rounded(pt(5.0))
+                                .bg(palette.primary(0.08))
+                                .font_family(crate::terminal::FONT)
+                                .text_size(pt(12.0))
+                                .child(baboon_core::say::said(shortcut.keys)),
+                        ),
+                    )
+                    .child(
+                        div().flex().flex_col().flex_1().min_w_0().gap(pt(2.0)).child(baboon_core::say::said(shortcut.title)).children(
+                            shortcut.detail.map(|detail| {
+                                div().text_size(pt(11.5)).text_color(palette.secondary()).child(baboon_core::say::said(detail))
+                            }),
+                        ),
+                    ),
+            );
         }
         page = page.child(list);
     }
@@ -1168,7 +1218,9 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                     .flex_1()
                     .min_w_0()
                     .child(div().text_size(pt(17.0)).font_weight(FontWeight::SEMIBOLD).child(pane.title))
-                    .child(div().truncate().text_size(pt(12.0)).text_color(palette.secondary()).child(pane.summary)),
+                    .child(
+                        div().truncate().text_size(pt(12.0)).text_color(palette.secondary()).child(baboon_core::say::said(pane.summary)),
+                    ),
             )
             // A window of their own is put away as any window is.
             .children((!shell.settings_windowed).then(|| {

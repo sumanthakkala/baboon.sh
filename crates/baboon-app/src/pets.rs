@@ -290,7 +290,7 @@ fn play(playing: Playing, count: usize) {
     let _ = std::thread::Builder::new().name("sh.baboon.app.pets".into()).spawn(move || {
         let file = std::env::temp_dir().join(format!("baboon-pet-{}-{count}.wav", std::process::id()));
         if std::fs::write(&file, playing.wav()).is_ok() {
-            let _ = std::process::Command::new("/usr/bin/afplay").arg(&file).status();
+            baboon_core::platform::play(&file);
         }
         let _ = std::fs::remove_file(&file);
     });

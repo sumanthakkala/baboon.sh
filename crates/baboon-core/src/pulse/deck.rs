@@ -216,7 +216,7 @@ impl AwakeSession {
 
     /// 1.0 means every core busy, on average, for as long as this has been running.
     pub fn load(&self) -> Option<f64> {
-        (self.samples > 0).then(|| self.total / self.samples as f64)
+        (self.samples > 0).then_some(self.total / self.samples as f64)
     }
 
     fn record(&mut self, load: f64, now: f64) {
@@ -353,14 +353,15 @@ pub struct SpeedTest {
 
 impl SpeedTest {
     /// The ticket a run's answer must carry, or nothing when one is running or the deck is off.
-    pub fn start(&mut self, now: f64) -> Option<u64> {
+    pub fn start(&mut self) -> Option<u64> {
         if self.running || self.stopped {
             return None;
         }
         self.running = true;
         self.error = None;
         self.cancelled = false;
-        self.started_at = Some(now);
+        // The clock the readings carry, so the dial can tell the ones taken since.
+        self.started_at = Some(crate::system::uptime());
         self.generation += 1;
         Some(self.generation)
     }
@@ -390,6 +391,7 @@ impl SpeedTest {
     }
 
     /// The measurement itself: up to a minute and a half, on the caller's worker.
+    #[cfg(target_os = "macos")]
     pub fn measure() -> Result<NetworkSpeed, String> {
         let result = crate::shell::run("/usr/bin/networkQuality", &["-c"], None, Duration::from_secs(90))
             .map_err(|_| "The speed test could not reach its server. Check your connection and try again.".to_string())?;
@@ -405,6 +407,13 @@ impl SpeedTest {
             return Err("The speed test returned an oversized result.".into());
         }
         NetworkSpeed::decode(result.stdout.as_bytes())
+    }
+
+    /// The same, timed here: how fast a file comes from, and goes to, Cloudflare's public speed
+    /// test over a few connections at once, each way for a few seconds.
+    #[cfg(not(target_os = "macos"))]
+    pub fn measure() -> Result<NetworkSpeed, String> {
+        super::speed::measure("https://speed.cloudflare.com")
     }
 }
 
@@ -725,25 +734,29 @@ mod tests {
     #[test]
     fn a_speed_test_answers_only_the_run_that_is_current() {
         let mut test = SpeedTest::default();
-        let first = test.start(5.0).unwrap();
-        assert_eq!(test.start(6.0), None, "one at a time");
+        let first = test.start().unwrap();
+        assert_eq!(test.start(), None, "one at a time");
         test.cancel();
         assert!(test.cancelled && !test.running);
         let speed = NetworkSpeed { download_mbps: 150.0, upload_mbps: 42.0, idle_latency_ms: None, responsiveness: None };
         test.finish(first, Ok(speed));
         assert_eq!(test.result, None, "a cancelled run's answer is dropped");
-        let second = test.start(7.0).unwrap();
-        assert!(!test.cancelled && test.started_at == Some(7.0));
+        let second = test.start().unwrap();
+        assert!(!test.cancelled && test.running);
         test.finish(second, Ok(speed));
         assert_eq!((test.result, test.running), (Some(speed), false));
-        let third = test.start(8.0).unwrap();
+        let third = test.start().unwrap();
         test.finish(third, Err("The speed test timed out. Try again on a stable connection.".into()));
         assert_eq!(
             (test.error.as_deref(), test.result),
             (Some("The speed test timed out. Try again on a stable connection."), Some(speed))
         );
         test.shutdown();
-        assert_eq!(test.start(9.0), None);
+        assert_eq!(test.start(), None);
+        let mut timed = SpeedTest::default();
+        timed.start();
+        let since = crate::system::uptime() - timed.started_at.unwrap();
+        assert!((0.0..60.0).contains(&since), "a reading taken now is one taken after the test began: {since}");
     }
 
     #[derive(Default)]

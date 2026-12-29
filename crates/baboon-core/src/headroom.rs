@@ -127,18 +127,12 @@ impl Headroom {
 
     /// Reads both: a filesystem call, so never where a window is waiting.
     pub fn read(path: &str) -> Headroom {
-        let mut level: i32 = 1;
-        let mut size = std::mem::size_of::<i32>();
-        let name = c"kern.memorystatus_vm_pressure_level";
-        // SAFETY: the name is a C string and both pointers are to values that live for the call.
-        let failed = unsafe { libc::sysctlbyname(name.as_ptr(), (&mut level as *mut i32).cast(), &mut size, std::ptr::null_mut(), 0) } != 0;
-        if failed {
-            level = 1;
-        }
+        let level = pressure_level();
         let free_disk = CString::new(path).ok().and_then(|path| {
-            let mut stats: libc::statfs = unsafe { std::mem::zeroed() };
-            // SAFETY: the path is a C string and the buffer is a zeroed statfs of this call's own.
-            (unsafe { libc::statfs(path.as_ptr(), &mut stats) } == 0).then(|| stats.f_bavail * u64::from(stats.f_bsize))
+            let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
+            // SAFETY: the path is a C string and the buffer is a zeroed struct of this call's own.
+            #[allow(clippy::unnecessary_cast)] // The two systems' fields differ in width.
+            (unsafe { libc::statvfs(path.as_ptr(), &mut stats) } == 0).then(|| stats.f_bavail as u64 * stats.f_frsize as u64)
         });
         Headroom { pressure: Pressure::from_level(level), free_disk }
     }
@@ -147,6 +141,11 @@ impl Headroom {
     pub fn current() -> Headroom {
         Headroom::read(&std::env::var("HOME").unwrap_or_else(|_| "/".into()))
     }
+}
+
+/// The kernel's word on memory: 1 normal, 2 warning, 4 critical.
+fn pressure_level() -> i32 {
+    crate::system::memory_pressure()
 }
 
 /// A size as the Finder writes it: decimal units, whole kilobytes, a place for megabytes, two

@@ -391,6 +391,7 @@ pub fn extract(
 
 // MARK: Pieces
 
+#[cfg(target_os = "macos")]
 extern "C" {
     /// CommonCrypto's, in the system library.
     fn CCKeyDerivationPBKDF(
@@ -411,6 +412,15 @@ pub fn key(passphrase: &str, salt: &[u8]) -> [u8; 32] {
     derive(passphrase, salt, KDF_ROUNDS)
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn derive(passphrase: &str, salt: &[u8], rounds: u32) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    // Fails only for lengths no buffer here has.
+    let _ = openssl::pkcs5::pbkdf2_hmac(passphrase.as_bytes(), salt, rounds as usize, openssl::hash::MessageDigest::sha256(), &mut out);
+    out
+}
+
+#[cfg(target_os = "macos")]
 pub(crate) fn derive(passphrase: &str, salt: &[u8], rounds: u32) -> [u8; 32] {
     const PBKDF2: u32 = 2;
     const HMAC_SHA256: u32 = 3;
@@ -432,10 +442,24 @@ pub(crate) fn derive(passphrase: &str, salt: &[u8], rounds: u32) -> [u8; 32] {
     out
 }
 
+/// Random bytes from the kernel.
+fn fill_random(buffer: &mut [u8]) {
+    #[cfg(target_os = "macos")]
+    // SAFETY: the buffer is as long as the count.
+    unsafe {
+        libc::arc4random_buf(buffer.as_mut_ptr().cast(), buffer.len())
+    };
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::Read;
+        // No system this runs on is without it; a key made of anything else would be worse than none.
+        std::fs::File::open("/dev/urandom").and_then(|mut file| file.read_exact(buffer)).expect("the kernel's random bytes");
+    }
+}
+
 fn random_salt() -> [u8; 16] {
     let mut salt = [0u8; 16];
-    // SAFETY: the buffer is sixteen bytes and so is the count.
-    unsafe { libc::arc4random_buf(salt.as_mut_ptr().cast(), salt.len()) };
+    fill_random(&mut salt);
     salt
 }
 
@@ -502,7 +526,7 @@ impl Scratch {
         use std::os::unix::fs::DirBuilderExt;
         let mut random = [0u8; 8];
         // SAFETY: the buffer is eight bytes and so is the count.
-        unsafe { libc::arc4random_buf(random.as_mut_ptr().cast(), random.len()) };
+        fill_random(&mut random);
         let folder = std::env::temp_dir().join(format!("baboon-archive-{}-{}", std::process::id(), hex(&random)));
         std::fs::DirBuilder::new().mode(0o700).create(&folder)?;
         Ok(Scratch(folder))

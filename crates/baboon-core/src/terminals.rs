@@ -22,7 +22,8 @@ pub struct TerminalApp {
 
 /// Bundle ids we know how to open a folder in, best first, and whether opening a folder lands in
 /// a tab of the current window (so a pod needs a fresh window first).
-pub const KNOWN: [(&str, &str, bool); 9] = [
+#[cfg(target_os = "macos")]
+pub const KNOWN: &[(&str, &str, bool)] = &[
     ("com.googlecode.iterm2", "iTerm2", false),
     ("dev.warp.Warp-Stable", "Warp", true),
     ("com.mitchellh.ghostty", "Ghostty", true),
@@ -33,6 +34,65 @@ pub const KNOWN: [(&str, &str, bool); 9] = [
     ("org.tabby", "Tabby", true),
     ("com.apple.Terminal", "Terminal", false),
 ];
+
+/// The terminals of Linux's desktops. Ptyxis and Console are what Ubuntu and GNOME come with now,
+/// GNOME Terminal what they came with before.
+#[cfg(not(target_os = "macos"))]
+pub const KNOWN: &[(&str, &str, bool)] = &[
+    ("com.mitchellh.ghostty", "Ghostty", false),
+    ("net.kovidgoyal.kitty", "kitty", false),
+    ("com.github.wez.wezterm", "WezTerm", false),
+    ("org.alacritty", "Alacritty", false),
+    ("org.gnome.Ptyxis", "Ptyxis", false),
+    ("org.gnome.Terminal", "GNOME Terminal", false),
+    ("org.gnome.Console", "Console", false),
+    ("org.kde.konsole", "Konsole", false),
+    ("org.xfce.terminal", "Xfce Terminal", false),
+    ("com.gexperts.Tilix", "Tilix", false),
+];
+
+/// The command each of those is started with.
+#[cfg(not(target_os = "macos"))]
+pub fn program(identifier: &str) -> Option<&'static str> {
+    Some(match identifier {
+        "com.mitchellh.ghostty" => "ghostty",
+        "net.kovidgoyal.kitty" => "kitty",
+        "com.github.wez.wezterm" => "wezterm",
+        "org.alacritty" => "alacritty",
+        "org.gnome.Ptyxis" => "ptyxis",
+        "org.gnome.Terminal" => "gnome-terminal",
+        "org.gnome.Console" => "kgx",
+        "org.kde.konsole" => "konsole",
+        "org.xfce.terminal" => "xfce4-terminal",
+        "com.gexperts.Tilix" => "tilix",
+        _ => return None,
+    })
+}
+
+/// How the terminal at this path opens a window at `folder`; none for what is no known terminal.
+#[cfg(not(target_os = "macos"))]
+pub fn folder_arguments(app: &str, folder: &str) -> Option<Vec<String>> {
+    let name = Path::new(app).file_name()?.to_string_lossy().into_owned();
+    let (identifier, ..) = KNOWN.iter().find(|(identifier, ..)| program(identifier) == Some(name.as_str()))?;
+    window_arguments(identifier, folder)
+}
+
+/// What starts a terminal's window at `folder`, before any command.
+#[cfg(not(target_os = "macos"))]
+fn window_arguments(identifier: &str, folder: &str) -> Option<Vec<String>> {
+    let args: Vec<String> = match identifier {
+        "com.mitchellh.ghostty" => vec![format!("--working-directory={folder}")],
+        "net.kovidgoyal.kitty" => vec![format!("--directory={folder}")],
+        "com.github.wez.wezterm" => vec!["start".into(), "--cwd".into(), folder.into()],
+        "org.alacritty" => vec!["--working-directory".into(), folder.into()],
+        "org.gnome.Ptyxis" => vec!["--new-window".into(), format!("--working-directory={folder}")],
+        "org.gnome.Terminal" => vec!["--window".into(), format!("--working-directory={folder}")],
+        "org.gnome.Console" | "org.xfce.terminal" | "com.gexperts.Tilix" => vec![format!("--working-directory={folder}")],
+        "org.kde.konsole" => vec!["--workdir".into(), folder.into()],
+        _ => return None,
+    };
+    Some(args)
+}
 
 /// The known terminals `locate` finds, in `KNOWN`'s order.
 pub fn look_up(locate: impl Fn(&str) -> Option<String>) -> Vec<TerminalApp> {
@@ -72,7 +132,8 @@ pub fn find<'a>(apps: &'a [TerminalApp], key: &str) -> Option<&'a TerminalApp> {
 
 /// Opens a new terminal window (or tab) at `path`.
 pub fn open(path: &str, app: &TerminalApp) -> bool {
-    crate::shell::run("/usr/bin/open", &["-a", &app.path, path], None, Duration::from_secs(30)).is_ok_and(|result| result.ok())
+    let (program, args) = crate::platform::open_with_command(&app.path, path);
+    crate::platform::launch(&program, &args.iter().map(String::as_str).collect::<Vec<_>>()).unwrap_or(false)
 }
 
 // MARK: Handing a terminal a command
@@ -103,12 +164,36 @@ pub fn shell_quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
+#[cfg(target_os = "macos")]
 fn apple_script_string(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 /// How `command` is run at `cwd` in the terminal with this bundle id, leaving an interactive
 /// shell behind when it exits.
+#[cfg(not(target_os = "macos"))]
+pub fn plan(command: &str, cwd: &str, bundle_id: &str, shell: &str) -> Plan {
+    let Some(mut args) = window_arguments(bundle_id, cwd) else { return Plan::CopyAndOpen };
+    let script = format!("{command}; exec \"{shell}\" -l -i");
+    // What parts the window's own options from the command it runs.
+    match bundle_id {
+        "com.mitchellh.ghostty" | "org.alacritty" | "org.kde.konsole" => args.push("-e".into()),
+        "org.xfce.terminal" => args.push("-x".into()),
+        // Takes one command line rather than its parts.
+        "com.gexperts.Tilix" => {
+            args.extend(["-e".into(), format!("{shell} -l -i -c {}", shell_quoted(&script))]);
+            return Plan::Arguments(args);
+        }
+        "net.kovidgoyal.kitty" => {}
+        _ => args.push("--".into()),
+    }
+    args.extend([shell, "-l", "-i", "-c", &script].map(str::to_string));
+    Plan::Arguments(args)
+}
+
+/// How `command` is run at `cwd` in the terminal with this bundle id, leaving an interactive
+/// shell behind when it exits.
+#[cfg(target_os = "macos")]
 pub fn plan(command: &str, cwd: &str, bundle_id: &str, shell: &str) -> Plan {
     // The command line the terminal runs: the command, then the shell again.
     let script = format!("{command}; exec \"{shell}\" -l -i");
@@ -141,7 +226,10 @@ pub fn plan(command: &str, cwd: &str, bundle_id: &str, shell: &str) -> Plan {
 
 /// The user's shell, for the command line a terminal is handed.
 pub fn user_shell() -> String {
-    std::env::var("SHELL").ok().filter(|shell| !shell.is_empty()).unwrap_or_else(|| "/bin/zsh".into())
+    std::env::var("SHELL")
+        .ok()
+        .filter(|shell| !shell.is_empty())
+        .unwrap_or_else(|| if cfg!(target_os = "macos") { "/bin/zsh" } else { "/bin/bash" }.into())
 }
 
 /// Writes the runnable `.command` file of a plan, in the temporary folder.
@@ -176,6 +264,15 @@ pub fn launch(command: &str, cwd: &str, app: &TerminalApp, copy: impl Fn(&str)) 
             started(run("/usr/bin/open", &["-a", &app.path, &file.to_string_lossy()])?, &format!("{} did not open the command", app.name))
         }
         Plan::AppleScript(source) => started(run("/usr/bin/osascript", &["-e", &source])?, "iTerm2 did not take the command"),
+        #[cfg(not(target_os = "macos"))]
+        Plan::Arguments(arguments) => {
+            let args: Vec<&str> = arguments.iter().map(String::as_str).collect();
+            match crate::platform::launch(&app.path, &args)? {
+                true => Ok(Outcome::Launched),
+                false => Err(format!("{} did not start", app.name)),
+            }
+        }
+        #[cfg(target_os = "macos")]
         Plan::Arguments(arguments) => {
             // A fresh instance is what these terminals expect their command-line arguments from.
             let mut args = vec!["-n", "-a", app.path.as_str(), "--args"];
@@ -225,6 +322,7 @@ mod tests {
         })
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn installed_terminals_are_listed_best_first_and_found_by_name_or_id() {
         let apps = some(&["Terminal", "Ghostty", "iTerm2"]);
@@ -241,6 +339,7 @@ mod tests {
         assert!(installed().iter().any(|app| app.bundle_id == "com.apple.Terminal"));
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn each_terminal_is_handed_a_command_its_own_way() {
         let (command, cwd, shell) = ("claude --resume abc", "/p/it's/api.demo-1", "/bin/zsh");
@@ -277,14 +376,37 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
     }
 
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn each_desktops_terminal_is_started_with_its_own_arguments() {
+        let (command, cwd, shell) = ("claude --resume abc", "/p/it's/api.demo-1", "/bin/bash");
+        let script = "claude --resume abc; exec \"/bin/bash\" -l -i";
+        let tail = ["/bin/bash", "-l", "-i", "-c", script];
+        let with = |head: &[&str]| Plan::Arguments(head.iter().chain(tail.iter()).map(|a| a.to_string()).collect());
+        let folder = "--working-directory=/p/it's/api.demo-1";
+        assert_eq!(plan(command, cwd, "org.gnome.Terminal", shell), with(&["--window", folder, "--"]));
+        assert_eq!(plan(command, cwd, "org.gnome.Ptyxis", shell), with(&["--new-window", folder, "--"]));
+        assert_eq!(plan(command, cwd, "org.kde.konsole", shell), with(&["--workdir", cwd, "-e"]));
+        assert_eq!(plan(command, cwd, "org.xfce.terminal", shell), with(&[folder, "-x"]));
+        assert_eq!(plan(command, cwd, "com.mitchellh.ghostty", shell), with(&[folder, "-e"]));
+        assert_eq!(plan(command, cwd, "net.kovidgoyal.kitty", shell), with(&["--directory=/p/it's/api.demo-1"]));
+        assert_eq!(plan(command, cwd, "co.example.unknown", shell), Plan::CopyAndOpen);
+        assert_eq!(folder_arguments("/usr/bin/gnome-terminal", cwd), Some(vec!["--window".to_string(), folder.to_string()]));
+        assert_eq!(folder_arguments("/usr/bin/code", cwd), None);
+        for (identifier, ..) in KNOWN {
+            assert!(program(identifier).is_some() && window_arguments(identifier, "/p").is_some(), "{identifier} can be opened");
+        }
+    }
+
     #[test]
     fn the_default_terminal_is_the_one_chosen_while_it_is_installed() {
         let (mut engine, _home) = crate::board::tests::engine("terminals", false);
-        let apps = some(&["Terminal", "Ghostty"]);
+        let other = if cfg!(target_os = "macos") { "Terminal" } else { "GNOME Terminal" };
+        let apps = some(&[other, "Ghostty"]);
         assert_eq!(engine.default_terminal(&apps), None);
         engine.set_default_terminal(find(&apps, "Ghostty"));
         assert_eq!(engine.default_terminal(&apps).map(|a| a.name), Some("Ghostty".into()));
-        assert_eq!(engine.default_terminal(&some(&["Terminal"])), None, "uninstalled since: no default");
+        assert_eq!(engine.default_terminal(&some(&[other])), None, "uninstalled since: no default");
         engine.set_default_terminal(None);
         assert_eq!(engine.default_terminal(&apps), None);
     }

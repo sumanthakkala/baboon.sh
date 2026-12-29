@@ -3,17 +3,11 @@
 //! any terminal, a dev server an agent started, or the agent itself is noticed — nothing has to
 //! register with the app.
 //!
-//! All of it is `proc_pidinfo` and `sysctl`, no subprocess: a full pass over several hundred
+//! All of it is asked of the kernel (`native`), no subprocess: a full pass over several hundred
 //! processes takes milliseconds, cheap enough to run every couple of seconds.
 
 use crate::canonical_path;
-use std::collections::{BTreeSet, HashMap};
-use std::ffi::CStr;
-use std::os::raw::{c_int, c_void};
-
-extern "C" {
-    fn baboon_listening_ports(pid: c_int, out: *mut c_int, capacity: c_int) -> c_int;
-}
+use std::collections::HashMap;
 
 /// A process running with its working directory inside a worktree: a shell someone opened
 /// there, a dev server, a build, a test run.
@@ -218,7 +212,8 @@ impl WorktreeProcess {
             .map(|a| if a.starts_with('/') && a[1..].contains('/') { last_component(a) } else { a.as_str() })
             .collect();
         // `node /path/next dev` -> `next dev`; the interpreter adds nothing.
-        if parts.len() > 1 && INTERPRETERS.contains(&last_component(parts[0])) {
+        // Before a flag it is what the flag is for: `python3 -m http.server`.
+        if parts.len() > 1 && !parts[1].starts_with('-') && INTERPRETERS.contains(&last_component(parts[0])) {
             parts.remove(0);
         }
         parts.join(" ")
@@ -268,15 +263,14 @@ pub fn scan(roots: &[String]) -> HashMap<String, WorktreeActivity> {
         }
         let Some(cwd) = current_directory(pid).map(|c| normalized(&c)) else { continue };
         let Some(root) = root_for(&cwd, &canonical) else { continue };
-        let Some(info) = bsd_info(pid) else { continue };
-        if info.pbi_uid != uid {
+        let Some(info) = info(pid) else { continue };
+        if info.uid != uid {
             continue;
         }
-        let name = process_name(&info);
-        let started_at = info.pbi_start_tvsec as f64 + info.pbi_start_tvusec as f64 / 1_000_000.0;
+        let (name, started_at) = (info.name, info.started_at);
         let process = WorktreeProcess {
             pid,
-            parent_pid: info.pbi_ppid as i32,
+            parent_pid: info.parent_pid,
             name: name.clone(),
             executable: executable_path(pid),
             arguments: arguments(pid),
@@ -326,140 +320,31 @@ pub fn normalized(path: &str) -> String {
 
 // MARK: Kernel reads
 
-pub fn all_pids() -> Vec<i32> {
-    let bytes = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
-    if bytes <= 0 {
-        return Vec::new();
-    }
-    // The first call answers with a count; leave room for processes started since.
-    let mut pids = vec![0i32; bytes as usize + 64];
-    let got = unsafe { libc::proc_listallpids(pids.as_mut_ptr() as *mut c_void, (pids.len() * std::mem::size_of::<i32>()) as c_int) };
-    if got <= 0 {
-        return Vec::new();
-    }
-    pids.truncate(got as usize);
-    pids.retain(|pid| *pid > 0);
-    pids
+/// What the kernel says of a process at a glance.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Info {
+    pub parent_pid: i32,
+    pub uid: u32,
+    /// The short name the kernel keeps.
+    pub name: String,
+    /// Seconds since 1970.
+    pub started_at: f64,
+    /// Ended, and waiting to be collected by its parent.
+    pub zombie: bool,
 }
 
-fn c_string(bytes: &[libc::c_char]) -> String {
-    let bytes: Vec<u8> = bytes.iter().take_while(|b| **b != 0).map(|b| *b as u8).collect();
-    String::from_utf8_lossy(&bytes).into_owned()
-}
+#[cfg(target_os = "macos")]
+#[path = "macos/process.rs"]
+mod native;
+#[cfg(target_os = "linux")]
+#[path = "linux/process.rs"]
+mod native;
 
-pub fn current_directory(pid: i32) -> Option<String> {
-    let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
-    let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as c_int;
-    let got = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDVNODEPATHINFO, 0, &mut info as *mut _ as *mut c_void, size) };
-    if got <= 0 {
-        return None;
-    }
-    // `vip_path` is declared as rows of 32 bytes; it is one MAXPATHLEN buffer.
-    let path: Vec<libc::c_char> = info.pvi_cdir.vip_path.iter().flatten().copied().collect();
-    let path = c_string(&path);
-    (!path.is_empty()).then_some(path)
-}
-
-pub fn bsd_info(pid: i32) -> Option<libc::proc_bsdinfo> {
-    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-    let size = std::mem::size_of::<libc::proc_bsdinfo>() as c_int;
-    let got = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, &mut info as *mut _ as *mut c_void, size) };
-    (got > 0).then_some(info)
-}
-
-fn process_name(info: &libc::proc_bsdinfo) -> String {
-    c_string(&info.pbi_comm)
-}
-
-pub fn executable_path(pid: i32) -> String {
-    let mut buffer = vec![0u8; 4 * libc::PATH_MAX as usize];
-    let got = unsafe { libc::proc_pidpath(pid, buffer.as_mut_ptr() as *mut c_void, buffer.len() as u32) };
-    if got <= 0 {
-        return String::new();
-    }
-    CStr::from_bytes_until_nul(&buffer).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
-}
-
-/// The raw `KERN_PROCARGS2` buffer: an argc, the executable path, the NUL-separated arguments,
-/// then the environment. `None` when the kernel refuses (another user's process, or one exiting).
-fn procargs(pid: i32) -> Option<Vec<u8>> {
-    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
-    let mut size: libc::size_t = 0;
-    let asked = unsafe { libc::sysctl(mib.as_mut_ptr(), 3, std::ptr::null_mut(), &mut size, std::ptr::null_mut(), 0) };
-    if asked != 0 || size <= std::mem::size_of::<i32>() {
-        return None;
-    }
-    let mut buffer = vec![0u8; size];
-    let read = unsafe { libc::sysctl(mib.as_mut_ptr(), 3, buffer.as_mut_ptr() as *mut c_void, &mut size, std::ptr::null_mut(), 0) };
-    if read != 0 || size <= std::mem::size_of::<i32>() {
-        return None;
-    }
-    buffer.truncate(size);
-    Some(buffer)
-}
-
-/// The strings of a `KERN_PROCARGS2` buffer after the executable path: the arguments, then the
-/// environment; and the argument count.
-fn procargs_strings(buffer: &[u8]) -> (usize, Vec<String>) {
-    let argc = i32::from_ne_bytes([buffer[0], buffer[1], buffer[2], buffer[3]]).max(0) as usize;
-    let mut index = std::mem::size_of::<i32>();
-    // Skip the executable path and the padding NULs after it.
-    while index < buffer.len() && buffer[index] != 0 {
-        index += 1;
-    }
-    while index < buffer.len() && buffer[index] == 0 {
-        index += 1;
-    }
-    let mut strings = Vec::new();
-    let mut start = index;
-    while index < buffer.len() {
-        if buffer[index] == 0 {
-            // Past the arguments, a double NUL ends the environment.
-            if index == start && strings.len() >= argc {
-                break;
-            }
-            strings.push(String::from_utf8_lossy(&buffer[start..index]).into_owned());
-            start = index + 1;
-        }
-        index += 1;
-    }
-    if strings.len() < argc && start < buffer.len() {
-        strings.push(String::from_utf8_lossy(&buffer[start..]).into_owned());
-    }
-    (argc, strings)
-}
-
-/// The command line. Empty when the kernel refuses.
-pub fn arguments(pid: i32) -> Vec<String> {
-    let Some(buffer) = procargs(pid) else { return Vec::new() };
-    let (argc, mut strings) = procargs_strings(&buffer);
-    strings.truncate(argc);
-    strings
-}
-
-/// The process's environment. Readable for this user's processes only, and the kernel hides it
-/// for Apple's own binaries (`zsh`, `sleep`, `python3`).
-pub fn environment(pid: i32) -> HashMap<String, String> {
-    let Some(buffer) = procargs(pid) else { return HashMap::new() };
-    let (argc, strings) = procargs_strings(&buffer);
-    strings
-        .into_iter()
-        .skip(argc)
-        .filter_map(|entry| entry.split_once('=').map(|(key, value)| (key.to_string(), value.to_string())))
-        .collect()
-}
-
-/// TCP ports the process has a listening socket on, ascending, each once.
-pub fn listening_ports(pid: i32) -> Vec<u16> {
-    let mut out = [0 as c_int; 256];
-    let count = unsafe { baboon_listening_ports(pid, out.as_mut_ptr(), out.len() as c_int) };
-    let ports: BTreeSet<u16> = out[..count.max(0) as usize].iter().map(|p| *p as u16).collect();
-    ports.into_iter().collect()
-}
+pub use native::{all_pids, arguments, current_directory, environment, executable_path, info, listening_ports};
 
 /// When the process under `pid` started, in seconds since 1970.
 pub fn started_at(pid: i32) -> Option<f64> {
-    bsd_info(pid).map(|info| info.pbi_start_tvsec as f64 + info.pbi_start_tvusec as f64 / 1_000_000.0)
+    info(pid).map(|info| info.started_at)
 }
 
 /// The session id each running Claude Code has handed to the commands under it, by the agent's
@@ -470,7 +355,7 @@ pub fn announced_claude_sessions() -> HashMap<i32, String> {
     let uid = unsafe { libc::getuid() };
     let mut out = HashMap::new();
     for pid in all_pids() {
-        if !bsd_info(pid).is_some_and(|info| info.pbi_uid == uid) {
+        if !info(pid).is_some_and(|info| info.uid == uid) {
             continue;
         }
         let environment = environment(pid);
@@ -484,8 +369,7 @@ pub fn announced_claude_sessions() -> HashMap<i32, String> {
 
 /// Alive, and not a zombie waiting to be collected by its parent.
 pub fn is_alive(pid: i32) -> bool {
-    const SZOMB: u32 = 5;
-    bsd_info(pid).is_some_and(|info| info.pbi_status != SZOMB)
+    info(pid).is_some_and(|info| !info.zombie)
 }
 
 #[cfg(test)]
@@ -552,6 +436,7 @@ mod tests {
         assert_eq!(process("x", "", &["/usr/bin/make", "all"]).short_command(), "make all");
         // A lone interpreter is the command; a root-level path is not shortened.
         assert_eq!(process("node", "", &["node"]).short_command(), "node");
+        assert_eq!(process("python3", "", &["/usr/bin/python3", "-m", "http.server"]).short_command(), "python3 -m http.server");
         assert_eq!(process("x", "", &["run", "/tmp"]).short_command(), "run /tmp");
         assert_eq!(process("x", "", &["echo", "two words"]).command_line(), "echo \"two words\"");
     }
@@ -578,15 +463,6 @@ mod tests {
         assert_eq!(root_for("/q", &roots), None);
         assert_eq!(normalized("/private/tmp/x"), "/tmp/x");
         assert_eq!(normalized("/privateer/x"), "/privateer/x");
-    }
-
-    #[test]
-    fn procargs_split_into_arguments_and_environment() {
-        let mut buffer = 2i32.to_ne_bytes().to_vec();
-        buffer.extend_from_slice(b"/bin/echo\0\0\0echo\0hello there\0HOME=/Users/me\0EMPTY=\0A=b=c\0\0tail");
-        let (argc, strings) = procargs_strings(&buffer);
-        assert_eq!(argc, 2);
-        assert_eq!(strings, ["echo", "hello there", "HOME=/Users/me", "EMPTY=", "A=b=c"]);
     }
 
     #[test]

@@ -264,28 +264,62 @@ pub fn pane(tab: Tab) -> &'static Pane {
     PANES.iter().find(|pane| pane.tab == tab).expect("every tab has a pane")
 }
 
+/// What a pane offers that only macOS has: neither listed nor found elsewhere.
+const MAC_ONLY: [&str; 18] = [
+    "Show in the menu bar",
+    "Dock icon",
+    "Accessibility",
+    "Cursor windows size",
+    "Terminal windows size",
+    "Window size",
+    "Automatic cooling",
+    "Full speed at",
+    "Install update",
+    "Temperature",
+    "Graphics",
+    "Bluetooth batteries",
+    "Keyboard",
+    "Mouse",
+    "AirPods",
+    "Fans",
+    "Fan speed",
+    "Thermal",
+];
+
+/// The panes this system has.
+pub fn shown() -> impl Iterator<Item = &'static Pane> {
+    PANES.iter().filter(|pane| match pane.tab {
+        Tab::DockedApps => crate::platform::DRIVES_WINDOWS,
+        Tab::KeepAwake => crate::platform::KEEPS_AWAKE,
+        _ => true,
+    })
+}
+
+fn settings_of(pane: &'static Pane) -> impl Iterator<Item = &'static str> {
+    pane.settings.iter().copied().filter(|setting| crate::platform::DRIVES_WINDOWS || !MAC_ONLY.contains(setting))
+}
+
 /// The panes a search finds, each with the setting that matched (`None` when the pane's own
 /// name did). Every word typed must be found, in any order, so "term size" finds the terminal
 /// windows' size.
 pub fn search(query: &str) -> Vec<(&'static Pane, Option<&'static str>)> {
     let words: Vec<String> = query.to_lowercase().split_whitespace().map(str::to_string).collect();
     if words.is_empty() {
-        return PANES.iter().map(|pane| (pane, None)).collect();
+        return shown().map(|pane| (pane, None)).collect();
     }
     let hit = |text: &str| {
         let text = text.to_lowercase();
         words.iter().all(|word| text.contains(word.as_str()))
     };
-    PANES
-        .iter()
+    shown()
         .filter_map(|pane| {
             if hit(pane.title) || hit(pane.summary) {
                 return Some((pane, None));
             }
-            if let Some(setting) = pane.settings.iter().find(|setting| hit(setting)) {
-                return Some((pane, Some(*setting)));
+            if let Some(setting) = settings_of(pane).find(|setting| hit(setting)) {
+                return Some((pane, Some(setting)));
             }
-            hit(&format!("{} {}", pane.title, pane.settings.join(" "))).then_some((pane, None))
+            hit(&format!("{} {}", pane.title, settings_of(pane).collect::<Vec<_>>().join(" "))).then_some((pane, None))
         })
         .collect()
 }
@@ -369,8 +403,8 @@ mod tests {
 
     #[test]
     fn a_search_finds_a_pane_by_its_name_or_by_a_setting_in_it() {
-        assert_eq!(search("").len(), PANES.len());
-        assert_eq!(search("  ").len(), PANES.len());
+        assert_eq!(search("").len(), shown().count());
+        assert_eq!(search("  ").len(), shown().count());
         let found = search("zoom");
         assert_eq!(found.iter().map(|(pane, hit)| (pane.tab, *hit)).collect::<Vec<_>>(), vec![(Tab::Appearance, None)]);
         // A setting's own label is what matched, and is said.
@@ -378,8 +412,14 @@ mod tests {
         assert_eq!(found.iter().map(|(pane, hit)| (pane.tab, *hit)).collect::<Vec<_>>(), vec![(Tab::General, Some("Launch at login"))]);
         // Words in any order, across the pane's name and its settings.
         let found = search("size terminal");
-        assert!(found.iter().any(|(pane, hit)| pane.tab == Tab::Cursor && *hit == Some("Terminal windows size")));
-        assert!(search("fan").iter().any(|(pane, _)| pane.tab == Tab::PulseDeck));
+        let sized = found.iter().any(|(pane, hit)| pane.tab == Tab::Cursor && *hit == Some("Terminal windows size"));
+        assert_eq!(sized, crate::platform::DRIVES_WINDOWS, "found where windows can be sized");
+        for (word, tab) in
+            [("fan", Tab::PulseDeck), ("bluetooth", Tab::PulseDeck), ("temperature", Tab::PulseDeck), ("awake", Tab::KeepAwake)]
+        {
+            let found = search(word).iter().any(|(pane, _)| pane.tab == tab);
+            assert_eq!(found, crate::platform::READS_SENSORS, "{word} is found only where it is offered");
+        }
         assert!(search("no such thing anywhere").is_empty());
         // Every tab has exactly one pane.
         for pane in &PANES {

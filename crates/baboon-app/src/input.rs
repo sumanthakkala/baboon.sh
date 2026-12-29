@@ -4,9 +4,9 @@
 
 use gpui::{
     actions, div, fill, point, prelude::*, px, relative, size, App, Bounds, ClipboardItem, Context, CursorStyle, ElementId,
-    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla, KeyBinding, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine, SharedString, Style, TextRun,
-    UTF16Selection, UnderlineStyle, Window,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine, SharedString, Style, TextRun, UTF16Selection,
+    UnderlineStyle, Window,
 };
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
@@ -43,34 +43,38 @@ const CONTEXT: &str = "TextInput";
 
 /// The keys a field answers, bound once when the app starts.
 pub fn bind(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("backspace", Backspace, Some(CONTEXT)),
-        KeyBinding::new("delete", Delete, Some(CONTEXT)),
-        KeyBinding::new("left", Left, Some(CONTEXT)),
-        KeyBinding::new("right", Right, Some(CONTEXT)),
-        KeyBinding::new("shift-left", SelectLeft, Some(CONTEXT)),
-        KeyBinding::new("shift-right", SelectRight, Some(CONTEXT)),
-        KeyBinding::new("alt-left", WordLeft, Some(CONTEXT)),
-        KeyBinding::new("alt-right", WordRight, Some(CONTEXT)),
-        KeyBinding::new("alt-shift-left", SelectWordLeft, Some(CONTEXT)),
-        KeyBinding::new("alt-shift-right", SelectWordRight, Some(CONTEXT)),
-        KeyBinding::new("alt-backspace", DeleteWordLeft, Some(CONTEXT)),
-        KeyBinding::new("cmd-backspace", DeleteToStart, Some(CONTEXT)),
-        KeyBinding::new("cmd-a", SelectAll, Some(CONTEXT)),
-        KeyBinding::new("cmd-left", Home, Some(CONTEXT)),
-        KeyBinding::new("cmd-right", End, Some(CONTEXT)),
-        KeyBinding::new("home", Home, Some(CONTEXT)),
-        KeyBinding::new("end", End, Some(CONTEXT)),
-        KeyBinding::new("ctrl-a", Home, Some(CONTEXT)),
-        KeyBinding::new("ctrl-e", End, Some(CONTEXT)),
-        KeyBinding::new("cmd-shift-left", SelectHome, Some(CONTEXT)),
-        KeyBinding::new("cmd-shift-right", SelectEnd, Some(CONTEXT)),
-        KeyBinding::new("cmd-v", Paste, Some(CONTEXT)),
-        KeyBinding::new("cmd-c", Copy, Some(CONTEXT)),
-        KeyBinding::new("cmd-x", Cut, Some(CONTEXT)),
-        KeyBinding::new("enter", Submit, Some(CONTEXT)),
-        KeyBinding::new("escape", Cancel, Some(CONTEXT)),
-    ]);
+    cx.bind_keys(
+        [
+            crate::keys::on("backspace", Backspace, Some(CONTEXT)),
+            crate::keys::on("delete", Delete, Some(CONTEXT)),
+            crate::keys::on("left", Left, Some(CONTEXT)),
+            crate::keys::on("right", Right, Some(CONTEXT)),
+            crate::keys::on("shift-left", SelectLeft, Some(CONTEXT)),
+            crate::keys::on("shift-right", SelectRight, Some(CONTEXT)),
+            crate::keys::on("alt-left", WordLeft, Some(CONTEXT)),
+            crate::keys::on("alt-right", WordRight, Some(CONTEXT)),
+            crate::keys::on("alt-shift-left", SelectWordLeft, Some(CONTEXT)),
+            crate::keys::on("alt-shift-right", SelectWordRight, Some(CONTEXT)),
+            crate::keys::on("alt-backspace", DeleteWordLeft, Some(CONTEXT)),
+            crate::keys::on("cmd-backspace", DeleteToStart, Some(CONTEXT)),
+            crate::keys::on("cmd-a", SelectAll, Some(CONTEXT)),
+            crate::keys::on("cmd-left", Home, Some(CONTEXT)),
+            crate::keys::on("cmd-right", End, Some(CONTEXT)),
+            crate::keys::on("home", Home, Some(CONTEXT)),
+            crate::keys::on("end", End, Some(CONTEXT)),
+            crate::keys::on("ctrl-a", Home, Some(CONTEXT)),
+            crate::keys::on("ctrl-e", End, Some(CONTEXT)),
+            crate::keys::on("cmd-shift-left", SelectHome, Some(CONTEXT)),
+            crate::keys::on("cmd-shift-right", SelectEnd, Some(CONTEXT)),
+            crate::keys::on("cmd-v", Paste, Some(CONTEXT)),
+            crate::keys::on("cmd-c", Copy, Some(CONTEXT)),
+            crate::keys::on("cmd-x", Cut, Some(CONTEXT)),
+            crate::keys::on("enter", Submit, Some(CONTEXT)),
+            crate::keys::on("escape", Cancel, Some(CONTEXT)),
+        ]
+        .into_iter()
+        .flatten(),
+    );
 }
 
 /// What a field tells whoever holds it.
@@ -108,7 +112,7 @@ impl TextInput {
         TextInput {
             focus: cx.focus_handle(),
             content: SharedString::default(),
-            placeholder: placeholder.into(),
+            placeholder: baboon_core::say::said(&placeholder.into()).into(),
             placeholder_color: gpui::hsla(0.0, 0.0, 0.5, 0.6),
             caret_color: gpui::blue(),
             selection_color: gpui::hsla(0.6, 0.8, 0.5, 0.3),

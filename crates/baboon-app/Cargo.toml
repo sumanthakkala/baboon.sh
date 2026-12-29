@@ -36,8 +36,19 @@ objc2-foundation = { version = "0.3.2", features = ["NSString", "NSGeometry", "N
 objc2-user-notifications = { version = "0.3.2", features = ["UNUserNotificationCenter", "UNNotification", "UNNotificationRequest", "UNNotificationContent", "UNNotificationResponse", "UNNotificationAction", "UNNotificationCategory", "UNNotificationTrigger", "block2", "bitflags"] }
 block2 = "0.6"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# The same crate GPUI speaks to the desktop's notifications with.
+notify-rust = "4"
+gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
+
 [dev-dependencies]
 libc.workspace = true
 gpui = { version = "0.3.0", features = ["test-support"] }
 gpui_platform = { version = "0.3.0", features = ["runtime_shaders", "test-support"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
 gpui_platform_apple = { version = "0.3.0", features = ["runtime_shaders", "font-kit"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+anyhow = "1"
+gpui_renderer_wgpu = { version = "0.3.0", features = ["test-support"] }

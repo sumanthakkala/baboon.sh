@@ -14,5 +14,11 @@ libc.workspace = true
 native-tls = "0.2.18"
 ureq = { version = "2", default-features = false, features = ["native-tls"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# The hashing macOS has in its own library. native-tls already brings it in here.
+openssl = "0.10"
+# A picture's size, which `sips` tells on a Mac. The window draws with it already.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp"] }
+
 [build-dependencies]
 cc = "1"

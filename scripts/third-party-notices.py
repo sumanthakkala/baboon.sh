@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 BEGIN, END = "<!-- crates: begin -->", "<!-- crates: end -->"
-TARGETS = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
+TARGETS = ["aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"]
 NAMES = ("LICEN", "COPYING", "NOTICE", "UNLICENSE")
 
 

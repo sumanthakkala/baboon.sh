@@ -120,7 +120,20 @@ pub enum Tone {
 /// What the app can be heard with: its own chime first, then the system sounds, for anyone who
 /// would rather have one they already know.
 pub const BABOON_CHIME: &str = "Baboon chime";
+#[cfg(target_os = "macos")]
 pub const SOUND_NAMES: [&str; 9] = [BABOON_CHIME, "Glass", "Ping", "Submarine", "Hero", "Purr", "Tink", "Sosumi", "Bottle"];
+/// The freedesktop sound theme's, which every desktop comes with.
+#[cfg(not(target_os = "macos"))]
+pub const SOUND_NAMES: [&str; 5] = [BABOON_CHIME, "complete", "bell", "message", "window-attention"];
+
+/// Where one of the system's own sounds is.
+pub fn system_sound(name: &str) -> std::path::PathBuf {
+    if cfg!(target_os = "macos") {
+        format!("/System/Library/Sounds/{name}.aiff").into()
+    } else {
+        format!("/usr/share/sounds/freedesktop/stereo/{name}.oga").into()
+    }
+}
 
 /// The user's choices about being told.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -594,7 +607,7 @@ mod tests {
         assert_eq!(engine.scan_worktree("/nowhere"), None);
         let settings = engine.alert_settings();
         assert_eq!((settings.sound, settings.sound_name.as_str(), settings.notify), (true, BABOON_CHIME, true));
-        assert!(SOUND_NAMES.contains(&"Glass"));
+        assert!(SOUND_NAMES.contains(&if cfg!(target_os = "macos") { "Glass" } else { "complete" }));
     }
 
     #[test]
