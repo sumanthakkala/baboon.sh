@@ -45,8 +45,6 @@ pub mod metrics {
     pub const EDGE: f32 = 4.0;
     pub const CORNER: f32 = 8.0;
     pub const CHEVRON: f32 = 13.0;
-    /// The room under the lines of a row shown whole: one that fits as it is stays its height.
-    pub const GROWN_PAD: f32 = 1.0;
     /// A port's chip with the gap after it, "+3" for those that do not fit, and what a running
     /// row spends on everything else: its edges, its lines, its glyph and its markers.
     pub const PORT: f32 = 62.0;
@@ -584,8 +582,6 @@ fn frame(
     trailing: Option<AnyElement>,
     selected: bool,
 ) -> Stateful<Div> {
-    // Each column is as tall as the row is at rest: in one grown under the pointer the glyph and
-    // the markers stay where they were.
     let column = || div().flex().flex_none().items_center().h(pt(height));
     div()
         .id(id)
@@ -609,11 +605,6 @@ fn frame(
         .children(
             trailing.map(|trailing| column().justify_end().gap(pt(m::TRAILING_GAP)).ml(pt(m::TRAILING_GAP - m::GLYPH_GAP)).child(trailing)),
         )
-}
-
-/// Lets a row be taller than it is at rest, for what it shows whole under the pointer.
-fn growing(row: Stateful<Div>, height: f32) -> Stateful<Div> {
-    row.h_auto().min_h(pt(height))
 }
 
 /// A row on the list's own ground, lit under the pointer.
@@ -847,58 +838,61 @@ fn one_line(palette: &Palette, title: impl Into<SharedString>, selected: bool) -
 }
 
 /// The two lines of a session or of something running: its name, then the ports it serves on and
-/// what it is doing. At rest each is one line, cut where the room ends, with the ports that fit
-/// and how many more there are; `whole` is the row under the pointer, which shows all of it.
-fn running_lines(
-    palette: &Palette,
-    title: String,
-    detail: String,
-    selected: bool,
-    whole: bool,
-    ports: Vec<AnyElement>,
-    room: usize,
-) -> AnyElement {
-    let more = if whole { 0 } else { ports.len().saturating_sub(room) };
-    let shown = ports.len() - more;
-    let chips = ports.into_iter().take(shown);
-    let line = |this: Div| if whole { this } else { this.truncate() };
+/// what it is doing, each one line cut where the room ends.
+fn running_lines(palette: &Palette, title: String, detail: String, selected: bool, ports: Vec<AnyElement>) -> AnyElement {
+    let second = div()
+        .flex()
+        .items_center()
+        .w_full()
+        .min_w_0()
+        .gap(pt(4.0))
+        .children(ports)
+        .child(div().min_w_0().truncate().text_size(pt(12.0)).text_color(palette.secondary()).child(detail));
     div()
         .flex()
         .flex_col()
         .w_full()
         .min_w_0()
         .gap(pt(1.0))
-        // The first line stays where it was when the lines under it need more room.
-        .when(whole, |this| this.pt(pt(1.0)).pb(pt(m::GROWN_PAD)))
-        .child(line(div().w_full().min_w_0()).font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).child(title))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .w_full()
-                .min_w_0()
-                .gap(pt(4.0))
-                .when(whole, |this| this.flex_wrap())
-                .children(chips)
-                .children((more > 0).then(|| more_ports(palette, more)))
-                // What was asked can be a page long; the tooltip and the session itself have it all.
-                .child(
-                    line(div().min_w_0().when(whole, |this| this.line_clamp(2).text_ellipsis()))
-                        .text_size(pt(12.0))
-                        .text_color(palette.secondary())
-                        .child(detail),
-                ),
-        )
+        .child(div().truncate().font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).child(title))
+        .child(second)
         .into_any_element()
 }
 
-/// "+3": how many ports there was no room for.
-pub fn more_ports(palette: &Palette, more: usize) -> Div {
-    div().flex_none().text_size(pt(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(palette.green()).child(format!("+{more}"))
+/// The ports there is room for, each a chip, then "+3" for the others: a click on it lists them.
+pub fn port_chips(palette: &Palette, place: &str, ports: &[u16], room: usize, cx: &mut Context<Shell>) -> Vec<AnyElement> {
+    let (shown, hidden) = ports.split_at(room.min(ports.len()));
+    let mut chips: Vec<AnyElement> = shown.iter().map(|port| server_chip(palette, place, *port, cx).into_any_element()).collect();
+    if !hidden.is_empty() {
+        let tint = palette.green();
+        let hidden = hidden.to_vec();
+        chips.push(
+            div()
+                .id(SharedString::from(format!("servers-more-{place}")))
+                .flex_none()
+                .px(pt(3.0))
+                .rounded(pt(5.0))
+                .text_size(pt(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(tint)
+                .child(format!("+{}", hidden.len()))
+                .cursor_pointer()
+                .hover(move |style| style.bg(tint.opacity(0.2)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    let link =
+                        |port: &u16| MenuItem::action(format!("Open localhost:{port}"), Act::OpenUrl(format!("http://localhost:{port}")));
+                    this.open_menu(window.mouse_position(), hidden.iter().map(link).collect(), cx);
+                }))
+                .into_any_element(),
+        );
+    }
+    chips
 }
 
-/// How many ports a running row has room for at rest in a sidebar this wide: always one.
-pub fn ports_at_rest(width: f32, ports: usize) -> usize {
+/// How many ports a running row has room for in a sidebar this wide: always one.
+pub fn ports_that_fit(width: f32, ports: usize) -> usize {
     let room = width - m::BESIDE_PORTS;
     if room >= ports as f32 * m::PORT {
         return ports;
@@ -1092,8 +1086,6 @@ fn item_row(
 ) -> AnyElement {
     let palette = &shell.palette;
     let id = SharedString::from(format!("sidebar-row-{index}"));
-    let row_key = item_key(&item);
-    let whole = shell.sidebar_whole.as_deref() == Some(row_key.as_str());
     match item {
         Item::SectionHead(worktree) => {
             let path = worktree.path.clone();
@@ -2057,12 +2049,10 @@ fn item_row(
                 0,
                 None,
                 provider_mark(session.provider, 16.0).opacity(0.75).into_any_element(),
-                running_lines(palette, title.clone(), detail, selected, whole, Vec::new(), 0),
+                running_lines(palette, title.clone(), detail, selected, Vec::new()),
                 Some(trailing),
                 selected,
             )
-            .map(|this| growing(this, m::TWO_LINE_ROW))
-            .on_hover(shows_whole(row_key, cx))
             .when(marked && !selected, |this| crate::motion::row_halo(this, shell, m::CORNER))
             .pane_draggable(palette, Dragged::page(page.clone(), title))
             .on_click(open(page, cx))
@@ -2108,14 +2098,13 @@ fn item_row(
             let items = shell.snapshot.running.get(&worktree.path).filter(|_| !open).map(Vec::as_slice).unwrap_or(&[]);
             let mut servers: Vec<_> = items.iter().filter(|item| item.origin == origin).flat_map(|item| &item.servers).collect();
             servers.sort_by_key(|server| server.order());
-            let room = ports_at_rest(width - m::HEAD_TITLE, servers.len());
-            let more = servers.len() - room;
+            let ports: Vec<u16> = servers.iter().map(|server| server.port).collect();
+            let room = ports_that_fit(width - m::HEAD_TITLE, ports.len());
             let trailing = div()
                 .flex()
                 .items_center()
                 .gap(pt(4.0))
-                .children(servers.iter().take(room).map(|server| server_chip(palette, &format!("head-{id}"), server.port, cx)))
-                .children((more > 0).then(|| more_ports(palette, more)))
+                .children(port_chips(palette, &format!("head-{id}"), &ports, room, cx))
                 .child(pill(running, palette.accent))
                 .into_any_element();
             let built = frame(
@@ -2182,9 +2171,8 @@ fn item_row(
                         ),
                 )
                 .into_any_element();
-            let ports: Vec<AnyElement> =
-                item.servers.iter().map(|server| server_chip(palette, &format!("row-{id}"), server.port, cx).into_any_element()).collect();
-            let room = ports_at_rest(width, ports.len());
+            let ports: Vec<u16> = item.servers.iter().map(|server| server.port).collect();
+            let ports = port_chips(palette, &format!("row-{id}"), &ports, ports_that_fit(width, ports.len()), cx);
             let title = match item.title() {
                 title if title.is_empty() => "Untitled session".to_string(),
                 title => title,
@@ -2214,12 +2202,11 @@ fn item_row(
                 0,
                 None,
                 glyph,
-                running_lines(palette, title.clone(), detail, selected, whole, ports, room),
+                running_lines(palette, title.clone(), detail, selected, ports),
                 Some(trailing),
                 selected,
             )
-            .map(|this| growing(this, m::TWO_LINE_ROW).group(group))
-            .on_hover(shows_whole(row_key, cx))
+            .group(group)
             .map(|this| filled(this, palette, Fill::Running, selected))
             // A session that wants the user lights its whole row, not only the dot on it.
             .when(marked.is_some() && !selected, |this| crate::motion::row_halo(this, shell, m::CORNER))
@@ -2264,48 +2251,9 @@ fn item_row(
     }
 }
 
-/// How long the pointer rests on a row before it shows all it has, so that crossing the list
-/// moves nothing in it.
-const WHOLE_AFTER: std::time::Duration = std::time::Duration::from_millis(150);
 /// How long before a port says what it opens: later than other tips, which would lie over the
 /// ports beside it while the pointer is on its way to one of them.
 const TIP_AFTER: std::time::Duration = std::time::Duration::from_millis(1000);
-
-/// Shows a row whole while the pointer rests on it.
-fn shows_whole(key: String, cx: &mut Context<Shell>) -> impl Fn(&bool, &mut gpui::Window, &mut gpui::App) + 'static + use<> {
-    let shell = cx.weak_entity();
-    move |over, _, cx| {
-        let _ = shell.update(cx, |this, cx| if *over { this.point_at_row(&key, cx) } else { this.leave_row(&key, cx) });
-    }
-}
-
-impl Shell {
-    fn point_at_row(&mut self, key: &str, cx: &mut Context<Shell>) {
-        self.sidebar_pointed = Some(key.to_string());
-        let key = key.to_string();
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(WHOLE_AFTER).await;
-            let _ = this.update(cx, |this, cx| {
-                if this.sidebar_pointed.as_ref() == Some(&key) && this.sidebar_whole.as_ref() != Some(&key) {
-                    this.sidebar_whole = Some(key);
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// The row the pointer went to may have been told first, so only this one's word is taken back.
-    fn leave_row(&mut self, key: &str, cx: &mut Context<Shell>) {
-        if self.sidebar_pointed.as_deref() == Some(key) {
-            self.sidebar_pointed = None;
-        }
-        if self.sidebar_whole.as_deref() == Some(key) {
-            self.sidebar_whole = None;
-            cx.notify();
-        }
-    }
-}
 
 /// The port a running thing serves on, which a click opens. `place` tells apart the chips of
 /// one port shown in several places at once.

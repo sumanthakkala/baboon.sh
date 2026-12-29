@@ -11347,7 +11347,7 @@ fn serving(theme: &str) -> Snapshot {
 }
 
 #[test]
-fn a_running_row_keeps_everything_under_the_pointer_and_grows_to_show_it_whole() {
+fn a_running_row_keeps_everything_and_its_size_under_the_pointer() {
     let mut snapshot = serving("cursor-dark");
     snapshot.prefs.workbench_sidebar = 260.0;
     let target = pod_target(&snapshot);
@@ -11378,13 +11378,11 @@ fn a_running_row_keeps_everything_under_the_pointer_and_grows_to_show_it_whole()
     let rest = height(&mut window, &row);
     assert!(drawn(&mut window, 205.0, 226.0, compactions) && drawn(&mut window, 228.0, 244.0, state));
 
-    // Under the pointer the row is as tall as its whole title needs, with all it had.
+    // Under the pointer the row stands still, with all it had.
     window.hover(122.0, 376.0);
-    window.picture("sidebar-running-whole");
-    assert!(height(&mut window, &row) > rest + 40.0, "{rest}");
+    window.picture("sidebar-running-hover");
+    assert_eq!(height(&mut window, &row), rest);
     assert!(drawn(&mut window, 205.0, 226.0, compactions) && drawn(&mut window, 228.0, 244.0, state), "nothing gave way");
-    window.hover(1000.0, 900.0);
-    assert_eq!(height(&mut window, &row), rest, "and as it was once the pointer has left");
 
     // A port is a way out to the browser: the row under it neither opens nor is dragged off,
     // even by a hand that slips a little.
@@ -11404,22 +11402,18 @@ fn a_running_row_keeps_everything_under_the_pointer_and_grows_to_show_it_whole()
     window.click(122.0, 376.0);
     assert!(matches!(window.read(showing), Page::Agent { .. }));
 
-    // With the lists open: a past session's compactions, and a row that fits stays as it is.
-    window.update(|shell, cx| {
-        shell.folds.extend([format!("elsewhere:{api}"), format!("history:{api}")]);
-        cx.notify();
+    // The ports with no room for them are listed by a click on how many there are.
+    window.click(206.0, 421.0);
+    let titles = window.read(|shell| {
+        shell.menu.as_ref().map(|menu| menu.items.iter().map(|item| item.title().to_string()).collect::<Vec<_>>()).unwrap_or_default()
     });
-    let shell_row = format!("live:{api}:p:20");
-    let rest = height(&mut window, &shell_row);
-    window.hover(120.0, 790.0);
-    window.picture("sidebar-running-open");
-    assert_eq!(window.read(|shell| shell.sidebar_whole.clone()), Some(shell_row.clone()));
-    assert_eq!(height(&mut window, &shell_row), rest);
+    assert_eq!(titles, ["Open localhost:3001", "Open localhost:7876", "Open localhost:9229"]);
+    window.picture("sidebar-running-more");
 }
 
 #[test]
 fn as_many_ports_show_as_there_is_room_for_and_always_one() {
-    use baboon_app::workbench::sidebar::ports_at_rest;
-    assert_eq!((ports_at_rest(260.0, 0), ports_at_rest(260.0, 1), ports_at_rest(260.0, 4)), (0, 1, 1));
-    assert_eq!((ports_at_rest(320.0, 4), ports_at_rest(420.0, 4), ports_at_rest(460.0, 9)), (2, 4, 4));
+    use baboon_app::workbench::sidebar::ports_that_fit;
+    assert_eq!((ports_that_fit(260.0, 0), ports_that_fit(260.0, 1), ports_that_fit(260.0, 4)), (0, 1, 1));
+    assert_eq!((ports_that_fit(320.0, 4), ports_that_fit(420.0, 4), ports_that_fit(460.0, 9)), (2, 4, 4));
 }

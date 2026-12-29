@@ -8,11 +8,11 @@ how something works; the state file from an earlier version is always read.
 - **Ports in the Workbench's sidebar** are those of real servers. The port an agent keeps open for
   its editor extension is no longer shown as one, and a server started from a worktree is listed
   under it even when it runs in another folder.
-- **Every port** a running thing serves on can be reached: as many as fit are on its row, the rest
-  under the pointer, and a folded list shows its ports on its head.
-- **Rows in the sidebar** keep everything under the pointer. A running row or a past session opens
-  out to show its whole title; actions stand beside the counts and letters, not over
-  them. What runs is said by its icon's tooltip, and its context by the ring's.
+- **Every port** a running thing serves on can be reached: as many as fit are on its row, a click
+  on "+3" lists the others, and a folded list shows its ports on its head.
+- **Rows in the sidebar** keep everything under the pointer, at the size they are. Actions stand
+  beside the counts and letters, not over them. What runs is said by its icon's tooltip, and its
+  context by the ring's.
 - **Compactions** are counted on every agent session in the sidebar, running or past.
 
 ## 0.9.2

@@ -4,7 +4,7 @@
 //! Every card in a row is as tall as the row's tallest (the grid stretches them), so each
 //! card's action row sits on the bottom edge, in the same place across the row.
 
-use super::sidebar::{live_glyph, provider_mark, server_chip};
+use super::sidebar::{live_glyph, port_chips, provider_mark};
 use crate::app_icons::{app_button, OpensIn};
 use crate::controls::{icon_button, pill_button};
 use crate::icons::icon;
@@ -95,6 +95,8 @@ fn running_row(shell: &Shell, id: String, item: &LiveItem, now: f64, cx: &mut Co
         title if title.is_empty() => "Untitled session".to_string(),
         title => title,
     };
+    let ports: Vec<u16> = item.servers.iter().map(|server| server.port).collect();
+    let ports = port_chips(palette, &format!("overview-{id}"), &ports, 3, cx);
     let mut line = div()
         .id(SharedString::from(id))
         .flex()
@@ -115,8 +117,7 @@ fn running_row(shell: &Shell, id: String, item: &LiveItem, now: f64, cx: &mut Co
                 .child(div().truncate().text_size(pt(11.5)).text_color(palette.secondary()).child(item.subtitle(now))),
         )
         .children(item.session.as_ref().and_then(|session| crate::indicators::context_glance(palette, session, 13.0)))
-        .children(item.servers.iter().take(3).map(|server| server_chip(palette, "overview", server.port, cx)))
-        .children((item.servers.len() > 3).then(|| super::sidebar::more_ports(palette, item.servers.len() - 3)));
+        .children(ports);
     if let Some(page) = item.primary_page_preferring(shell.snapshot.prefs.terminal_first) {
         line = line
             .cursor_pointer()

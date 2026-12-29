@@ -225,7 +225,18 @@ impl WorktreeProcess {
         if parts.len() > 1 && !parts[1].starts_with('-') && INTERPRETERS.contains(&last_component(parts[0])) {
             parts.remove(0);
         }
-        parts.join(" ")
+        parts.into_iter().map(brief).collect::<Vec<_>>().join(" ")
+    }
+}
+
+/// An argument as a label shows it: a whole program handed over with `-c` is its first words.
+fn brief(argument: &str) -> std::borrow::Cow<'_, str> {
+    const LONGEST: usize = 100;
+    let line = argument.lines().next().unwrap_or(argument);
+    match line.char_indices().nth(LONGEST) {
+        Some((end, _)) => format!("{}…", &line[..end]).into(),
+        None if line.len() < argument.trim_end().len() => format!("{line}…").into(),
+        None => line.into(),
     }
 }
 
@@ -517,6 +528,10 @@ mod tests {
         assert_eq!(process("node", "", &["node"]).short_command(), "node");
         assert_eq!(process("python3", "", &["/usr/bin/python3", "-m", "http.server"]).short_command(), "python3 -m http.server");
         assert_eq!(process("x", "", &["run", "/tmp"]).short_command(), "run /tmp");
+        // A program given on the command line is named by how it starts.
+        assert_eq!(process("python3", "", &["python3", "-c", "import x\nx.run()"]).short_command(), "python3 -c import x…");
+        let long = "é".repeat(5000);
+        assert_eq!(process("python3", "", &["python3", "-c", &long]).short_command(), format!("python3 -c {}…", "é".repeat(100)));
         assert_eq!(process("x", "", &["echo", "two words"]).command_line(), "echo \"two words\"");
     }
 

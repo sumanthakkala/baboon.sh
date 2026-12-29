@@ -520,10 +520,13 @@ fn face_bar(shell: &Shell, pane: &Pane, item: &LiveItem, width: f32, cx: &mut Co
         bar = bar.child(tab);
     }
     bar.child(div().flex_1())
-        .children(
-            item.servers.iter().take(4).map(|server| super::sidebar::server_chip(palette, &format!("pane-{pane_id}"), server.port, cx)),
-        )
-        .children((item.servers.len() > 4).then(|| super::sidebar::more_ports(palette, item.servers.len() - 4)))
+        .children(super::sidebar::port_chips(
+            palette,
+            &format!("pane-{pane_id}"),
+            &item.servers.iter().map(|server| server.port).collect::<Vec<_>>(),
+            4,
+            cx,
+        ))
         .when(width >= FACES_WIDE, |this| {
             this.child(div().flex_none().text_size(pt(12.0)).text_color(palette.secondary()).child(baboon_core::say::said(
                 if item.origin == baboon_core::live::Origin::Baboon { "In Baboon.sh" } else { "Elsewhere on this Mac" },
