@@ -267,8 +267,54 @@ pub fn merge(profile: &[Entry], live: &[LiveReading]) -> Vec<Battery> {
     out
 }
 
+/// BlueZ's connected devices, read now. None where the computer has no Bluetooth or no BlueZ;
+/// nothing when the read failed.
+#[cfg(target_os = "linux")]
+pub fn system_profile() -> Option<Vec<Entry>> {
+    let adapters = std::fs::read_dir("/sys/class/bluetooth").map(|all| all.count()).unwrap_or(0);
+    if adapters == 0 || crate::shell::find_tool("bluetoothctl").is_none() {
+        return Some(Vec::new());
+    }
+    let ask = |arguments: &[&str]| crate::shell::run("bluetoothctl", arguments, None, Duration::from_secs(10)).ok();
+    let known = ask(&["devices"]).filter(|listed| listed.ok())?;
+    // Every known device is asked: listing the connected ones needs a newer BlueZ than Ubuntu
+    // 22.04 has.
+    let devices = known.stdout.lines().filter_map(|line| line.trim().strip_prefix("Device ")?.split_once(' '));
+    Some(devices.filter_map(|(address, name)| bluez_entry(address, name, &ask(&["info", address])?.stdout)).collect())
+}
+
+/// One device as `bluetoothctl info` tells it: "Icon: input-mouse", "Battery Percentage: 0x50 (80)".
+/// Nothing for one that is not connected.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn bluez_entry(address: &str, name: &str, info: &str) -> Option<Entry> {
+    let value =
+        |key: &str| info.lines().find_map(|line| line.trim().strip_prefix(key)?.strip_prefix(':').map(|value| value.trim().to_string()));
+    if value("Connected").as_deref() != Some("yes") {
+        return None;
+    }
+    let percent = value("Battery Percentage").and_then(|text| text.split(['(', ')']).nth(1)?.parse().ok());
+    let kind = value("Icon").map(|icon| {
+        match icon.as_str() {
+            "input-mouse" => "Mouse",
+            "input-keyboard" => "Keyboard",
+            "input-gaming" => "Gamepad",
+            "audio-headset" | "audio-headphones" => "Headphones",
+            "audio-card" => "Speaker",
+            _ => "Other",
+        }
+        .to_string()
+    });
+    Some(Entry {
+        name: name.to_string(),
+        address: Some(address.to_string()),
+        minor_type: kind,
+        parts: percent.map(|percent| Part::new(None, percent)).into_iter().collect(),
+    })
+}
+
 /// macOS's list, read now: one bounded subprocess, a few hundred milliseconds. Nothing when
 /// the read failed.
+#[cfg(target_os = "macos")]
 pub fn system_profile() -> Option<Vec<Entry>> {
     let result = crate::shell::run("/usr/sbin/system_profiler", &["SPBluetoothDataType", "-json"], None, Duration::from_secs(20)).ok()?;
     (result.ok() && !result.stdout.trim().is_empty()).then(|| connected(result.stdout.as_bytes()))
@@ -446,6 +492,15 @@ mod tests {
 
     fn battery(name: &str, kind: Kind, parts: Vec<Part>) -> Battery {
         Battery { id: name.into(), name: name.into(), kind, parts, live: false }
+    }
+
+    #[test]
+    fn a_linux_device_is_read_from_bluetoothctl() {
+        let info = "Device AA:BB:CC:00:00:01 (public)\n\tName: Test Mouse\n\tIcon: input-mouse\n\tConnected: yes\n\tBattery Percentage: 0x50 (80)\n";
+        let entry = bluez_entry("AA:BB:CC:00:00:01", "Test Mouse", info).unwrap();
+        assert_eq!((entry.minor_type.as_deref(), entry.parts), (Some("Mouse"), vec![Part::new(None, 80)]));
+        assert!(bluez_entry("x", "Pad", "Icon: input-gaming\nConnected: yes").unwrap().parts.is_empty(), "no level is no reading");
+        assert_eq!(bluez_entry("x", "Pad", "Icon: input-gaming\nConnected: no"), None, "known, and not here");
     }
 
     #[test]

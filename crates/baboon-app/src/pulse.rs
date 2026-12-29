@@ -196,7 +196,7 @@ impl Shell {
         let enabled = self.snapshot.available.contains(&baboon_core::window::MainView::PulseDeck);
         // Keep Awake is the app's, with the tab on or off.
         self.awake_tick(cx);
-        let wants = enabled && !self.pulse.settings.toolbar_stats.is_empty();
+        let wants = enabled && self.pulse.settings.toolbar_stats.iter().any(|stat| stat.offered());
         if wants {
             self.pulse_prepare(true, cx);
         }
@@ -378,6 +378,7 @@ impl Shell {
                 self.pulse.thermals_open = !self.pulse.thermals_open;
                 self.pulse_apply_visibility();
             }
+            PulseAct::ToggleAwake | PulseAct::AwakeStart(_) if !baboon_core::platform::KEEPS_AWAKE => {}
             PulseAct::ToggleAwake => {
                 let view = &mut self.pulse;
                 match view.awake_driver.as_deref_mut() {
@@ -401,7 +402,7 @@ impl Shell {
             }
             PulseAct::AwakeDisplay(on) => self.pulse_awake_settings(cx, move |settings| settings.keep_display_awake = on),
             PulseAct::SpeedTest => {
-                let Some(ticket) = self.pulse.speed.start(now) else { return };
+                let Some(ticket) = self.pulse.speed.start() else { return };
                 self.pulse_apply_visibility();
                 cx.spawn(async move |this, cx| {
                     let outcome = cx.background_executor().spawn(async { SpeedTest::measure() }).await;
@@ -499,7 +500,7 @@ pub fn bar_faces(shell: &Shell) -> Vec<ClockFace> {
 /// The readings the top bar shows, in the deck's own order.
 pub fn bar_stats(shell: &Shell) -> Vec<Stat> {
     if shell.snapshot.available.contains(&baboon_core::window::MainView::PulseDeck) {
-        shell.pulse.settings.toolbar_stats.clone()
+        shell.pulse.settings.toolbar_stats.iter().copied().filter(|stat| stat.offered()).collect()
     } else {
         Vec::new()
     }
@@ -861,6 +862,11 @@ pub fn bytes(value: Option<f64>) -> String {
     }
 }
 
+/// Room on a disk, counted in thousands as the system's own file browser and Settings count it.
+fn disk(value: Option<f64>) -> String {
+    value.filter(|value| value.is_finite() && *value >= 0.0).map_or("—".into(), |value| baboon_core::headroom::bytes(value as u64))
+}
+
 fn rate(value: Option<f64>) -> String {
     match value {
         None => "—".into(),
@@ -988,8 +994,8 @@ fn deck_card(palette: &Palette, title: &'static str, subtitle: &'static str, gly
                     .flex()
                     .flex_col()
                     .min_w_0()
-                    .child(div().truncate().card_title().child(title))
-                    .child(div().truncate().note().text_color(palette.secondary()).child(subtitle)),
+                    .child(div().truncate().card_title().child(baboon_core::say::said(title)))
+                    .child(div().truncate().note().text_color(palette.secondary()).child(baboon_core::say::said(subtitle))),
             ),
     )
 }
@@ -1021,7 +1027,7 @@ fn line(palette: &Palette, title: &'static str, value: String, level: Level) -> 
 }
 
 fn note(palette: &Palette, text: impl Into<SharedString>) -> Div {
-    div().text_size(pt(11.5)).text_color(palette.secondary()).child(text.into())
+    div().text_size(pt(11.5)).text_color(palette.secondary()).child(baboon_core::say::said(&text.into()))
 }
 
 /// What the four readings at the head of the deck mean, in plain words.
@@ -1046,8 +1052,11 @@ pub const READINGS_GUIDE: [(&str, &str); 4] = [
 
 /// The deck's ⓘ: a quick read on the Mac.
 pub fn readings_guide(palette: &Palette) -> Div {
-    let mut body = div().flex().flex_col().gap(pt(16.0)).child(div().card_title().child("A quick read on your Mac"));
-    for (title, text) in READINGS_GUIDE {
+    let mut body =
+        div().flex().flex_col().gap(pt(16.0)).child(div().card_title().child(baboon_core::say::said("A quick read on your Mac")));
+    // The first two are what every machine has.
+    let told = if baboon_core::platform::READS_SENSORS { READINGS_GUIDE.len() } else { 2 };
+    for (title, text) in READINGS_GUIDE.into_iter().take(told) {
         body = body.child(
             div()
                 .flex()
@@ -1067,9 +1076,11 @@ pub fn readings_guide(palette: &Palette) -> Div {
 fn thermal_group_title(group: Group) -> &'static str {
     match group {
         Group::Cpu => "Processor · performance cores handle demanding work; efficiency cores handle lighter work",
-        Group::Gpu => "Graphics · integrated into the chip on Apple Silicon",
+        Group::Gpu if cfg!(target_os = "macos") => "Graphics · integrated into the chip on Apple Silicon",
+        Group::Gpu => "Graphics",
         Group::Battery => "Battery",
-        Group::System => "Around your Mac",
+        Group::System if cfg!(target_os = "macos") => "Around your Mac",
+        Group::System => "Around the computer",
     }
 }
 
@@ -1081,7 +1092,11 @@ pub fn thermal_waiting(showing: bool, read: bool) -> &'static str {
     } else if !read {
         "Reading the available sensors…"
     } else {
-        "This Mac does not expose detailed temperature sensors to apps without extra privileges."
+        if cfg!(target_os = "macos") {
+            "This Mac does not expose detailed temperature sensors to apps without extra privileges."
+        } else {
+            "This computer’s kernel lists no temperature sensors."
+        }
     }
 }
 
@@ -1117,7 +1132,13 @@ fn thermals(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                     .child(note(palette, "CPU cores, graphics & battery")),
             )
             .child(div().flex_1())
-            .child(note(palette, format!("{} thermals · {}", snapshot.thermal_state, snapshot.cooling_description())))
+            .child(note(
+                palette,
+                match snapshot.thermal_state.as_str() {
+                    "Unknown" => snapshot.cooling_description().to_string(),
+                    state => format!("{state} thermals · {}", snapshot.cooling_description()),
+                },
+            ))
             .child(icon(if view.thermals_open { "chevron-down" } else { "chevron-right" }).size(pt(11.0)).text_color(palette.secondary()))
             .on_click(cx.listener(|this, _, window, cx| this.run(Act::Pulse(PulseAct::ToggleThermals), window, cx))),
     );
@@ -1375,7 +1396,11 @@ fn network_card(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     body.children(speed.error.clone().map(|error| div().text_size(pt(11.5)).text_color(palette.red()).child(error))).child(button).child(
         note(
             palette,
-            "Uses Apple’s network-quality servers. A test can transfer substantial data and temporarily use your full connection.",
+            if cfg!(target_os = "macos") {
+                "Uses Apple’s network-quality servers. A test can transfer substantial data and temporarily use your full connection."
+            } else {
+                "Uses Cloudflare’s speed-test servers. A test can transfer substantial data and temporarily use your full connection."
+            },
         ),
     )
 }
@@ -1478,9 +1503,11 @@ fn vitals_card(shell: &Shell) -> Div {
         Some(percent) => format!("{percent}% · {}", snapshot.power.label()),
         None => snapshot.power.label().to_string(),
     };
-    let mut body = deck_card(palette, "Room to breathe", "Power, storage & uptime", "drive")
-        .child(line(palette, "Power", power, Level::Unknown))
-        .child(line(palette, "Free right now", bytes(snapshot.disk_free), storage));
+    let sensors = baboon_core::platform::READS_SENSORS;
+    let mut body =
+        deck_card(palette, "Room to breathe", if sensors { "Power, storage & uptime" } else { "Storage, memory & uptime" }, "drive")
+            .children(sensors.then(|| line(palette, "Power", power, Level::Unknown)))
+            .child(line(palette, "Free right now", disk(snapshot.disk_free), storage));
     if let (Some(total), Some(free)) = (snapshot.disk_total.filter(|total| *total > 0.0), snapshot.disk_free.or(snapshot.disk_available)) {
         let used = ((total - free) / total).clamp(0.0, 1.0) as f32;
         body = body
@@ -1491,7 +1518,12 @@ fn vitals_card(shell: &Shell) -> Div {
             )
             .child(note(
                 palette,
-                format!("{} total · {} once macOS reclaims what it can", bytes(Some(total)), bytes(snapshot.disk_available)),
+                // Only a Mac keeps files it can drop when room is wanted.
+                if cfg!(target_os = "macos") {
+                    format!("{} total · {} once macOS reclaims what it can", disk(Some(total)), disk(snapshot.disk_available))
+                } else {
+                    format!("{} total", disk(Some(total)))
+                },
             ));
     }
     let uptime = snapshot.uptime as i64;
@@ -1586,7 +1618,8 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
                     .child(note(
                         palette,
                         if snapshot.memory_total > 0.0 {
-                            format!("{} GB memory", (snapshot.memory_total / 1_073_741_824.0) as i64)
+                            // Rounded: Linux counts what the kernel kept for itself out of the total.
+                            format!("{} GB memory", (snapshot.memory_total / 1_073_741_824.0).round() as i64)
                         } else {
                             "Reading memory…".to_string()
                         },
@@ -1646,7 +1679,11 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         "layers",
         snapshot.gpu,
         "%",
-        if snapshot.gpu.is_none() { "This Mac doesn’t share this reading".into() } else { "of graphics capacity in use".into() },
+        if snapshot.gpu.is_none() {
+            baboon_core::say::said("This Mac doesn’t share this reading")
+        } else {
+            "of graphics capacity in use".into()
+        },
         palette.blue(),
         Vec::new(),
         snapshot.level(Stat::Gpu, &view.limits),
@@ -1679,28 +1716,39 @@ pub fn page(shell: &Shell, cx: &mut Context<Shell>) -> Div {
             .child(second)
             .on_children_prepainted(move |bounds, _, _| *slot.borrow_mut() = bounds)
     };
-    body = body.child(div().flex().flex_wrap().gap(pt(14.0)).w_full().child(pair(&view.summary_cards[0], processor, memory)).child(pair(
-        &view.summary_cards[1],
-        graphics,
-        temperature,
-    )));
-    body = body.child(thermals(shell, cx));
+    let sensors = baboon_core::platform::READS_SENSORS;
+    body = body.child(
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(pt(14.0))
+            .w_full()
+            .child(pair(&view.summary_cards[0], processor, memory))
+            .children(sensors.then(|| pair(&view.summary_cards[1], graphics, temperature))),
+    );
+    body = body.children(sensors.then(|| thermals(shell, cx)));
     body = body.child(
         div()
             .flex()
             .flex_wrap()
             .gap(pt(16.0))
             .w_full()
-            .child(fans_card(shell, cx))
-            .child(awake_card(shell, cx))
+            .children(baboon_core::platform::CONTROLS_FANS.then(|| fans_card(shell, cx)))
+            .children(baboon_core::platform::KEEPS_AWAKE.then(|| awake_card(shell, cx)))
             .child(network_card(shell, cx))
             .child(vitals_card(shell))
-            .child(batteries_card(shell, cx)),
+            .children(sensors.then(|| batteries_card(shell, cx))),
     );
-    body =
-        body.child(div().flex().items_center().gap(pt(6.0)).child(icon("pulse").size(pt(13.0)).text_color(palette.secondary())).child(
-            note(palette, "Readings pause when this page is hidden. Manual fan control ends when Baboon.sh quits or your Mac sleeps."),
-        ));
+    body = body.child(div().flex().items_center().gap(pt(6.0)).child(icon("pulse").size(pt(13.0)).text_color(palette.secondary())).child(
+        note(
+            palette,
+            if baboon_core::platform::CONTROLS_FANS {
+                "Readings pause when this page is hidden. Manual fan control ends when Baboon.sh quits or your Mac sleeps."
+            } else {
+                "Readings pause when this page is hidden."
+            },
+        ),
+    ));
     div().size_full().child(div().id("pulse-scroll").size_full().overflow_y_scroll().child(body))
 }
 

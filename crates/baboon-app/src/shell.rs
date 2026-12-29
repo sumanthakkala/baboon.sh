@@ -13,7 +13,7 @@ use baboon_core::panes::{Axis, Page, PaneAction, Target};
 use baboon_core::pods_page::{PodKind, PodSort, ProjectScope};
 use baboon_core::process::Provider;
 use baboon_core::window::{self as selection, MainView};
-use gpui::{actions, div, prelude::*, px, App, Context, Entity, FocusHandle, Focusable, KeyBinding, Pixels, Point, Window};
+use gpui::{actions, div, prelude::*, px, App, Context, Entity, FocusHandle, Focusable, Pixels, Point, Window};
 use std::collections::HashSet;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -63,40 +63,47 @@ pub fn bind(cx: &mut App) {
     crate::jump::bind(cx);
     crate::editor::bind(cx);
     crate::app_menu::bind(cx);
-    cx.bind_keys([
-        KeyBinding::new("cmd-=", ZoomIn, Some(CONTEXT)),
-        KeyBinding::new("cmd-+", ZoomIn, Some(CONTEXT)),
-        KeyBinding::new("cmd--", ZoomOut, Some(CONTEXT)),
-        KeyBinding::new("cmd-0", ZoomReset, Some(CONTEXT)),
-        KeyBinding::new("cmd-f", Find, Some(CONTEXT)),
-        KeyBinding::new("alt-cmd-f", FindInTalk, Some(CONTEXT)),
-        KeyBinding::new("cmd-up", BlockUp, Some(CONTEXT)),
-        KeyBinding::new("cmd-down", BlockDown, Some(CONTEXT)),
-        KeyBinding::new("cmd-shift-c", CopyBlock, Some(CONTEXT)),
-        KeyBinding::new("cmd-shift-p", PetsStage, Some(CONTEXT)),
-        KeyBinding::new("cmd-shift-m", PetsSound, Some(CONTEXT)),
-        KeyBinding::new("cmd-,", ShowSettings, Some(CONTEXT)),
-        KeyBinding::new("cmd-r", Reload, Some(CONTEXT)),
-        KeyBinding::new("cmd-p", Jump, Some(CONTEXT)),
-        KeyBinding::new("cmd-shift-]", NextTab, Some(CONTEXT)),
-        KeyBinding::new("cmd-shift-[", PreviousTab, Some(CONTEXT)),
-        KeyBinding::new("cmd-shift-w", CloseCurrentTab, Some(CONTEXT)),
-        KeyBinding::new("cmd-s", SaveFile, Some(CONTEXT)),
-        KeyBinding::new("alt-cmd-k", KeepAwake, Some(CONTEXT)),
-        KeyBinding::new("cmd-1", Page1, Some(CONTEXT)),
-        KeyBinding::new("cmd-2", Page2, Some(CONTEXT)),
-        KeyBinding::new("cmd-3", Page3, Some(CONTEXT)),
-        KeyBinding::new("cmd-4", Page4, Some(CONTEXT)),
-        KeyBinding::new("cmd-5", Page5, Some(CONTEXT)),
-        KeyBinding::new("cmd-6", Page6, Some(CONTEXT)),
-        KeyBinding::new("cmd-7", Page7, Some(CONTEXT)),
-    ]);
+    cx.bind_keys(
+        [
+            crate::keys::on("cmd-=", ZoomIn, Some(CONTEXT)),
+            crate::keys::on("cmd-+", ZoomIn, Some(CONTEXT)),
+            crate::keys::on("cmd--", ZoomOut, Some(CONTEXT)),
+            crate::keys::on("cmd-0", ZoomReset, Some(CONTEXT)),
+            crate::keys::on("cmd-f", Find, Some(CONTEXT)),
+            crate::keys::on("alt-cmd-f", FindInTalk, Some(CONTEXT)),
+            crate::keys::on("cmd-up", BlockUp, Some(CONTEXT)),
+            crate::keys::on("cmd-down", BlockDown, Some(CONTEXT)),
+            crate::keys::on("cmd-shift-c", CopyBlock, Some(CONTEXT)),
+            crate::keys::on("cmd-shift-p", PetsStage, Some(CONTEXT)),
+            crate::keys::on("cmd-shift-m", PetsSound, Some(CONTEXT)),
+            crate::keys::on("cmd-,", ShowSettings, Some(CONTEXT)),
+            crate::keys::on("cmd-r", Reload, Some(CONTEXT)),
+            crate::keys::on("cmd-p", Jump, Some(CONTEXT)),
+            crate::keys::on("cmd-shift-]", NextTab, Some(CONTEXT)),
+            crate::keys::on("cmd-shift-[", PreviousTab, Some(CONTEXT)),
+            crate::keys::on("cmd-shift-w", CloseCurrentTab, Some(CONTEXT)),
+            crate::keys::on("cmd-s", SaveFile, Some(CONTEXT)),
+            #[cfg(target_os = "macos")]
+            crate::keys::on("alt-cmd-k", KeepAwake, Some(CONTEXT)),
+            crate::keys::on("cmd-1", Page1, Some(CONTEXT)),
+            crate::keys::on("cmd-2", Page2, Some(CONTEXT)),
+            crate::keys::on("cmd-3", Page3, Some(CONTEXT)),
+            crate::keys::on("cmd-4", Page4, Some(CONTEXT)),
+            crate::keys::on("cmd-5", Page5, Some(CONTEXT)),
+            crate::keys::on("cmd-6", Page6, Some(CONTEXT)),
+            crate::keys::on("cmd-7", Page7, Some(CONTEXT)),
+        ]
+        .into_iter()
+        .flatten(),
+    );
 }
 
 /// Everything a click, a key or a menu can ask of the window.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
     ShowMainView(MainView),
+    /// An item of the app's menus, by the menu and its place in it (`frame::menu_items`).
+    AppMenu(usize, usize),
     ShowAll,
     OpenPod {
         project: Uuid,
@@ -480,7 +487,7 @@ pub struct Shell {
     pub search: String,
     pub palette: Palette,
     pub(crate) system_dark: bool,
-    pub(crate) store: Option<Store>,
+    pub store: Option<Store>,
     /// Projects whose pods are shown past two rows.
     pub unfolded: HashSet<Uuid>,
     /// What is folded or unfolded in the Workbench's sidebar, by a key per head.
@@ -559,7 +566,9 @@ pub struct Shell {
     /// The pane and zone a dragged page is over.
     pub pane_drop: Option<(Uuid, baboon_core::panes::DropZone)>,
     /// The unsaved files the app is asking about before it quits.
-    pub quit_prompt: Option<Vec<String>>,
+    /// The filter has the keyboard, as of the frame being drawn.
+    pub filter_open: bool,
+    pub quit_prompt: Option<crate::app_menu::Leaving>,
     /// Quit Anyway was chosen: the window may close with files unsaved.
     pub quit_allowed: bool,
     /// Quitting is to be followed by opening the app again (Relaunch after a restore).
@@ -735,6 +744,7 @@ impl Shell {
             strip_riding: Default::default(),
             pane_frames: Default::default(),
             pane_drop: None,
+            filter_open: false,
             quit_prompt: None,
             quit_allowed: false,
             relaunches: false,
@@ -1502,7 +1512,11 @@ impl Shell {
             Act::RevealInFinder(path) => {
                 // Finder is asked off this thread; nothing waits on it.
                 cx.background_executor()
-                    .spawn(async move { drop(std::process::Command::new("/usr/bin/open").args(["-R", &path]).status()) })
+                    .spawn(async move {
+                        {
+                            baboon_core::platform::reveal(&path);
+                        }
+                    })
                     .detach();
                 return;
             }
@@ -1865,6 +1879,7 @@ impl Shell {
                     self.page_shown(view, window, cx);
                 }
             }
+            Act::AppMenu(menu, item) => self.app_menu_act(menu, item, window, cx),
             Act::ShowMainView(view) => {
                 baboon_core::trace::event(c"Main view selected");
                 self.selection.show_main_view(view);
@@ -2048,6 +2063,8 @@ impl Render for Shell {
         if self.focus.contains_focused(window, cx) {
             self.had_focus = window.focused(cx);
         }
+        cx.set_global(crate::tip::UnderMenu(self.menu.is_some() || self.projects.menu));
+        self.filter_open = self.filter.focus_handle(cx).is_focused(window);
         self.launchers.clear();
         if std::mem::take(&mut self.theme_changed) {
             self.tint_fields(cx);
@@ -2065,6 +2082,7 @@ impl Render for Shell {
         }
         let palette = self.palette.clone();
         self.prepare_pets(window, cx);
+        let plainly_asked = matches!(self.sheet, Some(crate::sheets::Sheet::Question(_)));
         // What the app has to say over its main pages: what a new copy needs, then a release
         // that waits. Never over another program's window.
         let over_page = if self.selection.workbench.is_none() && self.selection.main_view != MainView::DockedApps {
@@ -2228,7 +2246,7 @@ impl Render for Shell {
             .children(crate::pets::dock(self, cx))
             .children(crate::splits::overlay(self, cx))
             .children(crate::docked::overlay(self, cx))
-            .children(crate::sheets::overlay(self, cx))
+            .children(if plainly_asked { None } else { crate::sheets::overlay(self, cx) })
             .children(crate::reviews::overlay(self, cx))
             .children(crate::reviews::question_overlay(self, cx))
             .children(crate::pulse_clock::overlay(self, cx))
@@ -2238,6 +2256,8 @@ impl Render for Shell {
             .children(crate::backup_sheets::overlay(self, cx))
             .children(crate::projects::manager(self, cx))
             .children(crate::project_sheet::overlay(self, cx))
+            // A message or a question comes from what is up already: over it, not behind.
+            .children(if plainly_asked { crate::sheets::overlay(self, cx) } else { None })
             .children(crate::jump::overlay(self, cx))
             .children(crate::indicators::overlay(self, cx))
             .children(crate::motion::splash_overlay(self))
@@ -2251,6 +2271,7 @@ impl Render for Shell {
                     .filter(|_| !self.menu_bar.menu_here && !self.settings.menu_here)
                     .map(|menu| crate::menu::overlay(menu, &palette, cx)),
             )
+            .children(crate::frame::edges(&palette, true, window))
             .into_any_element();
         // Looked at once the frame is built, so whatever it set moving is seen.
         self.motion_frame(window, cx);

@@ -804,7 +804,7 @@ pub(crate) fn section_about(palette: &Palette, title: &str, about: &str) -> Div 
         .flex_col()
         .gap(pt(2.0))
         .child(section(title))
-        .child(div().text_size(pt(10.0)).text_color(palette.secondary()).child(about.to_string()))
+        .child(div().text_size(pt(10.0)).text_color(palette.secondary()).child(baboon_core::say::said(about)))
 }
 
 /// One of a few: a segmented switch, each choice's id, title, whether it is the one, and its click.
@@ -921,9 +921,9 @@ pub(crate) fn choice(palette: &Palette, id: &str, on: bool, enabled: bool, title
                 .flex_1()
                 .min_w_0()
                 .gap(pt(2.0))
-                .child(div().text_size(pt(13.0)).font_weight(FontWeight::MEDIUM).child(title.to_string()))
+                .child(div().text_size(pt(13.0)).font_weight(FontWeight::MEDIUM).child(baboon_core::say::said(title)))
                 .when(!detail.is_empty(), |this| {
-                    this.child(div().text_size(pt(11.5)).text_color(palette.secondary()).child(detail.to_string()))
+                    this.child(div().text_size(pt(11.5)).text_color(palette.secondary()).child(baboon_core::say::said(detail)))
                 }),
         )
 }

@@ -216,7 +216,7 @@ impl AwakeSession {
 
     /// 1.0 means every core busy, on average, for as long as this has been running.
     pub fn load(&self) -> Option<f64> {
-        (self.samples > 0).then(|| self.total / self.samples as f64)
+        (self.samples > 0).then_some(self.total / self.samples as f64)
     }
 
     fn record(&mut self, load: f64, now: f64) {
@@ -353,14 +353,15 @@ pub struct SpeedTest {
 
 impl SpeedTest {
     /// The ticket a run's answer must carry, or nothing when one is running or the deck is off.
-    pub fn start(&mut self, now: f64) -> Option<u64> {
+    pub fn start(&mut self) -> Option<u64> {
         if self.running || self.stopped {
             return None;
         }
         self.running = true;
         self.error = None;
         self.cancelled = false;
-        self.started_at = Some(now);
+        // The clock the readings carry, so the dial can tell the ones taken since.
+        self.started_at = Some(crate::system::uptime());
         self.generation += 1;
         Some(self.generation)
     }
@@ -390,6 +391,7 @@ impl SpeedTest {
     }
 
     /// The measurement itself: up to a minute and a half, on the caller's worker.
+    #[cfg(target_os = "macos")]
     pub fn measure() -> Result<NetworkSpeed, String> {
         let result = crate::shell::run("/usr/bin/networkQuality", &["-c"], None, Duration::from_secs(90))
             .map_err(|_| "The speed test could not reach its server. Check your connection and try again.".to_string())?;
@@ -405,6 +407,13 @@ impl SpeedTest {
             return Err("The speed test returned an oversized result.".into());
         }
         NetworkSpeed::decode(result.stdout.as_bytes())
+    }
+
+    /// The same, timed here: how fast a file comes from, and goes to, Cloudflare's public speed
+    /// test over a few connections at once, each way for a few seconds.
+    #[cfg(not(target_os = "macos"))]
+    pub fn measure() -> Result<NetworkSpeed, String> {
+        super::speed::measure("https://speed.cloudflare.com")
     }
 }
 
@@ -560,13 +569,22 @@ mod tests {
         std::thread::sleep(Duration::from_millis(milliseconds));
     }
 
+    /// Waits for what a busy machine may take its time over.
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let started = std::time::Instant::now();
+        while !done() {
+            assert!(started.elapsed() < Duration::from_secs(30), "waited for {what}");
+            pause(5);
+        }
+    }
+
     #[test]
     fn monitoring_shares_one_reader_and_discards_results_after_hiding() {
         let (deck, probe) = deck();
         assert!(!deck.monitoring(), "enabling alone does not start sampling");
         deck.set_visible(true, "window", 1, false);
         deck.set_visible(true, "menu", 2, false);
-        pause(180);
+        until("the first reading", || probe.published.load(Ordering::SeqCst) == 1);
         assert_eq!(probe.count.load(Ordering::SeqCst), 1, "two surfaces share the first read");
         let state = deck.state();
         assert_eq!(
@@ -577,6 +595,7 @@ mod tests {
         assert!(deck.monitoring());
         deck.set_visible(false, "menu", 2, false);
         assert!(!deck.monitoring());
+        until("the baselines to go", || probe.resets.load(Ordering::SeqCst) == 2);
         pause(1100);
         assert_eq!(probe.count.load(Ordering::SeqCst), 1, "hidden pages do no sampling");
         assert_eq!(probe.resets.load(Ordering::SeqCst), 2, "baselines forgotten on the way in and on the way out");
@@ -596,9 +615,11 @@ mod tests {
     fn expanding_temperatures_wakes_a_slow_sampler_at_once() {
         let (deck, probe) = deck();
         deck.set_visible(true, "window", 5, false);
-        pause(180);
+        until("the first reading", || deck.state().history.len() == 1);
+        let expanded = std::time::Instant::now();
         deck.set_visible(true, "window", 5, true);
-        pause(180);
+        until("the second reading", || deck.state().history.len() == 2);
+        assert!(expanded.elapsed() < Duration::from_secs(4), "at once, not at the next turn");
         assert_eq!(*lock(&probe.details), [false, true], "expansion wakes the existing worker instead of waiting five seconds");
         assert_eq!(deck.state().history.len(), 2, "waking does not discard chart history");
         assert_eq!(probe.resets.load(Ordering::SeqCst), 1, "nor the reader's baselines");
@@ -610,11 +631,11 @@ mod tests {
         let (deck, probe) = deck();
         deck.set_visible(true, "window", 1, false);
         deck.set_visible(true, "menu", 1, false);
-        pause(180);
+        until("the first reading", || lock(&probe.details).len() == 1 && deck.state().history.len() == 1);
         deck.set_visible(true, "window", 1, true);
-        pause(180);
+        until("the detailed reading", || lock(&probe.details).len() == 2);
         deck.set_visible(false, "window", 1, true);
-        pause(1100);
+        until("the menu's reading", || lock(&probe.details).len() == 3);
         assert_eq!(*lock(&probe.details), [false, true, false], "the remaining menu consumer does not keep hidden detailed sensor work");
         deck.shutdown();
     }
@@ -725,25 +746,29 @@ mod tests {
     #[test]
     fn a_speed_test_answers_only_the_run_that_is_current() {
         let mut test = SpeedTest::default();
-        let first = test.start(5.0).unwrap();
-        assert_eq!(test.start(6.0), None, "one at a time");
+        let first = test.start().unwrap();
+        assert_eq!(test.start(), None, "one at a time");
         test.cancel();
         assert!(test.cancelled && !test.running);
         let speed = NetworkSpeed { download_mbps: 150.0, upload_mbps: 42.0, idle_latency_ms: None, responsiveness: None };
         test.finish(first, Ok(speed));
         assert_eq!(test.result, None, "a cancelled run's answer is dropped");
-        let second = test.start(7.0).unwrap();
-        assert!(!test.cancelled && test.started_at == Some(7.0));
+        let second = test.start().unwrap();
+        assert!(!test.cancelled && test.running);
         test.finish(second, Ok(speed));
         assert_eq!((test.result, test.running), (Some(speed), false));
-        let third = test.start(8.0).unwrap();
+        let third = test.start().unwrap();
         test.finish(third, Err("The speed test timed out. Try again on a stable connection.".into()));
         assert_eq!(
             (test.error.as_deref(), test.result),
             (Some("The speed test timed out. Try again on a stable connection."), Some(speed))
         );
         test.shutdown();
-        assert_eq!(test.start(9.0), None);
+        assert_eq!(test.start(), None);
+        let mut timed = SpeedTest::default();
+        timed.start();
+        let since = crate::system::uptime() - timed.started_at.unwrap();
+        assert!((0.0..60.0).contains(&since), "a reading taken now is one taken after the test began: {since}");
     }
 
     #[derive(Default)]

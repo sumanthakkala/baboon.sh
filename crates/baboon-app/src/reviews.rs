@@ -522,14 +522,13 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
         (None, Some((_, PlaceKind::NewPod))) => "In a new pod on the pull request's branch, with its own worktree.".into(),
         (None, None) => "Not cloned in any project, so there is nowhere to check it out.".into(),
     };
-    body =
-        body.child(
-            div().flex().flex_col().gap(pt(4.0)).child(label(palette, "Where")).child(div().text_size(pt(12.5)).child(place)).children(
-                sheet.offer.place.as_ref().map(|(folder, _)| {
-                    div().font_family("Menlo").text_size(pt(11.0)).text_color(palette.secondary()).child(folder.clone())
-                }),
-            ),
-        );
+    body = body.child(
+        div().flex().flex_col().gap(pt(4.0)).child(label(palette, "Where")).child(div().text_size(pt(12.5)).child(place)).children(
+            sheet.offer.place.as_ref().map(|(folder, _)| {
+                div().font_family(crate::terminal::FONT).text_size(pt(11.0)).text_color(palette.secondary()).child(folder.clone())
+            }),
+        ),
+    );
     // A new pod is named here; one that exists keeps its name.
     if let (None, Some((_, PlaceKind::NewPod)), Some(name)) = (&sheet.offer.unavailable, &sheet.offer.place, &sheet.pod_name) {
         body = body.child(div().flex().child(boxed(palette, name)));
@@ -578,7 +577,9 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
             let skill = sheet.skill.as_ref().and_then(|id| sheet.offer.skills.iter().find(|skill| skill.id == *id));
             let words = match skill {
                 Some(skill) => format!("{}  {}", skill.name, skill.invocation),
-                None if sheet.skills().next().is_none() => format!("No {} skills on this Mac: a plain session", agent.title()),
+                None if sheet.skills().next().is_none() => {
+                    baboon_core::say::said(&format!("No {} skills on this Mac: a plain session", agent.title()))
+                }
                 None => "No skill: a plain session".into(),
             };
             let mut first = div().flex().flex_col().gap(pt(6.0)).child(label(palette, "First message"));

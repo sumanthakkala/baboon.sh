@@ -17,7 +17,8 @@ pub mod postgres;
 pub mod recipes;
 pub mod run;
 pub mod setup;
-#[cfg(test)]
+// macOS's own archiver makes the file (see `platform::BACKS_UP`).
+#[cfg(all(test, target_os = "macos"))]
 mod tests;
 
 /// What a backup holds, chosen part by part.

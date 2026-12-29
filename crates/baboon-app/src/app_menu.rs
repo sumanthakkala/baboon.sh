@@ -10,7 +10,7 @@ use crate::sheets::foot;
 use crate::shell::{Act, Shell};
 use crate::theme::pt;
 use baboon_core::panes::Axis;
-use gpui::{actions, div, prelude::*, AnyElement, App, Context, FontWeight, KeyBinding, Menu, MenuItem, Stateful, Window};
+use gpui::{actions, div, prelude::*, AnyElement, App, Context, FontWeight, Menu, MenuItem, Stateful, Window};
 
 actions!(
     baboon,
@@ -65,27 +65,31 @@ pub enum QuitAct {
 
 pub fn bind(cx: &mut App) {
     let on = Some("Shell");
-    cx.bind_keys([
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-alt-q", QuitCompletely, None),
-        KeyBinding::new("cmd-h", HideApp, None),
-        KeyBinding::new("cmd-alt-h", HideOthers, None),
-        KeyBinding::new("cmd-n", NewPod, on),
-        KeyBinding::new("cmd-shift-n", NewProject, on),
-        KeyBinding::new("cmd-alt-n", NewRepository, on),
-        KeyBinding::new("cmd-alt-o", ExploreGitHub, on),
-        KeyBinding::new("cmd-/", Shortcuts, on),
-        KeyBinding::new("cmd-shift-o", OpenSpace, on),
-        KeyBinding::new("cmd-\\", SplitRight, on),
-        KeyBinding::new("cmd-alt-\\", SplitDown, on),
-        KeyBinding::new("cmd-alt-]", NextPane, on),
-        KeyBinding::new("cmd-alt-[", PreviousPane, on),
-        KeyBinding::new("cmd-ctrl-w", ClosePane, on),
-        KeyBinding::new("cmd-w", CloseEditorTab, on),
-        KeyBinding::new("cmd-alt-right", NextEditorTab, on),
-        KeyBinding::new("cmd-alt-left", PreviousEditorTab, on),
-        KeyBinding::new("cmd-alt-t", crate::shell::NextTheme, on),
-    ]);
+    cx.bind_keys(
+        [
+            crate::keys::on("cmd-q", Quit, None),
+            crate::keys::on("cmd-alt-q", QuitCompletely, None),
+            crate::keys::on("cmd-h", HideApp, None),
+            crate::keys::on("cmd-alt-h", HideOthers, None),
+            crate::keys::on("cmd-n", NewPod, on),
+            crate::keys::on("cmd-shift-n", NewProject, on),
+            crate::keys::on("cmd-alt-n", NewRepository, on),
+            crate::keys::on("cmd-alt-o", ExploreGitHub, on),
+            crate::keys::on("cmd-/", Shortcuts, on),
+            crate::keys::on("cmd-shift-o", OpenSpace, on),
+            crate::keys::on("cmd-\\", SplitRight, on),
+            crate::keys::on("cmd-alt-\\", SplitDown, on),
+            crate::keys::on("cmd-alt-]", NextPane, on),
+            crate::keys::on("cmd-alt-[", PreviousPane, on),
+            crate::keys::on("cmd-ctrl-w", ClosePane, on),
+            crate::keys::on("cmd-w", CloseEditorTab, on),
+            crate::keys::on("cmd-alt-right", NextEditorTab, on),
+            crate::keys::on("cmd-alt-left", PreviousEditorTab, on),
+            crate::keys::on("cmd-alt-t", crate::shell::NextTheme, on),
+        ]
+        .into_iter()
+        .flatten(),
+    );
     // With no window to answer, these are the app's own.
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &QuitCompletely, cx| cx.quit());
@@ -163,7 +167,9 @@ pub fn menus_with(pets: MenuState) -> Vec<Menu> {
         view.push(MenuItem::action("Grotto", keys::Page6));
         view.push(MenuItem::action("Open Folder as a Space…", OpenSpace));
     }
-    view.push(MenuItem::action(pets.awake_title(), keys::KeepAwake));
+    if baboon_core::platform::KEEPS_AWAKE {
+        view.push(MenuItem::action(pets.awake_title(), keys::KeepAwake));
+    }
     view.extend([
         MenuItem::separator(),
         MenuItem::action("Next Tab", keys::NextTab),
@@ -193,10 +199,15 @@ pub fn menus_with(pets: MenuState) -> Vec<Menu> {
             MenuItem::action("Settings…", keys::ShowSettings),
             MenuItem::action("Keyboard Shortcuts", Shortcuts),
             MenuItem::separator(),
+            #[cfg(target_os = "macos")]
             MenuItem::action("Hide Baboon.sh", HideApp),
+            #[cfg(target_os = "macos")]
             MenuItem::action("Hide Others", HideOthers),
+            #[cfg(target_os = "macos")]
             MenuItem::separator(),
             MenuItem::action("Quit Baboon.sh", Quit),
+            // Without an item in the menu bar to stay in, there is one way to quit.
+            #[cfg(target_os = "macos")]
             MenuItem::action("Quit Completely", QuitCompletely),
         ]),
         Menu::new("File").items([
@@ -206,8 +217,11 @@ pub fn menus_with(pets: MenuState) -> Vec<Menu> {
             MenuItem::action("Explore GitHub…", ExploreGitHub),
             MenuItem::action("Open Folder as a Space…", OpenSpace),
             MenuItem::separator(),
+            #[cfg(target_os = "macos")]
             MenuItem::action("Back Up Baboon…", BackUp),
+            #[cfg(target_os = "macos")]
             MenuItem::action("Restore from Backup…", RestoreBackup),
+            #[cfg(target_os = "macos")]
             MenuItem::separator(),
             MenuItem::action("Save", keys::SaveFile),
             MenuItem::action("Jump to Anything…", keys::Jump),
@@ -228,6 +242,40 @@ pub fn menus_with(pets: MenuState) -> Vec<Menu> {
     ]
 }
 
+/// What quitting asks about: files typed in and not saved, and, where the app has no menu bar
+/// item to stay in, the terminals that would end with it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Leaving {
+    pub unsaved: Vec<String>,
+    pub running: usize,
+}
+
+impl Leaving {
+    fn is_empty(&self) -> bool {
+        self.unsaved.is_empty() && self.running == 0
+    }
+
+    pub fn text(&self, home: &str) -> (String, String) {
+        let ends = match self.running {
+            0 => None,
+            1 => Some("A terminal is still running."),
+            _ => Some("terminals are still running."),
+        };
+        let ends = ends.map(|words| if self.running > 1 { format!("{} {words}", self.running) } else { words.to_string() });
+        if self.unsaved.is_empty() {
+            return (
+                ends.unwrap_or_default(),
+                "Quitting ends it, and any agent working in it. An agent's conversation is kept and can be resumed.".replace(
+                    "ends it, and any agent working in it",
+                    if self.running > 1 { "ends them, and any agents working in them" } else { "ends it, and any agent working in it" },
+                ),
+            );
+        }
+        let (title, detail) = unsaved_text(&self.unsaved, home);
+        (title, ends.map_or(detail.clone(), |ends| format!("{detail}\n{ends} Quitting ends what runs there too.")))
+    }
+}
+
 /// The question's two lines: what is unsaved, then where and what quitting does to it.
 pub fn unsaved_text(paths: &[String], home: &str) -> (String, String) {
     let name = |path: &str| path.rsplit('/').next().unwrap_or(path).to_string();
@@ -240,7 +288,7 @@ pub fn unsaved_text(paths: &[String], home: &str) -> (String, String) {
         _ => path.clone(),
     };
     let listed = paths.iter().map(short).collect::<Vec<_>>().join("\n");
-    (title, format!("{listed}\n\nQuitting throws them away. ⌘S saves the file a pane is showing."))
+    (title, baboon_core::say::said(&format!("{listed}\n\nQuitting throws them away. ⌘S saves the file a pane is showing.")))
 }
 
 impl Shell {
@@ -258,17 +306,24 @@ impl Shell {
         paths
     }
 
+    /// The hosted terminals with something running in them.
+    fn running_terminals(&self, cx: &App) -> usize {
+        self.screens.values().filter(|screen| screen.read(cx).is_running()).count()
+    }
+
     /// Whether the window may close now. With unsaved files it may not: the question is put
     /// instead, and Quit Anyway is what closes it.
     pub fn may_quit(&mut self, cx: &mut Context<Self>) -> bool {
         if self.quit_allowed {
             return true;
         }
-        let unsaved = self.unsaved_files();
-        if unsaved.is_empty() {
+        // On a Mac the app outlives its window; elsewhere closing the window ends the terminals.
+        let running = if cfg!(target_os = "macos") { 0 } else { self.running_terminals(cx) };
+        let leaving = Leaving { unsaved: self.unsaved_files(), running };
+        if leaving.is_empty() {
             return true;
         }
-        self.quit_prompt = Some(unsaved);
+        self.quit_prompt = Some(leaving);
         cx.notify();
         false
     }
@@ -382,13 +437,13 @@ pub fn answer(root: Stateful<gpui::Div>, cx: &mut Context<Shell>) -> Stateful<gp
 
 /// The question, over the dimmed window.
 pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
-    let unsaved = shell.quit_prompt.as_ref()?;
+    let leaving = shell.quit_prompt.as_ref()?;
     let palette = &shell.palette;
     let home = std::env::var("HOME").unwrap_or_default();
-    let (title, detail) = unsaved_text(unsaved, &home);
+    let (title, detail) = leaving.text(&home);
     let mut lines = div().flex().flex_col().gap(pt(2.0)).text_size(pt(12.0)).text_color(palette.secondary());
     for line in detail.lines() {
-        lines = lines.child(div().min_h(pt(8.0)).truncate().child(line.to_string()));
+        lines = lines.child(div().min_h(pt(8.0)).child(line.to_string()));
     }
     let card = crate::sheets::card(palette, "sheet-unsaved", 480.0)
         .child(
@@ -476,11 +531,12 @@ mod tests {
         };
         let plain = names(MenuState::default());
         assert!(!plain.iter().any(|name| name == "Pulse Deck" || name == "Grotto" || name == "Docked Apps"));
-        assert!(plain.iter().any(|name| name == "Keep Awake"));
+        assert_eq!(plain.iter().any(|name| name == "Keep Awake"), baboon_core::platform::KEEPS_AWAKE);
         let all = names(MenuState { pulse_deck: true, grotto: true, docked: true, awake: true, ..MenuState::default() });
-        for wanted in ["Pulse Deck", "Docked Apps", "Grotto", "Open Folder as a Space…", "Stop Keeping Awake"] {
+        for wanted in ["Pulse Deck", "Docked Apps", "Grotto", "Open Folder as a Space…"] {
             assert!(all.iter().any(|name| name == wanted), "{wanted}");
         }
+        assert_eq!(all.iter().any(|name| name == "Stop Keeping Awake"), baboon_core::platform::KEEPS_AWAKE);
         assert_eq!(all.len(), plain.len() + 4);
     }
 

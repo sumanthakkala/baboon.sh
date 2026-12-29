@@ -21,11 +21,13 @@
 //! draft that was never sent, or left by a delete that was cut short — are swept at load.
 
 use crate::models::upper_uuid;
+#[cfg(target_os = "macos")]
 use crate::shell;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -482,6 +484,17 @@ pub fn image_size(file: &Path) -> Option<(u64, u64)> {
     if !looks_like_image(&head[..count]) {
         return None;
     }
+    native_image_size(file)
+}
+
+#[cfg(target_os = "linux")]
+fn native_image_size(file: &Path) -> Option<(u64, u64)> {
+    let (width, height) = image::ImageReader::open(file).ok()?.with_guessed_format().ok()?.into_dimensions().ok()?;
+    Some((width.into(), height.into()))
+}
+
+#[cfg(target_os = "macos")]
+fn native_image_size(file: &Path) -> Option<(u64, u64)> {
     let path = file.to_string_lossy();
     let result =
         shell::run("/usr/bin/sips", &["-g", "pixelWidth", "-g", "pixelHeight", "-g", "format", &path], None, Duration::from_secs(20))

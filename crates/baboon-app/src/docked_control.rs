@@ -50,8 +50,10 @@ pub trait Windowing {
 }
 
 /// AppKit's answers for the window GPUI draws into.
+#[cfg(target_os = "macos")]
 pub struct NativeWindowing;
 
+#[cfg(target_os = "macos")]
 fn ns_view(window: &Window) -> Option<*mut std::ffi::c_void> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match HasWindowHandle::window_handle(window).ok()?.as_raw() {
@@ -60,6 +62,7 @@ fn ns_view(window: &Window) -> Option<*mut std::ffi::c_void> {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl Windowing for NativeWindowing {
     fn darken(&self, window: &Window, dark: bool) {
         if let Some(view) = ns_view(window) {
@@ -135,8 +138,10 @@ pub(crate) struct Docked {
 }
 
 /// What the native side reports, gathered for the window to read on its thread.
+#[cfg(target_os = "macos")]
 static EVENTS: Mutex<Option<futures::channel::mpsc::UnboundedSender<Event>>> = Mutex::new(None);
 
+#[cfg(target_os = "macos")]
 extern "C" fn heard(kind: std::ffi::c_int, pid: std::ffi::c_int) {
     let Some(event) = Event::from_native(kind, pid) else { return };
     if let Ok(sender) = EVENTS.lock() {
@@ -147,6 +152,7 @@ extern "C" fn heard(kind: std::ffi::c_int, pid: std::ffi::c_int) {
 }
 
 /// The app's own: workspace notifications and every observed window's news, from now on.
+#[cfg(target_os = "macos")]
 pub fn native_events() -> futures::channel::mpsc::UnboundedReceiver<Event> {
     let (sender, receiver) = futures::channel::mpsc::unbounded();
     if let Ok(mut kept) = EVENTS.lock() {

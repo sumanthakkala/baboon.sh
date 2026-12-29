@@ -272,7 +272,7 @@ impl Shell {
                 cx.background_executor()
                     .spawn(async move {
                         for path in paths {
-                            drop(std::process::Command::new("/usr/bin/open").args(["-R", &path]).status());
+                            baboon_core::platform::reveal(&path);
                         }
                     })
                     .detach();
@@ -439,7 +439,12 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
                 .border_color(palette.accent.opacity(0.6))
                 .child(rename.input.clone()),
         )
-        .child(div().text_size(pt(11.0)).text_color(palette.tertiary()).child("Return renames · Esc cancels · empty is the slug again"))
+        .child(
+            div()
+                .text_size(pt(11.0))
+                .text_color(palette.tertiary())
+                .child(baboon_core::say::said("Return renames · Esc cancels · empty is the slug again")),
+        )
         .on_mouse_down_out(cx.listener(|this, _, _, cx| {
             this.rename = None;
             cx.notify();

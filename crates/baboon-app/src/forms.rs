@@ -26,7 +26,7 @@ pub fn section(palette: &Palette, title: Option<&str>, rows: Vec<AnyElement>) ->
 }
 
 pub fn heading(palette: &Palette, title: &str) -> Div {
-    div().px(pt(4.0)).text_size(pt(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(palette.text()).child(title.to_string())
+    div().px(pt(4.0)).text_size(pt(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(palette.text()).child(baboon_core::say::said(title))
 }
 
 /// What a section means, under its card. A word in backticks is drawn as code.
@@ -45,7 +45,7 @@ pub fn line() -> Div {
 
 /// A row's name on the left; what follows it is pushed to the right.
 pub fn labelled(label: impl Into<gpui::SharedString>) -> Div {
-    line().child(div().flex_none().child(label.into())).child(div().flex_1())
+    line().child(div().flex_none().child(baboon_core::say::said(&label.into()))).child(div().flex_1())
 }
 
 /// A field on the right of its label, every one of a pane beginning in the same place.
@@ -76,8 +76,8 @@ pub fn titled(palette: &Palette, title: impl Into<gpui::SharedString>, detail: O
         .flex_1()
         .min_w_0()
         .gap(pt(1.0))
-        .child(title.into())
-        .children(detail.map(|detail| div().text_size(pt(11.5)).text_color(palette.secondary()).child(detail.to_string())))
+        .child(baboon_core::say::said(&title.into()))
+        .children(detail.map(|detail| div().text_size(pt(11.5)).text_color(palette.secondary()).child(baboon_core::say::said(detail))))
 }
 
 /// A text without its backticks, and where each word they held is now.
@@ -101,7 +101,7 @@ fn code_spans(text: &str) -> (String, Vec<Range<usize>>) {
 }
 
 fn prose(palette: &Palette, text: &str) -> StyledText {
-    let (plain, spans) = code_spans(text);
+    let (plain, spans) = code_spans(&baboon_core::say::said(text));
     let style = HighlightStyle { color: Some(palette.text()), background_color: Some(palette.primary(0.09)), ..Default::default() };
     StyledText::new(plain).with_highlights(spans.into_iter().map(|span| (span, style)).collect::<Vec<_>>())
 }

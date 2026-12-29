@@ -549,6 +549,10 @@ impl<D: Desktop> Controller<D> {
 
     /// The `cursor` CLI shipped inside the app bundle (the script `/usr/local/bin/cursor` points at).
     pub fn cli_path(&self) -> Option<String> {
+        // On Linux the app is its command.
+        if !cfg!(target_os = "macos") {
+            return Some(self.app_path.clone()).filter(|path| crate::shell::is_executable(Path::new(path)));
+        }
         ["Contents/Resources/app/bin/cursor", "Contents/Resources/app/bin/code"]
             .iter()
             .map(|relative| Path::new(&self.app_path).join(relative))
@@ -594,11 +598,16 @@ impl<D: Desktop> Controller<D> {
                 return Ok(());
             }
         }
-        match self.desktop.run("/usr/bin/open", &["-a", &self.app_path, folder]) {
+        match self.open_with(&self.app_path, folder) {
             Ok(true) => Ok(()),
             Ok(false) => Err(format!("open -a Cursor failed for {folder}")),
             Err(error) => Err(error),
         }
+    }
+
+    fn open_with(&self, app: &str, target: &str) -> Result<bool, String> {
+        let (program, args) = crate::platform::open_with_command(app, target);
+        self.desktop.run(&program, &args.iter().map(String::as_str).collect::<Vec<_>>())
     }
 
     /// One file in Cursor, in whichever window Cursor gives it: the system's own way of opening
@@ -607,7 +616,7 @@ impl<D: Desktop> Controller<D> {
         if !self.is_installed() {
             return Err(format!("Cursor was not found at {}. Set the path in Settings → Opening & Windows.", self.app_path));
         }
-        match self.desktop.run("/usr/bin/open", &["-a", &self.app_path, file]) {
+        match self.open_with(&self.app_path, file) {
             Ok(true) => Ok(()),
             Ok(false) => Err(format!("Could not open the file in Cursor: {file}")),
             Err(error) => Err(error),
@@ -793,7 +802,8 @@ impl<D: Desktop> Controller<D> {
     pub fn open_terminal_group(&mut self, folders: &[String], app: &TerminalApp) {
         let trusted = self.desktop.trusted();
         let open = |desktop: &D, folder: &str| {
-            let _ = desktop.run("/usr/bin/open", &["-a", &app.path, folder]);
+            let (program, args) = crate::platform::open_with_command(&app.path, folder);
+            let _ = desktop.run(&program, &args.iter().map(String::as_str).collect::<Vec<_>>());
         };
         let process = self.desktop.running_bundle(&app.bundle_id).first().copied();
         let (true, true, Some(pid)) = (app.opens_as_tabs && !folders.is_empty(), trusted, process) else {
@@ -971,7 +981,10 @@ impl Engine {
         let settings = self.state.extra.get("settings");
         let size = |key: &str| settings.and_then(|s| s[key].as_str()).and_then(WindowSize::from_raw).unwrap_or(WindowSize::Large);
         CursorSettings {
-            app_path: settings.and_then(|s| s["cursorAppPath"].as_str()).unwrap_or("/Applications/Cursor.app").to_string(),
+            app_path: settings
+                .and_then(|s| s["cursorAppPath"].as_str())
+                .map(str::to_string)
+                .unwrap_or_else(crate::platform::default_editor),
             open_terminal_on_launch: settings.and_then(|s| s["openTerminalOnLaunch"].as_bool()).unwrap_or(true),
             window_size: size("cursorWindowSize"),
             terminal_window_size: size("terminalWindowSize"),
@@ -1534,6 +1547,7 @@ mod tests {
         assert!(fake.log().is_empty());
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn opening_waits_for_each_window_sizes_it_and_asks_for_a_terminal() {
         let (app, fake) = (App::new("open"), trusted());
@@ -1670,10 +1684,12 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
     fn terminal(tabs: bool) -> TerminalApp {
         TerminalApp { bundle_id: "term".into(), name: "Term".into(), path: "/Applications/term.app".into(), opens_as_tabs: tabs }
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_pods_terminals_get_a_tab_group_of_their_own() {
         let (app, fake) = (App::new("group"), trusted());
@@ -1718,6 +1734,7 @@ mod tests {
         assert!(!log.iter().any(|l| l.starts_with("close ")), "{log:?}");
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_terminal_that_opens_windows_gets_one_per_folder() {
         let (app, fake) = (App::new("per-folder"), trusted());
@@ -1760,7 +1777,7 @@ mod tests {
         let settings = engine.cursor_settings();
         assert_eq!(
             (settings.app_path.as_str(), settings.open_terminal_on_launch, settings.window_size, settings.terminal_window_size),
-            ("/Applications/Cursor.app", true, WindowSize::Large, WindowSize::Large)
+            (crate::platform::default_editor().as_str(), true, WindowSize::Large, WindowSize::Large)
         );
     }
 }

@@ -449,6 +449,11 @@ impl Shell {
             return;
         }
         let _ = picture;
+        #[cfg(target_os = "linux")]
+        if self.grotto.native_clipboard && !files.is_empty() {
+            baboon_core::platform::copy_files(&files);
+            return;
+        }
         if !text.is_empty() {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
         }
@@ -524,6 +529,7 @@ impl Shell {
                         cx.drop_image(image, Some(window));
                     }
                 }
+                self.grotto.board.messages.retain(|message| message.id != id);
                 self.grotto_change(cx, move |api| {
                     if let Some(stash) = api.engine.stash.as_mut() {
                         stash.delete(&id);
@@ -557,7 +563,7 @@ impl Shell {
                     prompt: Some("Attach".into()),
                 });
                 cx.spawn_in(window, async move |this, cx| {
-                    if let Ok(Ok(Some(paths))) = chosen.await {
+                    if let Some(paths) = crate::choose::paths(chosen.await, &this, cx) {
                         let _ = this
                             .update_in(cx, |shell: &mut Shell, window, cx| shell.run(Act::Grotto(GrottoAct::Attach(paths)), window, cx));
                     }
@@ -570,7 +576,9 @@ impl Shell {
                 }
             }),
             GrottoAct::Detach(id) => {
-                // The square it was drawn as goes with it.
+                // Gone from here at once, and the square it was drawn as with it: drawn again
+                // before the stash answers, it would be read again.
+                self.grotto.board.draft.retain(|attachment| attachment.id != id);
                 let dropped = self.grotto.thumbs.borrow_mut().forget(&id);
                 if let Some(image) = dropped {
                     cx.drop_image(image, None);
@@ -785,7 +793,7 @@ impl Shell {
                     prompt: Some("Open".into()),
                 });
                 cx.spawn_in(window, async move |this, cx| {
-                    if let Ok(Ok(Some(paths))) = chosen.await {
+                    if let Some(paths) = crate::choose::paths(chosen.await, &this, cx) {
                         let folders = paths.iter().map(|path| path.to_string_lossy().into_owned()).collect();
                         let _ = this.update_in(cx, |shell: &mut Shell, window, cx| {
                             shell.run(Act::Grotto(GrottoAct::OpenFolders(folders)), window, cx)
@@ -854,7 +862,7 @@ impl Shell {
                 });
                 let space = if let GrottoAct::ChooseFoldersFor(id) = act { Some(id) } else { None };
                 cx.spawn_in(window, async move |this, cx| {
-                    if let Ok(Ok(Some(paths))) = chosen.await {
+                    if let Some(paths) = crate::choose::paths(chosen.await, &this, cx) {
                         let folders: Vec<String> = paths.iter().map(|path| path.to_string_lossy().into_owned()).collect();
                         let _ = this.update_in(cx, |shell: &mut Shell, window, cx| {
                             let act = match space {
@@ -1889,8 +1897,12 @@ fn stash_page(shell: &Shell, window: &Window, cx: &mut Context<Shell>) -> Div {
             )
     });
     if view.editing.is_some() {
-        composer = composer
-            .child(div().text_size(pt(11.0)).text_color(palette.accent).child("Editing a message · Return to save · Escape to cancel"));
+        composer = composer.child(
+            div()
+                .text_size(pt(11.0))
+                .text_color(palette.accent)
+                .child(baboon_core::say::said("Editing a message · Return to save · Escape to cancel")),
+        );
     }
     // The files on their way, inside the box with the words they go with: one row, scrolled
     // sideways when it is full.
@@ -2398,7 +2410,7 @@ pub(crate) fn menu_bar_section(shell: &Shell, cx: &mut Context<Shell>) -> AnyEle
                             .min_w_0()
                             .truncate()
                             .text_size(pt(11.0))
-                            .font_family("Menlo")
+                            .font_family(crate::terminal::FONT)
                             .text_color(palette.tertiary())
                             .child(folders),
                     )

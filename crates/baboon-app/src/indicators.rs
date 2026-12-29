@@ -361,7 +361,7 @@ fn who(palette: &Palette, session: &Session, effort: bool) -> Div {
         .child(provider_mark(session.provider, 13.0))
         .child(session.provider.title());
     if let Some(model) = &session.model {
-        line = line.child("·").child(div().truncate().font_family("Menlo").child(model.clone()));
+        line = line.child("·").child(div().truncate().font_family(crate::terminal::FONT).child(model.clone()));
     }
     if let Some(level) = session.effort.as_ref().filter(|_| effort) {
         line = line.child("·").child(format!("effort {level}"));

@@ -465,7 +465,7 @@ impl Settings {
     /// Whether the Docked Apps tab is in the bar. With no app yet the page says what it is for
     /// and docks the first one.
     pub fn available(&self) -> bool {
-        self.show_tab
+        self.show_tab && crate::platform::DRIVES_WINDOWS
     }
 
     pub fn selected(&self) -> Option<&Entry> {

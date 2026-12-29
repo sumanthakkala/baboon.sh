@@ -71,6 +71,12 @@ impl Shell {
                 self.run(Act::Settings(crate::settings::SettingsAct::Open(Some(Tab::Updates))), window, cx);
                 self.check_for_updates(cx);
             }
+            // The package manager owns the files here: the release's page has the new package.
+            UpdateAct::Install if !baboon_core::platform::INSTALLS_UPDATES => {
+                if let Some(url) = self.updates.known.available.as_ref().and_then(|release| release.html_url.clone()) {
+                    self.run(Act::OpenUrl(url), window, cx);
+                }
+            }
             UpdateAct::Install => {
                 if self.updates.known.phase().is_busy() {
                     return;
@@ -225,10 +231,17 @@ pub fn view(shell: &Shell, cx: &mut Context<Shell>) -> Div {
     let repo = shell.updates_repo.clone();
     let pane = form().child(section(palette, Some("This copy"), rows).child(footer(
         palette,
-        &format!(
-            "Releases come from github.com/{repo}; no GitHub account is needed. Updating downloads the release, checks it \
-             against its checksum and this copy\u{2019}s certificate, replaces the app and reopens it. Permissions carry over."
-        ),
+        &if baboon_core::platform::INSTALLS_UPDATES {
+            format!(
+                "Releases come from github.com/{repo}; no GitHub account is needed. Updating downloads the release, checks it \
+                 against its checksum and this copy\u{2019}s certificate, replaces the app and reopens it. Permissions carry over."
+            )
+        } else {
+            format!(
+                "Releases come from github.com/{repo}; no GitHub account is needed. To update, download the new package from \
+                 the release and install it over this one, or run the install command again. Your data stays as it is."
+            )
+        },
     )));
     let Some(release) = &known.available else { return pane };
 
@@ -291,7 +304,11 @@ pub fn view(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         Phase::Idle | Phase::Checking => div()
             .text_size(pt(11.5))
             .text_color(palette.secondary())
-            .child("Downloads, verifies, replaces the app and reopens it. Terminals and agents running in it end.")
+            .child(if baboon_core::platform::INSTALLS_UPDATES {
+                "Downloads, verifies, replaces the app and reopens it. Terminals and agents running in it end."
+            } else {
+                "The release has a .deb for Ubuntu and Debian, and a .tar.gz for everything else."
+            })
             .into_any_element(),
     };
     let installing = phase.is_busy();
@@ -307,13 +324,19 @@ pub fn view(shell: &Shell, cx: &mut Context<Shell>) -> Div {
         .text_size(pt(12.5))
         .children(notes);
     let install = line().py(pt(7.0)).child(div().flex_1().min_w_0().child(progress)).child(
-        pill_button(palette, "updates-install", Some("arrow-down"), format!("Update to {}", release.version), true)
-            .when(installing, |this| this.opacity(0.45))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if !installing {
-                    this.run(Act::Update(UpdateAct::Install), window, cx)
-                }
-            })),
+        pill_button(
+            palette,
+            "updates-install",
+            Some("arrow-down"),
+            format!("{} {}", if baboon_core::platform::INSTALLS_UPDATES { "Update to" } else { "Get" }, release.version),
+            true,
+        )
+        .when(installing, |this| this.opacity(0.45))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            if !installing {
+                this.run(Act::Update(UpdateAct::Install), window, cx)
+            }
+        })),
     );
     pane.child(section(palette, Some(&release.name), vec![facts.into_any_element(), shown.into_any_element(), install.into_any_element()]))
 }

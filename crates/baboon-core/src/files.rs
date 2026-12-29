@@ -374,6 +374,8 @@ mod tests {
         let path = format!("{root}/src/main.swift");
         std::fs::write(&path, "first\n").unwrap();
         let read = FileStamp::of(Path::new(&path)).unwrap();
+        // Linux times a file by its clock's ticks, a few milliseconds each. No one saves that soon.
+        std::thread::sleep(std::time::Duration::from_millis(50));
         // Nothing has happened to it: the save goes through and gives back the new stamp.
         let after = write("mine!\n", &path, Some(read)).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine!\n");

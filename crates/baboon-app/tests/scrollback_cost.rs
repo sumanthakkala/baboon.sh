@@ -8,11 +8,20 @@ use baboon_app::terminal::screen::{Colours, Screen};
 use baboon_core::hosted::Scrollback;
 
 /// What the process holds in memory, as the system counts it for Activity Monitor.
+#[cfg(target_os = "macos")]
 fn footprint() -> i64 {
     let mut info: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
     let done = unsafe { libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V2, (&mut info as *mut libc::rusage_info_v2).cast()) };
     assert_eq!(done, 0, "the footprint is read");
     info.ri_phys_footprint as i64
+}
+
+/// The same from the kernel's account of the process, in pages.
+#[cfg(target_os = "linux")]
+fn footprint() -> i64 {
+    let pages = std::fs::read_to_string("/proc/self/statm").unwrap();
+    let resident: i64 = pages.split_whitespace().nth(1).unwrap().parse().unwrap();
+    resident * unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as i64
 }
 
 fn filled(columns: usize, lines: usize) -> Screen {

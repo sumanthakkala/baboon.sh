@@ -92,7 +92,7 @@ impl Shell {
     /// A plain message over the window: what could not be done, in a sentence.
     pub fn say(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         self.sheet = Some(Sheet::Question(Question {
-            title: text.into(),
+            title: baboon_core::say::said(&text.into()),
             detail: String::new(),
             confirm: "OK".into(),
             destructive: false,
@@ -219,7 +219,12 @@ impl Shell {
                                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.clone()));
                                 shell.say(
                                     format!(
-                                        "Cursor is open on the folder; the command to continue the session is on your clipboard:\n{command}\n(Allow Accessibility access and the app will type it for you next time.)"
+                                        "Cursor is open on the folder; the command to continue the session is on your clipboard:\n{command}{}",
+                                        if baboon_core::platform::DRIVES_WINDOWS {
+                                            "\n(Allow Accessibility access and the app will type it for you next time.)"
+                                        } else {
+                                            ""
+                                        }
                                     ),
                                     cx,
                                 );

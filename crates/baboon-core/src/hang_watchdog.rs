@@ -107,6 +107,10 @@ pub fn sample_command(pid: u32, file: &Path) -> (String, Vec<String>) {
 /// Samples this process into `hangs/<stamp>.txt` and prunes old samples. The file's path, when
 /// the sampler could be run.
 pub fn sample(directory: &Path, stamp: &str) -> Option<PathBuf> {
+    // The sampler is macOS's; elsewhere the log's line is what there is.
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
     let _ = std::fs::create_dir_all(directory);
     let file = directory.join(format!("{stamp}.txt"));
     let (program, arguments) = sample_command(std::process::id(), &file);

@@ -524,13 +524,9 @@ fn face_bar(shell: &Shell, pane: &Pane, item: &LiveItem, width: f32, cx: &mut Co
             item.servers.iter().take(4).map(|server| super::sidebar::server_chip(palette, &format!("pane-{pane_id}"), server.port, cx)),
         )
         .when(width >= FACES_WIDE, |this| {
-            this.child(
-                div()
-                    .flex_none()
-                    .text_size(pt(12.0))
-                    .text_color(palette.secondary())
-                    .child(if item.origin == baboon_core::live::Origin::Baboon { "In Baboon.sh" } else { "Elsewhere on this Mac" }),
-            )
+            this.child(div().flex_none().text_size(pt(12.0)).text_color(palette.secondary()).child(baboon_core::say::said(
+                if item.origin == baboon_core::live::Origin::Baboon { "In Baboon.sh" } else { "Elsewhere on this Mac" },
+            )))
         })
 }
 

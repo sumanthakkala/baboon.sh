@@ -183,7 +183,10 @@ impl Terminal {
 
     /// Starts the login shell on a new pseudo-terminal.
     pub fn start(self: &Arc<Self>) -> Result<(), String> {
-        let shell = std::env::var("SHELL").ok().filter(|shell| !shell.is_empty()).unwrap_or_else(|| "/bin/zsh".into());
+        let shell = std::env::var("SHELL")
+            .ok()
+            .filter(|shell| !shell.is_empty())
+            .unwrap_or_else(|| if cfg!(target_os = "macos") { "/bin/zsh" } else { "/bin/bash" }.into());
         self.start_with(&shell, &shell_arguments(&shell, self.command.as_deref()), environment(std::env::vars()))
     }
 
@@ -194,7 +197,7 @@ impl Terminal {
         let mut window = libc::winsize { ws_row: size.1, ws_col: size.0, ws_xpixel: 0, ws_ypixel: 0 };
         let (mut master, mut slave) = (0, 0);
         // SAFETY: both descriptors are this frame's, and the size is a whole struct.
-        if unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &mut window) } != 0 {
+        if unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &raw mut window) } != 0 {
             return Err(format!("No terminal could be opened: {}", std::io::Error::last_os_error()));
         }
         // SAFETY: openpty handed over two open descriptors that nothing else owns.
@@ -660,7 +663,10 @@ mod tests {
         assert!(terminal.is_running() && terminal.shell_pid() > 0);
         wait("the prompt", Duration::from_secs(10), || text(&terminal).contains("ready> "));
         terminal.type_text("echo one-$((40+2)); pwd; tty", true);
-        wait("the answer", Duration::from_secs(10), || text(&terminal).contains("one-42") && text(&terminal).contains("/dev/ttys"));
+        wait("the answer", Duration::from_secs(10), || {
+            text(&terminal).contains("one-42")
+                && text(&terminal).contains(if cfg!(target_os = "macos") { "/dev/ttys" } else { "/dev/pts/" })
+        });
         let output = text(&terminal);
         assert!(output.contains(&folder.0), "the shell runs in the folder it was opened at: {output}");
         assert_eq!(terminal.live_cwd(), folder.0);

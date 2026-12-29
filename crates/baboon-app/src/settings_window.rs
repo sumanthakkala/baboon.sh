@@ -44,7 +44,22 @@ impl Render for SettingsRoot {
         }
         window.set_rem_size(px(16.0));
         let content = self.shell.update(cx, |shell, cx| content(shell, cx));
-        div().size_full().track_focus(&self.focus).child(content)
+        let palette = self.shell.read(cx).palette.clone();
+        let shell = self.shell.downgrade();
+        let bar = crate::frame::title_bar(&palette, &self.title, window, move |window, cx| {
+            let _ = shell.update(cx, |shell, cx| shell.run(Act::Settings(crate::settings::SettingsAct::Close), window, cx));
+        });
+        div()
+            .size_full()
+            .track_focus(&self.focus)
+            .relative()
+            .flex()
+            .flex_col()
+            .text_color(palette.text())
+            .when(crate::frame::OWN, |this| this.child(crate::backdrop::backdrop(&palette)))
+            .children(bar)
+            .child(div().flex_1().min_h_0().w_full().child(content))
+            .children(crate::frame::edges(&palette, false, window))
     }
 }
 
@@ -55,7 +70,7 @@ fn content(shell: &Shell, cx: &mut Context<Shell>) -> gpui::AnyElement {
         .id("settings-window")
         .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
             let keystroke = &event.keystroke;
-            if keystroke.modifiers.platform && keystroke.key == "w" {
+            if crate::keys::command(&keystroke.modifiers) && keystroke.key == "w" {
                 cx.stop_propagation();
                 this.run(Act::Settings(crate::settings::SettingsAct::Close), window, cx);
             }
@@ -104,6 +119,8 @@ impl Shell {
             kind: WindowKind::Normal,
             is_resizable: false,
             is_minimizable: true,
+            app_id: Some("sh.baboon.Baboon".into()),
+            window_decorations: crate::frame::OWN.then_some(gpui::WindowDecorations::Client),
             ..Default::default()
         };
         let opened = cx.open_window(options, move |window, cx| {

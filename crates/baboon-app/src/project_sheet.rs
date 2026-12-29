@@ -138,7 +138,7 @@ impl Shell {
                     prompt: Some("Use as Root".into()),
                 });
                 cx.spawn_in(window, async move |this, cx| {
-                    if let Ok(Ok(Some(paths))) = chosen.await {
+                    if let Some(paths) = crate::choose::paths(chosen.await, &this, cx) {
                         if let Some(path) = paths.into_iter().next() {
                             let root = path.to_string_lossy().into_owned();
                             let _ = this
@@ -298,7 +298,7 @@ pub fn overlay(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .font_family("Menlo")
+                                .font_family(crate::terminal::FONT)
                                 .text_size(pt(11.5))
                                 .text_color(if project.root_path.is_empty() { palette.secondary() } else { palette.text() })
                                 .child(if project.root_path.is_empty() { "Not chosen".to_string() } else { project.root_path.clone() }),

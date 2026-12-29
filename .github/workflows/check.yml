@@ -1,0 +1,84 @@
+# What a change has to pass, on both systems; and, for what reaches main, the Linux packages.
+# `make release` publishes those with the Mac's (scripts/publish-release.sh), so a release has
+# both or does not happen.
+name: Check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  macos:
+    name: macOS
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: git config --global user.name Builder && git config --global user.email builder@example.com
+      - run: rustup toolchain install stable --profile minimal -c clippy,rustfmt && rustup default stable
+      - run: make check
+
+  linux:
+    name: Ubuntu
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: ./scripts/linux-deps.sh
+      - run: git config --global user.name Builder && git config --global user.email builder@example.com
+      - run: rustup toolchain install stable --profile minimal -c clippy,rustfmt && rustup default stable
+      - run: ./scripts/fetch-fonts.sh
+      - run: make check
+
+  linux-packages:
+    name: Packages (${{ matrix.arch }})
+    if: github.event_name != 'pull_request'
+    needs: linux
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-22.04 }
+          - { arch: arm64, runner: ubuntu-22.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: ./scripts/linux-deps.sh
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: ./scripts/package-linux.sh release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  # The package as a new user meets it: a clean Ubuntu, one command, and a window.
+  linux-installs:
+    name: Installs on Ubuntu ${{ matrix.ubuntu }} (${{ matrix.arch }})
+    needs: linux-packages
+    strategy:
+      matrix:
+        ubuntu: ["22.04", "24.04"]
+        arch: [amd64, arm64]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: "linux-${{ matrix.arch }}", path: dist }
+      - run: docker run --rm -v "$PWD:/baboon:ro" "ubuntu:${{ matrix.ubuntu }}" /baboon/scripts/try-linux-package.sh

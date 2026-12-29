@@ -34,7 +34,7 @@ pub fn clear_stale(bundle: &Path, seen: &Path, trusted: bool, forget: impl FnOnc
     cleared
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
 

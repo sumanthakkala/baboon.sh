@@ -144,6 +144,12 @@ enum Launch {
 
 fn launcher(exe: &Path) -> Launch {
     let bundle = exe.parent().and_then(Path::parent).and_then(Path::parent);
+    // On Linux the app is a program beside this one, and needs a desktop to open on.
+    let app = exe.with_file_name("baboon-app");
+    let desktop = ["DISPLAY", "WAYLAND_DISPLAY"].iter().any(|name| std::env::var_os(name).is_some());
+    if cfg!(target_os = "linux") && desktop && app.is_file() {
+        return Launch::Server(app);
+    }
     match bundle {
         Some(bundle) if bundle.extension().is_some_and(|ext| ext == "app") => Launch::App(bundle.to_path_buf()),
         _ => Launch::Server(exe.with_file_name("baboond")),
@@ -316,7 +322,9 @@ fn status() {
             let yes_no = |key: &str, yes: &'static str, no: &'static str| if truthy(&info, key) { yes } else { no };
             println!("Baboon.sh {} is running (pid {})", s(&info, "version"), n(&info, "pid"));
             println!("socket        {path}");
-            println!("accessibility {}", yes_no("accessibility", "granted", "not granted (window toggling disabled)"));
+            if cfg!(target_os = "macos") {
+                println!("accessibility {}", yes_no("accessibility", "granted", "not granted (window toggling disabled)"));
+            }
             println!("linear        {}", yes_no("linear", "connected", "not connected"));
             println!("jira          {}", yes_no("jira", "connected", "not connected"));
         }

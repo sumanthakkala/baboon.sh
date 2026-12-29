@@ -136,9 +136,10 @@ impl FanWorker {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).revision
     }
 
-    /// Hands a request to the owner. The state says "busy" before this returns.
-    pub fn ask(&self, ask: Ask) {
-        {
+    /// Hands a request to the owner, and says how the state stands with it asked: "busy", even if
+    /// the helper has answered by the time the caller looks.
+    pub fn ask(&self, ask: Ask) -> FansState {
+        let asked = {
             let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             match &ask {
                 Ask::Refresh { .. } => state.probing = true,
@@ -157,10 +158,12 @@ impl FanWorker {
                 Ask::OpenApproval | Ask::Cooling(_) => {}
             }
             state.revision += 1;
-        }
+            state.clone()
+        };
         if let Some(asks) = &self.asks {
             let _ = asks.send(ask);
         }
+        asked
     }
 
     /// Stops the thread: fan control is shut down before the app is gone.
@@ -382,12 +385,10 @@ mod tests {
     fn a_click_reads_busy_at_once_and_settles_on_what_the_helper_decided() {
         let sent = Sent::default();
         let mut worker = worker(&sent, 40.0);
-        worker.ask(Ask::Refresh { force: true });
-        assert!(worker.state().probing, "before the thread has answered");
+        assert!(worker.ask(Ask::Refresh { force: true }).probing, "before the thread has answered");
         until(&worker, "the helper", |state| state.availability == Availability::Ready && !state.probing);
 
-        worker.ask(Ask::Apply(fan(1), 3000));
-        let at_once = worker.state();
+        let at_once = worker.ask(Ask::Apply(fan(1), 3000));
         assert!(at_once.busy && at_once.changing_fan == Some(1));
         let held = until(&worker, "the speed", |state| !state.busy);
         assert_eq!((held.manual_targets.get(&1), held.changing_fan, held.error.clone()), (Some(&3000), None, None));

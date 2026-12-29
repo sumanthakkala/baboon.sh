@@ -3,7 +3,7 @@
 <h1 align="center">Baboon.sh</h1>
 
 <p align="center"><b>Mental clarity while agents build.</b><br>
-An open-source agentic development environment for macOS. Native, fast, written in Rust.</p>
+An open-source agentic development environment for macOS and Linux. Native, fast, written in Rust.</p>
 
 <p align="center">
 <a href="https://github.com/sumanthakkala/baboon.sh/releases/latest">Download</a> ·
@@ -13,7 +13,7 @@ An open-source agentic development environment for macOS. Native, fast, written 
 </p>
 
 <p align="center"><a href="https://sumanthakkala.github.io/baboon.sh/demo.mp4"><img src="docs/images/demo.webp" width="860" alt="A pod being made, then opened in Baboon.sh. Click to watch the one-minute demo with sound."></a><br>
-<sub>Click to watch the whole demo, with sound. 51 seconds.</sub></p>
+<sub>Click to watch the whole demo, with sound. 52 seconds.</sub></p>
 
 ## Why
 
@@ -45,13 +45,14 @@ stay as they were.
 The more agents can do by themselves, the more a developer's job becomes deciding, reviewing and
 steering several pieces of work at once. That needs a place made for it: one that is
 
-- **Yours.** Open source, with no account and no telemetry. Your code stays in your folders, and
-  you use the agents and plans you already have.
+- **Yours.** Open source, with no account and no telemetry. Your code stays in your folders, and you
+  use the agents and plans you already have.
 - **Not tied to one agent.** Claude Code, Codex, Droid and Crush run side by side, as their normal
   interactive CLIs.
 - **Open to agents too.** Over MCP and the command line, an agent can make a pod, look at what is
   running and clean up after itself.
-- **Fast.** A native window drawn on the GPU, not a web page, and it never waits on git or the network.
+- **Fast.** A native window drawn on the GPU, not a web page, and it never waits on git or the
+  network.
 
 It does this today. If it is how you want to work, [install it](#install), star it so others find
 it, or [help build it](CONTRIBUTING.md).
@@ -70,7 +71,7 @@ it, or [help build it](CONTRIBUTING.md).
 - **Changes and history.** Stage, discard and commit. An installed agent can write the commit
   message. The commit graph shows each commit's files and diffs.
 - **Files.** A file tree and a native editor with folding, find and replace, and a Markdown preview.
-- **Terminals and processes.** Real terminals inside the app, or in one of nine terminal apps.
+- **Terminals and processes.** Real terminals inside the app, or in the terminal app you use.
   Servers and shells are listed per worktree, with their ports.
 - **Lock files.** An agent can mark a worktree as taken with a `.agent-ownership.pid.lock` file.
   The app shows it, and the CLI and MCP server refuse to delete that pod. The MCP tool
@@ -95,17 +96,36 @@ it, or [help build it](CONTRIBUTING.md).
   docked over a page, encrypted backup and restore, a command palette, a menu bar panel, themes
   and pets.
 
+## macOS and Linux
+
+One source, one version, and every release is for both. On Linux these are missing, and their
+buttons and settings are not shown:
+
+- moving and docking other apps' windows (Cursor and terminals still open from a pod)
+- fan control, and the readings that depend on a computer's own parts: graphics load, temperatures
+  and batteries
+- Keep Awake
+- the menu bar panel
+- encrypted backup to a drive
+- updating from inside the app: it says when there is a new version, and the install command
+  updates it
+
+Keys are the ones Linux uses: where the Mac has ⌘P, Linux has Ctrl+P. Keyboard Shortcuts, in
+the menu, lists them.
+
 ## Limits
 
-- macOS 14 or later only.
-- It is signed with its own certificate and not notarized by Apple, so the first launch of a copy
-  downloaded with a browser needs "Open Anyway" once.
+- macOS 14 or later, or Linux with glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36). It is
+  tested on Ubuntu 22.04 and 24.04. There is no Windows version.
+- On Linux it needs a graphics driver with Vulkan.
+- On a Mac it is signed with its own certificate and not notarized by Apple, so the first launch of
+  a copy downloaded with a browser needs "Open Anyway" once.
 - A copy you build yourself is signed ad-hoc, and macOS asks for the Accessibility permission again
   after each rebuild. `make cert` creates a local certificate that avoids this.
 - Fan control needs a build signed with a certificate.
 - Linear, Jira and deploys are tested against stand-in servers, not the live services.
-- Deploys are found by workflow name. The name must say that it deploys and where, such as
-  "Deploy Web PROD" or "CD — API (staging)".
+- Deploys are found by workflow name. The name must say that it deploys and where, such as "Deploy
+  Web PROD" or "CD — API (staging)".
 - Pull requests cannot be merged from the app.
 - Droid's logs have no token counts. Crush's have cost but no tokens.
 - Routines run only while the app is open.
@@ -113,16 +133,25 @@ it, or [help build it](CONTRIBUTING.md).
 
 ## Install
 
-You need macOS 14 or later, on Apple silicon or Intel, and git.
+You need git, and macOS 14 or later (Apple silicon or Intel) or Linux (x86_64 or arm64).
 
-**From Terminal.** This downloads the latest release, checks it and puts it in Applications, with
-no dialogs:
+**From a terminal.** This downloads the latest release, checks it and installs it. On Ubuntu and
+Debian it installs a package and asks for your password; on other Linux systems it installs into
+`~/.local`. Run it again to update on Linux. If a library is missing it names it: Fedora 45 needs
+`sudo dnf install openssl3-libs` first.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/sumanthakkala/baboon.sh/main/scripts/install.sh | sh
 ```
 
-**From the disk image.** Download it from the
+**From the package, on Ubuntu or Debian.** Download the `.deb` for your machine from the
+[latest release](https://github.com/sumanthakkala/baboon.sh/releases/latest), then:
+
+```sh
+sudo apt install ./baboon_*.deb
+```
+
+**From the disk image, on a Mac.** Download it from the
 [latest release](https://github.com/sumanthakkala/baboon.sh/releases/latest), drag Baboon.sh into
 Applications and open it. macOS stops it the first time, because the app is signed but not
 registered with Apple:
@@ -132,7 +161,8 @@ registered with Apple:
 
 This is once per Mac. Updates install from inside the app.
 
-**From source.** You need Xcode's command line tools and Rust through [rustup](https://rustup.rs).
+**From source.** On Linux, see [Building on Linux](docs/BUILDING-LINUX.md). On a Mac you need
+Xcode's command line tools and Rust through [rustup](https://rustup.rs).
 
 ```sh
 xcode-select --install
@@ -146,13 +176,14 @@ make install
 The first build takes several minutes. To try it without installing, use `make dev`: it runs a
 separate copy with its own data.
 
-Then create a project by choosing the folder that holds your repositories. Accessibility is needed
-only to manage Cursor windows and dock other apps. GitHub features use your `gh` sign-in or a token
-you paste in Settings.
+Then create a project by choosing the folder that holds your repositories. On a Mac, Accessibility
+is needed only to manage Cursor windows and dock other apps. GitHub features use your `gh` sign-in
+or a token you paste in Settings.
 
 ## Command line
 
-`make cli-link` puts `baboon` on your `PATH`. It talks to the running app, and starts it if needed.
+On a Mac `make cli-link` puts `baboon` on your `PATH`; on Linux the package has done it. It talks to
+the running app, and starts it if needed.
 
 ```sh
 baboon project add ~/Projects/acme
@@ -175,6 +206,8 @@ claude mcp add -s user baboon-sh -- /Applications/Baboon.sh.app/Contents/MacOS/b
 codex mcp add baboon-sh -- /Applications/Baboon.sh.app/Contents/MacOS/baboon mcp
 ```
 
+On Linux the command is `/usr/bin/baboon mcp`.
+
 `baboon tools` prints their definitions. `delete_pod` removes worktrees and any uncommitted work
 in them, so give agents access with that in mind.
 
@@ -182,7 +215,7 @@ in them, so give agents access with that in mind.
 
 There is no account, no telemetry and no Baboon.sh server.
 
-**What it reads on your Mac**
+**What it reads on your computer**
 
 - Your repositories and worktrees.
 - Agent logs: `~/.claude`, `~/.codex`, `~/.factory`, and Crush's databases.
@@ -190,8 +223,9 @@ There is no account, no telemetry and no Baboon.sh server.
 - Window titles, if you allow Accessibility.
 - Claude Code's stored sign-in, to ask for your plan limits (see below).
 
-Its data is in `~/Library/Application Support/Baboon.sh Rust`. Tokens you paste go in your login
-keychain. The CLI uses a socket that only your user can open.
+Its data is in `~/Library/Application Support/Baboon.sh Rust`, or `~/.local/share/baboon` on Linux.
+Tokens you paste go in your login keychain, or your desktop's keyring. The CLI uses a socket that
+only your user can open.
 
 **What it contacts**
 
@@ -202,7 +236,7 @@ keychain. The CLI uses a socket that only your user can open.
 | Linear or Jira | Only when connected |
 | `api.anthropic.com` | Claude plan limits for Silicon Burn, using Claude Code's sign-in. **On by default**; turn it off in Settings → Silicon Burn |
 | `api.open-meteo.com` | Weather on the Pulse Deck, while that page shows |
-| Apple | The network speed test, when you run it |
+| Apple, or `speed.cloudflare.com` on Linux | The network speed test, when you run it |
 
 The agents contact their own providers, as they do in any terminal. When you start an agent review
 of someone else's pull request, the app posts a comment there
@@ -212,7 +246,8 @@ Building the app also downloads crates from crates.io and file icons from npm.
 
 ## How it is built
 
-Rust, with [GPUI](https://www.gpui.rs) for the window and a little Objective-C and C for macOS.
+Rust, with [GPUI](https://www.gpui.rs) for the window and a little Objective-C and C for macOS. What
+differs between the systems sits behind the same names, in each crate's `macos` and `linux` folders.
 
 | Crate | What it holds |
 | --- | --- |

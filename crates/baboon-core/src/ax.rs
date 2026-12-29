@@ -478,16 +478,11 @@ impl Desktop for Ax {
     }
 
     fn run(&self, program: &str, args: &[&str]) -> Result<bool, String> {
-        crate::shell::run(program, args, None, Duration::from_secs(30)).map(|result| result.ok()).map_err(|error| error.to_string())
+        crate::platform::launch(program, args)
     }
 
     fn copy(&self, text: &str) {
-        use std::io::Write;
-        let Ok(mut child) = std::process::Command::new("/usr/bin/pbcopy").stdin(std::process::Stdio::piped()).spawn() else { return };
-        if let Some(mut input) = child.stdin.take() {
-            let _ = input.write_all(text.as_bytes());
-        }
-        let _ = child.wait();
+        crate::platform::copy(text);
     }
 
     fn pause(&self, milliseconds: u64) {

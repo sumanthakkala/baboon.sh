@@ -41,6 +41,9 @@ pub struct Inventory {
     /// Git Ops' count of review requests not looked at, beside its title.
     pub tab_badge: Option<usize>,
     pub has_filter: bool,
+    /// The filter is typed in or holding words: its field shows at every density, and what gives
+    /// way for it is the rest of the bar.
+    pub filter_open: bool,
     /// The terminal button, there with a project.
     pub has_terminal: bool,
     /// The Activity button, while an operation is listed. Never folded.
@@ -85,9 +88,14 @@ pub struct Layout {
     pub clocks: usize,
 }
 
-/// The room the window's own close, minimize and zoom buttons take, in pixels the zoom does
-/// not scale.
-pub const TRAFFIC_LIGHTS: f32 = 78.0;
+/// The room at the bar's start, in pixels the zoom does not scale: the window's own close,
+/// minimize and zoom buttons on a Mac, the edge alone on Linux.
+pub const TRAFFIC_LIGHTS: f32 = if cfg!(target_os = "macos") { 78.0 } else { 10.0 };
+/// One of the window's buttons where the app draws them, and the room they take at the bar's end.
+pub const WINDOW_BUTTON: f32 = 38.0;
+pub const WINDOW_BUTTONS: f32 = if cfg!(target_os = "macos") { 0.0 } else { 3.0 * WINDOW_BUTTON };
+/// The filter's field where the bar folds it to a glyph, while it is in use.
+pub const FILTER_OPEN: f32 = 120.0;
 /// A little for what rounding adds; folding early is fine, overlapping is not.
 const SLACK: f32 = 1.02;
 /// The bar's padding at its right edge, the gap between its three groups, between the right-hand
@@ -185,6 +193,10 @@ impl Layout {
         // The project: its glyph, its name, the chevron, inside the capsule's padding.
         let project = (11.0 + 13.0 + 6.0 + text(&content.project_name, 13.0) + 6.0 + 10.0 + 11.0).min(240.0);
         let mut leading = inset + project + GROUP_GAP;
+        // The menus' button, where there is no menu bar.
+        if !cfg!(target_os = "macos") {
+            leading += icon_button(16.0) + CLOCK_GAP;
+        }
         let clocks = &content.clocks[..content.clocks.len().min(self.clock_limit())];
         if !clocks.is_empty() {
             leading += CLOCK_GAP + clocks.iter().sum::<f32>() + STRIP;
@@ -205,7 +217,8 @@ impl Layout {
             items.push(STRIP + content.stats[..shown].iter().sum::<f32>() + left_out);
         }
         if content.has_filter {
-            items.push(self.filter_width().unwrap_or(icon_button(15.0)));
+            let folded = if content.filter_open { FILTER_OPEN } else { icon_button(15.0) };
+            items.push(self.filter_width().unwrap_or(folded));
         }
         items.push(9.0 + 12.5 + 5.0 + text(&content.zoom_percent, 12.5) + 9.0);
         if content.has_activity {
@@ -216,11 +229,17 @@ impl Layout {
         if self.folds_buttons() {
             items.push(icon_button(16.0));
         } else {
-            items.push(icon_button(CUP));
+            if crate::platform::KEEPS_AWAKE {
+                items.push(icon_button(CUP));
+            }
             let buttons = if content.has_terminal { 4 } else { 3 };
             items.extend(std::iter::repeat_n(icon_button(16.0), buttons));
         }
-        let trailing = EDGE + items.iter().sum::<f32>() + items.len().saturating_sub(1) as f32 * ITEM_GAP + GROUP_GAP;
+        let trailing = EDGE
+            + WINDOW_BUTTONS / zoom.max(0.1) as f32
+            + items.iter().sum::<f32>()
+            + items.len().saturating_sub(1) as f32 * ITEM_GAP
+            + GROUP_GAP;
         Needs { leading: leading * SLACK, principal: principal * SLACK, trailing: trailing * SLACK }
     }
 
@@ -267,6 +286,9 @@ impl Layout {
     }
 }
 
+/// The narrowest window the bar fits in: wider where it also holds the window's own buttons.
+pub const SMALLEST_WINDOW: f32 = if cfg!(target_os = "macos") { 720.0 } else { 880.0 };
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,12 +308,13 @@ mod tests {
             top_bar_apps: 0,
             tab_badge: None,
             has_filter: true,
+            filter_open: false,
             has_terminal: true,
             has_activity: true,
             zoom_percent: "100%".into(),
         };
-        let layout = Layout::resolve(720.0, 1.0, &content);
-        assert!(layout.fits(720.0, 1.0, &content), "{layout:?} {:?}", layout.needs(1.0, &content));
+        let layout = Layout::resolve(SMALLEST_WINDOW, 1.0, &content);
+        assert!(layout.fits(SMALLEST_WINDOW, 1.0, &content), "{layout:?} {:?}", layout.needs(1.0, &content));
     }
 
     fn sample() -> Inventory {
@@ -303,6 +326,7 @@ mod tests {
             top_bar_apps: 0,
             tab_badge: None,
             has_filter: true,
+            filter_open: false,
             has_terminal: true,
             has_activity: false,
             zoom_percent: "100%".into(),
@@ -358,8 +382,13 @@ mod tests {
     fn every_page_is_named_in_a_laptops_window() {
         let mut content = sample();
         content.project_name = "Acme".into();
-        content.tab_titles = crate::window::MainView::ALL.iter().map(|view| view.title().to_string()).collect();
-        for (width, density) in [(1400.0, Density::Close), (1512.0, Density::Snug), (1728.0, Density::Snug)] {
+        let pages = crate::window::MainView::ALL
+            .iter()
+            .filter(|view| crate::platform::DRIVES_WINDOWS || **view != crate::window::MainView::DockedApps);
+        content.tab_titles = pages.map(|view| view.title().to_string()).collect();
+        // The window's own buttons are in the bar on Linux, and the Docked Apps tab is not.
+        let at = if cfg!(target_os = "macos") { [1400.0, 1512.0, 1728.0] } else { [1440.0, 1600.0, 1728.0] };
+        for (width, density) in at.into_iter().zip([Density::Close, Density::Snug, Density::Snug]) {
             let layout = Layout::resolve(width, 1.0, &content);
             assert_eq!(layout.density, density, "at {width}");
             assert!(!layout.folds() && layout.folds_buttons() && layout.fits(width, 1.0, &content));

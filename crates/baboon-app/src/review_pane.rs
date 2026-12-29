@@ -104,14 +104,15 @@ impl Shell {
                 now.write_into(review);
             }
         }
+        let asked_at = self.settings_changed();
         self.ask_then(
             cx,
             move |api| {
                 api.engine.update_review_settings(|settings| change(settings));
                 api.engine.state.extra.get("settings").cloned().unwrap_or_else(|| json!({}))
             },
-            |shell, values, cx| {
-                shell.settings.values = values;
+            move |shell, values, cx| {
+                shell.settings_answered(asked_at, values);
                 cx.notify();
             },
         );
@@ -305,17 +306,20 @@ impl Shell {
                 cx,
             ),
             // A loop is the engine's to end: it may be mid-run.
-            ReviewPaneAct::StopLoop(id) => self.ask_then(
-                cx,
-                move |api| {
-                    api.engine.stop_review_loop(&id);
-                    api.engine.state.extra.get("settings").cloned().unwrap_or_else(|| json!({}))
-                },
-                |shell, values, cx| {
-                    shell.settings.values = values;
-                    cx.notify();
-                },
-            ),
+            ReviewPaneAct::StopLoop(id) => {
+                let asked_at = self.settings_changes();
+                self.ask_then(
+                    cx,
+                    move |api| {
+                        api.engine.stop_review_loop(&id);
+                        api.engine.state.extra.get("settings").cloned().unwrap_or_else(|| json!({}))
+                    },
+                    move |shell, values, cx| {
+                        shell.settings_answered(asked_at, values);
+                        cx.notify();
+                    },
+                )
+            }
             ReviewPaneAct::ForgetLoop(id) => {
                 self.change_review(move |settings| settings.loops.retain(|one| one.id != id || one.is_active()), cx)
             }

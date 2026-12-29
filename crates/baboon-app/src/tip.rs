@@ -9,6 +9,12 @@ use std::time::Duration;
 /// How long the pointer rests before a tooltip shows.
 pub const DELAY: Duration = Duration::from_millis(350);
 
+/// Whether a menu is open. A tooltip that comes up then would lie over it.
+#[derive(Default)]
+pub struct UnderMenu(pub bool);
+
+impl gpui::Global for UnderMenu {}
+
 /// The little card: its lines, and the colours of the theme it was made under.
 pub struct Tip {
     text: SharedString,
@@ -19,7 +25,10 @@ pub struct Tip {
 }
 
 impl Render for Tip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if cx.try_global::<UnderMenu>().is_some_and(|menu| menu.0) {
+            return div();
+        }
         // The first line says what the thing is; the lines after it are detail.
         let mut card = div()
             .flex()
@@ -52,7 +61,7 @@ impl Render for Tip {
 
 /// What builds the tooltip when the pointer has rested.
 pub fn builder(palette: &Palette, text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    let text: SharedString = text.into();
+    let text: SharedString = baboon_core::say::said(&text.into()).into();
     let ground = if palette.dark { crate::theme::hex(0x2C2C30) } else { crate::theme::hex(0xFFFFFF) };
     let (edge, ink, quiet) = (palette.primary(0.16), palette.text(), palette.secondary());
     move |_, cx| cx.new(|_| Tip { text: text.clone(), ground, edge, ink, quiet }).into()

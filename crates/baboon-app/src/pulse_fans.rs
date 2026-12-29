@@ -94,10 +94,12 @@ impl Shell {
         }
         if worker.revision() != card.state.revision {
             card.state = worker.state();
-            if !card.state.busy {
-                // Whatever the helper decided is the truth from here.
-                card.pending.clear();
-            }
+            cx.notify();
+        }
+        // Whatever the helper decided is the truth from here. Its answer may have come with the
+        // click itself, so this does not wait for another change.
+        if !card.state.busy && !card.pending.is_empty() {
+            card.pending.clear();
             cx.notify();
         }
     }
@@ -127,14 +129,14 @@ impl Shell {
             other => {
                 let card = &mut self.pulse.fan_card;
                 let Some(worker) = &card.worker else { return };
-                match other {
+                let asked = match other {
                     FanAct::Enable => worker.ask(Ask::Enable),
                     FanAct::OpenApproval => worker.ask(Ask::OpenApproval),
                     FanAct::Check => worker.ask(Ask::Refresh { force: true }),
                     FanAct::AllAuto => worker.ask(Ask::Automatic(None)),
                     FanAct::Remove => {
                         card.panel = false;
-                        worker.ask(Ask::Disable);
+                        worker.ask(Ask::Disable)
                     }
                     FanAct::Manual { fan, on } => {
                         let Some(found) = find(fan) else { return };
@@ -143,25 +145,25 @@ impl Shell {
                         if on {
                             let rpm = clamped(&found, found.rpm.or(found.minimum).unwrap_or(0.0));
                             card.drafts.insert(fan, rpm);
-                            worker.ask(Ask::Apply(found, rpm));
+                            worker.ask(Ask::Apply(found, rpm))
                         } else {
-                            worker.ask(Ask::Automatic(Some(fan)));
+                            worker.ask(Ask::Automatic(Some(fan)))
                         }
                     }
                     FanAct::Set(fan) => {
                         let Some(found) = find(fan) else { return };
                         let rpm = card.drafts.get(&fan).copied().unwrap_or_else(|| clamped(&found, found.rpm.unwrap_or(0.0)));
-                        worker.ask(Ask::Apply(found, rpm));
+                        worker.ask(Ask::Apply(found, rpm))
                     }
                     FanAct::Maximum(fan) => {
                         let Some(found) = find(fan) else { return };
                         let rpm = clamped(&found, f64::INFINITY);
                         card.drafts.insert(fan, rpm);
-                        worker.ask(Ask::Apply(found, rpm));
+                        worker.ask(Ask::Apply(found, rpm))
                     }
-                    _ => {}
-                }
-                card.state = worker.state();
+                    _ => return,
+                };
+                card.state = asked;
             }
         }
         cx.notify();
@@ -171,7 +173,7 @@ impl Shell {
 // MARK: Drawing
 
 fn note(palette: &Palette, text: impl Into<SharedString>) -> Div {
-    div().text_size(pt(11.5)).text_color(palette.secondary()).child(text.into())
+    div().text_size(pt(11.5)).text_color(palette.secondary()).child(baboon_core::say::said(&text.into()))
 }
 
 fn press(act: FanAct, cx: &mut Context<Shell>) -> crate::sheets::Clicked {

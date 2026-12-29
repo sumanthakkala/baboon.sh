@@ -31,14 +31,14 @@ pub fn sound_file(name: &str, tone: Tone) -> Option<std::path::PathBuf> {
     if !baboon_core::attention::SOUND_NAMES.contains(&name) {
         return None;
     }
-    Some(std::path::PathBuf::from(format!("/System/Library/Sounds/{name}.aiff")))
+    Some(baboon_core::attention::system_sound(name))
 }
 
 /// Plays a sound without waiting for it. Only the app itself calls this: a test hears nothing.
 fn play(name: String, tone: Tone) {
     let _ = std::thread::Builder::new().name("sh.baboon.app.bell".into()).spawn(move || {
         if let Some(file) = sound_file(&name, tone).filter(|file| file.is_file()) {
-            let _ = std::process::Command::new("/usr/bin/afplay").arg(file).status();
+            baboon_core::platform::play(&file);
         }
     });
 }

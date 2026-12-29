@@ -19,14 +19,14 @@ use baboon_core::pods_page::PodKind;
 use baboon_core::process::Provider;
 use baboon_core::window::MainView;
 use baboon_server::api::PaletteExtras;
-use gpui::{actions, div, prelude::*, AnyElement, App, Context, Div, Entity, FontWeight, KeyBinding, SharedString, Subscription, Window};
+use gpui::{actions, div, prelude::*, AnyElement, App, Context, Div, Entity, FontWeight, SharedString, Subscription, Window};
 
 actions!(jump, [Up, Down]);
 
 const CONTEXT: &str = "Jump";
 
 pub fn bind(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("up", Up, Some(CONTEXT)), KeyBinding::new("down", Down, Some(CONTEXT))]);
+    cx.bind_keys([crate::keys::on("up", Up, Some(CONTEXT)), crate::keys::on("down", Down, Some(CONTEXT))].into_iter().flatten());
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -227,7 +227,7 @@ impl Shell {
                 .map(|theme| palette::ThemeEntry {
                     id: theme.id.to_string(),
                     name: theme.name.to_string(),
-                    tagline: theme.tagline.to_string(),
+                    tagline: baboon_core::say::said(theme.tagline),
                     light: theme.scheme == Some(baboon_core::themes::Scheme::Light),
                     favourite: snapshot.favorite_themes.iter().any(|id| id == theme.id),
                 })
@@ -552,6 +552,7 @@ fn mark(shell: &Shell, shown: &Icon) -> Div {
 }
 
 fn keycap(palette: &Palette, text: &str) -> Div {
+    let text = &baboon_core::say::said(text);
     div()
         .flex_none()
         .px(pt(6.0))

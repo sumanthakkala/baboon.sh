@@ -107,9 +107,18 @@ impl Shell {
             self.settings.values = json!({});
         }
         self.settings.values["commitMessagePrompt"] = json!(text);
-        self.ask(move |api| {
-            api.engine.set_setting(&["commitMessagePrompt"], json!(text));
-        });
+        let asked_at = self.settings_changed();
+        self.ask_then(
+            cx,
+            move |api| {
+                api.engine.set_setting(&["commitMessagePrompt"], json!(text));
+                api.engine.state.extra.get("settings").cloned().unwrap_or_else(|| json!({}))
+            },
+            move |shell, values, cx| {
+                shell.settings_answered(asked_at, values);
+                cx.notify();
+            },
+        );
         cx.notify();
     }
 

@@ -15,9 +15,107 @@ use serde_json::json;
 use std::sync::Arc;
 use uuid::Uuid;
 
+#[cfg(target_os = "macos")]
+fn text_system() -> Arc<gpui_platform_apple::AppleTextSystem> {
+    Arc::new(gpui_platform_apple::AppleTextSystem::new())
+}
+
+/// The fonts the package ships, and no others: a page measures the same on every machine.
+#[cfg(target_os = "linux")]
+fn text_system() -> Arc<InItsOwnWords> {
+    use gpui::PlatformTextSystem;
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/fonts");
+    let files = std::fs::read_dir(&folder).expect("scripts/fetch-fonts.sh has been run").flatten().map(|entry| entry.path());
+    let fonts = files.filter(|path| path.extension().is_some_and(|kind| kind == "ttf")).map(|path| std::fs::read(path).unwrap().into());
+    let text = gpui_renderer_wgpu::CosmicTextSystem::new_without_system_fonts("IBM Plex Sans");
+    text.add_fonts(fonts.collect()).unwrap();
+    Arc::new(InItsOwnWords(text))
+}
+
+/// The marks Claude Code, Codex and the rest print, in the typeface terminals are drawn in: a system
+/// may have no font for them, and an empty box on every line reads as broken.
+#[cfg(target_os = "linux")]
+#[test]
+fn every_mark_an_agent_prints_has_a_glyph() {
+    use gpui::PlatformTextSystem;
+    let text = text_system();
+    let font_id = text.font_id(&gpui::font(baboon_app::terminal::FONT)).unwrap();
+    let marks = "⎿⏺⏵⏸⏹✻✢✳✶✽·●○◐◯⠋╭│└├─█▌▐▛▜▘▝❯↵…→✓✔✗✘☐☑☒⚠⚡⎯⏎◼◻▪⬢⏱≈";
+    let missing: String = marks
+        .chars()
+        .filter(|mark| {
+            let one = mark.to_string();
+            let line = text.layout_line(&one, gpui::px(13.0), &[gpui::FontRun { len: one.len(), font_id }]);
+            !line.runs.iter().flat_map(|run| &run.glyphs).any(|glyph| glyph.id.0 != 0)
+        })
+        .collect();
+    assert_eq!(missing, "", "drawn as empty boxes");
+}
+
+/// The text system, listening to what every page writes: a Mac's names and keys have no place
+/// on Linux (`baboon_core::say`), and a test that draws one fails.
+#[cfg(target_os = "linux")]
+struct InItsOwnWords(gpui_renderer_wgpu::CosmicTextSystem);
+
+#[cfg(target_os = "linux")]
+impl InItsOwnWords {
+    fn listen(text: &str) {
+        let word = |word: &str| text.split(|c: char| !c.is_alphanumeric()).any(|one| one == word);
+        let foreign = text.contains(['⌘', '⌥', '⌃', '⇧']) || ["Mac", "Macs", "macOS", "Finder", "Keychain"].into_iter().any(word);
+        assert!(!foreign, "said on Linux: {text:?}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl gpui::PlatformTextSystem for InItsOwnWords {
+    fn add_fonts(&self, fonts: Vec<std::borrow::Cow<'static, [u8]>>) -> anyhow::Result<()> {
+        self.0.add_fonts(fonts)
+    }
+    fn all_font_names(&self) -> Vec<String> {
+        self.0.all_font_names()
+    }
+    fn font_id(&self, font: &gpui::Font) -> anyhow::Result<gpui::FontId> {
+        self.0.font_id(font)
+    }
+    fn font_metrics(&self, font: gpui::FontId) -> gpui::FontMetrics {
+        self.0.font_metrics(font)
+    }
+    fn typographic_bounds(&self, font: gpui::FontId, glyph: gpui::GlyphId) -> anyhow::Result<gpui::Bounds<f32>> {
+        self.0.typographic_bounds(font, glyph)
+    }
+    fn advance(&self, font: gpui::FontId, glyph: gpui::GlyphId) -> anyhow::Result<gpui::Size<f32>> {
+        self.0.advance(font, glyph)
+    }
+    fn glyph_for_char(&self, font: gpui::FontId, character: char) -> Option<gpui::GlyphId> {
+        self.0.glyph_for_char(font, character)
+    }
+    fn glyph_raster_bounds(&self, params: &gpui::RenderGlyphParams) -> anyhow::Result<gpui::Bounds<gpui::DevicePixels>> {
+        self.0.glyph_raster_bounds(params)
+    }
+    fn rasterize_glyph(
+        &self,
+        params: &gpui::RenderGlyphParams,
+        bounds: gpui::Bounds<gpui::DevicePixels>,
+    ) -> anyhow::Result<(gpui::Size<gpui::DevicePixels>, Vec<u8>)> {
+        self.0.rasterize_glyph(params, bounds)
+    }
+    fn layout_line(&self, text: &str, size: gpui::Pixels, runs: &[gpui::FontRun]) -> gpui::LineLayout {
+        Self::listen(text);
+        self.0.layout_line(text, size, runs)
+    }
+    fn recommended_rendering_mode(&self, font: gpui::FontId, size: gpui::Pixels) -> gpui::TextRenderingMode {
+        self.0.recommended_rendering_mode(font, size)
+    }
+}
+
 fn context() -> HeadlessAppContext {
-    let text = Arc::new(gpui_platform_apple::AppleTextSystem::new());
+    let text = text_system();
     HeadlessAppContext::with_platform(text, Arc::new(baboon_app::icons::Assets), gpui_platform::current_headless_renderer)
+}
+
+/// Quitting's question about one file typed in and not saved.
+fn leaving(path: &str) -> baboon_app::app_menu::Leaving {
+    baboon_app::app_menu::Leaving { unsaved: vec![path.to_string()], running: 0 }
 }
 
 fn out(name: &str) -> std::path::PathBuf {
@@ -208,12 +306,27 @@ impl Driven {
         driven
     }
 
-    /// Reads the engine behind a live window, once the window has nothing left to do.
-    fn ask<R>(&mut self, read: impl FnOnce(&mut baboon_server::api::Api) -> R) -> R {
+    /// Waits until everything asked of the engine so far is done. A settle does not wait for the
+    /// engine's thread, and on a slow machine that is where a change still is.
+    fn drain(&mut self) {
         self.settle();
+        let store = self.window.update(&mut self.cx, |shell, _, _| shell.store.clone()).unwrap();
+        store.expect("a live window").drain(std::time::Duration::from_secs(45));
+        self.settle();
+    }
+
+    /// Reads the engine behind a live window, once neither has anything left to do.
+    fn ask<R>(&mut self, read: impl FnOnce(&mut baboon_server::api::Api) -> R) -> R {
+        self.drain();
         let engine = self.engine.clone().expect("a live window");
         let mut api = engine.lock().unwrap();
         read(&mut api)
+    }
+
+    /// The state file once everything asked of the engine so far is done.
+    fn state_file(&mut self, base: &std::path::Path) -> serde_json::Value {
+        self.drain();
+        serde_json::from_slice(&std::fs::read(base.join("home/state.json")).unwrap()).unwrap()
     }
 
     /// Changes the window's view with the app at hand, for what a test sets up after opening.
@@ -275,7 +388,9 @@ impl Driven {
     fn keys(&mut self, keystrokes: &str) {
         let keystrokes = keystrokes.to_string();
         for keystroke in keystrokes.split(' ') {
-            let keystroke = gpui::Keystroke::parse(Box::leak(keystroke.to_string().into_boxed_str())).unwrap();
+            // Written as a Mac's; pressed as this system has them.
+            let Some(keystroke) = baboon_core::say::binding(keystroke) else { continue };
+            let keystroke = gpui::Keystroke::parse(Box::leak(keystroke.into_boxed_str())).unwrap();
             self.cx.update_window(self.window.into(), |_, window, cx| window.dispatch_keystroke(keystroke, cx)).unwrap();
             self.settle();
         }
@@ -372,6 +487,7 @@ impl Driven {
     }
 
     /// A press that is also the click bringing an inactive window forward.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     fn first_click(&mut self, x: f32, y: f32) {
         self.press_with(x, y, gpui::MouseButton::Left, true);
     }
@@ -916,6 +1032,7 @@ fn a_test_notification_is_sent_from_settings() {
 
 /// Without Accessibility the Pods page says so, and Reset & Grant Again runs the reset off the
 /// window's thread, never twice at once. Under test the reset is a counter.
+#[cfg(target_os = "macos")]
 #[test]
 fn the_accessibility_banner_resets_an_older_builds_grant_once_per_click() {
     let mut snapshot = badged("cursor-dark");
@@ -1196,6 +1313,7 @@ fn an_agent_that_finished_is_marked_until_its_page_is_looked_at() {
     assert!(baboon_app::pods::tile_help(false, false, true).starts_with("Click to choose"));
     // A sound's name is one of the list, never a path.
     assert_eq!(baboon_app::alerts::sound_file("../../etc/passwd", baboon_core::attention::Tone::Finished), None);
+    #[cfg(target_os = "macos")]
     assert_eq!(
         baboon_app::alerts::sound_file("Glass", baboon_core::attention::Tone::Stopped),
         Some(std::path::PathBuf::from("/System/Library/Sounds/Glass.aiff"))
@@ -1770,7 +1888,8 @@ fn the_file_tree_opens_folders_and_a_file_shows_as_source_or_as_a_page() {
     let untouched = text_of(&mut window);
     let count = |text: &str, word: &str| baboon_core::find::matches(text, word, 10_000).len();
     assert_eq!((count(&untouched, "step_11"), count(&untouched, "stage_11")), (11, 0));
-    window.keys("cmd-up alt-cmd-f");
+    window.keys("cmd-up");
+    window.keys(if cfg!(target_os = "macos") { "alt-cmd-f" } else { "ctrl-h" });
     window.type_text("step_11");
     let at = source.clone();
     let field = window.update(move |shell, cx| {
@@ -2263,10 +2382,12 @@ fn a_conversation_reads_as_turns_with_steps_that_open_and_goes_on_as_the_log_gro
     let turns: Vec<String> = window.update(move |shell, _| shell.talks[&at].read.turns.iter().map(|turn| turn.id.clone()).collect());
     let focus = window.update(|shell, cx| gpui::Focusable::focus_handle(shell, cx));
     window.focus(&focus);
+    let (up, down) = if cfg!(target_os = "macos") { ("cmd-up", "cmd-down") } else { ("ctrl-shift-up", "ctrl-shift-down") };
     assert_eq!(selected(&mut window), None);
-    window.keys("cmd-up");
+    window.keys(up);
     assert_eq!(selected(&mut window), Some(turns[1].clone()));
-    window.keys("cmd-up cmd-up");
+    window.keys(up);
+    window.keys(up);
     assert_eq!(selected(&mut window), Some(turns[0].clone()), "up from the first stays there");
     window.picture("conversation-block-selected");
     // ⇧⌘C copies the block as Markdown: what was asked, and what was answered.
@@ -2275,12 +2396,12 @@ fn a_conversation_reads_as_turns_with_steps_that_open_and_goes_on_as_the_log_gro
     let asked = window.update(move |shell, _| shell.talks[&at].read.turns[0].prompt.as_ref().unwrap().text.clone());
     let copied = window.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text())).unwrap();
     assert!(copied.contains(&asked), "{copied}");
-    window.keys("cmd-down");
+    window.keys(down);
     assert_eq!(selected(&mut window), Some(turns[1].clone()));
-    window.keys("cmd-down");
+    window.keys(down);
     assert_eq!(selected(&mut window), None, "past the last: the list follows the log again");
     // Escape lets a selection go.
-    window.keys("cmd-down");
+    window.keys(down);
     assert_eq!(selected(&mut window), Some(turns[0].clone()));
     window.keys("escape");
     assert_eq!(selected(&mut window), None);
@@ -2357,7 +2478,7 @@ fn a_file_is_typed_into_saved_in_place_and_a_save_over_someone_elses_write_asks_
     // only Quit Anyway lets the window close.
     use baboon_app::app_menu::QuitAct;
     window.keys("cmd-q");
-    assert_eq!(window.read(|shell| shell.quit_prompt.clone()), Some(vec![notes.clone()]));
+    assert_eq!(window.read(|shell| shell.quit_prompt.clone()), Some(leaving(&notes)));
     window.picture("quit-unsaved");
     assert!(!window.update(|shell, cx| shell.may_quit(cx)), "the close button gets the same answer");
     window.run(baboon_app::Act::Quit(QuitAct::Cancel));
@@ -4417,7 +4538,7 @@ fn the_tickets_pane_keeps_a_key_only_once_its_service_has_said_whose_it_is() {
     window.run(baboon_app::Act::Tickets(TicketsAct::Save(Tracker::Jira)));
     window.until("the site to be kept", |shell| shell.settings.tickets.jira == Check::Connected("Some One".into()));
     assert_eq!(window.update(|_, cx| jira_site.read(cx).text().to_string()), site.url, "as normalised: an issue's path cut off");
-    let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(base.join("home/state.json")).unwrap()).unwrap();
+    let kept = window.state_file(&base);
     assert_eq!(kept["settings"]["jira"], json!({ "baseURL": site.url, "auth": "server", "email": "" }));
     assert!(
         !String::from_utf8_lossy(&std::fs::read(base.join("home/state.json")).unwrap()).contains("pat2"),
@@ -4552,16 +4673,13 @@ fn settings_keep_the_commit_instruction_and_say_how_to_hook_the_command_up() {
     });
     window.settle();
     window.picture("settings-commits");
-    let kept = |base: &std::path::Path| -> serde_json::Value {
-        serde_json::from_slice(&std::fs::read(base.join("home/state.json")).unwrap()).unwrap()
-    };
-    window.until("the state file", |shell| shell.settings.values["commitMessagePrompt"] == json!("Write it in one line."));
+    window.until("the instruction written", |shell| shell.settings.values["commitMessagePrompt"] == json!("Write it in one line."));
     window.settle();
     // The Changes page's button follows the choice: the agent named is the one chosen here.
     window.until("the window to know the choice", |shell| {
         shell.snapshot.commit.tool == Some(Tool::ClaudeCode) && shell.snapshot.commit.offered
     });
-    let settings = kept(&base)["settings"].clone();
+    let settings = window.state_file(&base)["settings"].clone();
     assert_eq!(
         (settings["commitMessagePrompt"].clone(), settings["commitMessageTool"].clone()),
         (json!("Write it in one line."), json!("claudeCode"))
@@ -4569,8 +4687,18 @@ fn settings_keep_the_commit_instruction_and_say_how_to_hook_the_command_up() {
     // Restored, the field is empty and the app's own instruction is what is asked.
     window.run(baboon_app::Act::Setup(SetupAct::RestorePrompt));
     assert_eq!(window.update(|shell, cx| shell.settings.setup.prompt.as_ref().unwrap().read(cx).text().to_string()), "");
-    window.settle();
-    assert_eq!(kept(&base)["settings"]["commitMessagePrompt"], json!(""));
+    assert_eq!(window.state_file(&base)["settings"]["commitMessagePrompt"], json!(""));
+
+    // Two changes, and an answer to the first that comes after the second was made: the second
+    // stays as it was written.
+    let engine = window.engine.clone().unwrap();
+    let held = engine.lock().unwrap();
+    window.run(baboon_app::Act::Settings(SettingsAct::Set { path: vec!["commitMessageTool".into()], value: json!("codex") }));
+    window.run(baboon_app::Act::Setup(SetupAct::StartFromDefault));
+    drop(held);
+    window.drain();
+    let shown = |shell: &Shell| (shell.settings.values["commitMessagePrompt"].clone(), shell.settings.values["commitMessageTool"].clone());
+    window.until("both kept", |shell| shown(shell) == (json!(standard_instruction(&[])), json!("codex")));
 
     // The Agents pane: five ways in, each naming the command beside this app.
     window.run(baboon_app::Act::Settings(SettingsAct::Show(Tab::Agents)));
@@ -4869,7 +4997,8 @@ fn settings_find_a_setting_by_name_and_write_it_where_the_state_file_keeps_it() 
 
     // Every page has its tab to begin with. The Pulse Deck's switch takes its tab out of the bar
     // and puts it back; the Grotto's takes its tab out.
-    assert_eq!(window.read(|shell| shell.snapshot.available.clone()), MainView::ALL);
+    let every = MainView::ALL.into_iter().filter(|view| baboon_core::platform::DRIVES_WINDOWS || *view != MainView::DockedApps);
+    assert_eq!(window.read(|shell| shell.snapshot.available.clone()), every.collect::<Vec<_>>());
     window.run(baboon_app::Act::Settings(SettingsAct::Set { path: vec!["pulseDeck".into(), "enabled".into()], value: json!(false) }));
     window.until("the deck's tab to go", |shell| !shell.snapshot.available.contains(&MainView::PulseDeck));
     window.update(|shell, cx| shell.settings.search.clone().unwrap().update(cx, |input, cx| input.set_text("", cx)));
@@ -4948,7 +5077,7 @@ fn settings_find_a_setting_by_name_and_write_it_where_the_state_file_keeps_it() 
     // Going to a page puts the settings away; what was set is in the state file under its old keys.
     window.run(baboon_app::Act::ShowMainView(MainView::Repos));
     assert!(window.read(|shell| !shell.settings.open));
-    let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(base.join("home/state.json")).unwrap()).unwrap();
+    let kept = window.state_file(&base);
     let settings = &kept["settings"];
     assert_eq!(settings["headroom"]["minimumFreeDiskGB"], json!(30));
     assert_eq!((settings["pulseDeck"]["enabled"].clone(), settings["pulseDeck"]["showSeconds"].clone()), (json!(true), json!(false)));
@@ -5031,7 +5160,7 @@ fn a_review_starts_an_agent_in_the_pull_requests_worktree_and_keeps_reviewing_un
     // Started: the sheet goes, the window is in the worktree's tab on the agent's terminal, a loop is kept.
     window.run(baboon_app::Act::Review(ReviewAct::Start));
     window.until("the review to start", |shell| shell.review.is_none() && shell.selection.workbench.is_some());
-    let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(base.join("home/state.json")).unwrap()).unwrap();
+    let kept = window.state_file(&base);
     let loops = kept["settings"]["review"]["loops"].as_array().cloned().unwrap_or_default();
     assert_eq!(loops.len(), 1);
     assert_eq!((loops[0]["id"].clone(), loops[0]["status"].clone()), (json!("acme/api#7"), json!("running")));
@@ -5078,7 +5207,7 @@ fn a_review_starts_an_agent_in_the_pull_requests_worktree_and_keeps_reviewing_un
     window.until("the quick review", |shell| shell.reviewer_question.is_none() && shell.selection.workbench.is_some());
     // Remembered: the next one from the menu asks nothing.
     assert_eq!(window.read(|shell| shell.pulls.board.reviewer), ReviewerAction::Leave);
-    let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(base.join("home/state.json")).unwrap()).unwrap();
+    let kept = window.state_file(&base);
     assert_eq!(kept["settings"]["review"]["reviewerAction"], json!("leave"));
     // The tab shows the terminal the skill was started in; closed, nothing of the test is left running.
     let shown: Vec<String> = window.read(|shell| {
@@ -5374,6 +5503,7 @@ fn a_repository_is_made_or_cloned_from_its_sheet_and_ends_in_a_pod() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn a_backup_is_written_to_one_file_and_read_back_by_the_restore_sheet() {
     use baboon_app::backup_sheets::{BackupAct, Kind, Setup};
@@ -5633,6 +5763,7 @@ fn a_project_is_made_from_a_folder_edited_and_removed_without_touching_the_disk(
 
 /// What the stand-in desktop holds: which apps run (by name), the window server's list, the
 /// frames of windows left from before, what is missing, whether the permission is there.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Default)]
 struct World {
     pids: std::collections::HashMap<String, i32>,
@@ -5644,11 +5775,13 @@ struct World {
 }
 
 /// A desktop that moves nothing: it writes down what it was asked, and answers from `World`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct WrittenDesktop {
     asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     world: std::sync::Arc<std::sync::Mutex<World>>,
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 impl WrittenDesktop {
     fn new(asked: &std::sync::Arc<std::sync::Mutex<Vec<String>>>) -> WrittenDesktop {
         WrittenDesktop { asked: asked.clone(), world: Default::default() }
@@ -5696,6 +5829,7 @@ impl baboon_app::docked::Desktop for WrittenDesktop {
 
 /// This window's side, written down: its number is 1, and whether this app is active is the
 /// test's to say.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct WrittenWindowing {
     asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     active: std::rc::Rc<std::cell::Cell<bool>>,
@@ -5742,6 +5876,7 @@ fn made_up_app(base: &std::path::Path, name: &str, identifier: &str) -> String {
     bundle.to_string_lossy().into_owned()
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn docked_apps_follow_what_the_apps_do_and_keep_this_window_beneath_them() {
     use baboon_app::docked::DockedAct;
@@ -5924,6 +6059,7 @@ fn docked_apps_follow_what_the_apps_do_and_keep_this_window_beneath_them() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn docked_apps_are_laid_out_from_the_row_reordered_by_drag_and_kept_as_presets() {
     use baboon_app::docked::DockedAct;
@@ -6044,6 +6180,7 @@ fn docked_apps_are_laid_out_from_the_row_reordered_by_drag_and_kept_as_presets()
     let _ = std::fs::remove_dir_all(&base);
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn docked_apps_keep_their_windows_over_their_panes_only_while_locked_and_showing() {
     use baboon_app::docked::DockedAct;
@@ -6323,7 +6460,7 @@ fn the_clock_card_shows_each_places_day_and_sky_and_its_sheet_chooses_the_zones(
     window.run(baboon_app::Act::Pulse(PulseAct::Zones(false)));
     assert!(window.read(|shell| shell.pulse.zones.is_none()));
     window.settle();
-    let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(base.join("home/state.json")).unwrap()).unwrap();
+    let kept = window.state_file(&base);
     let deck = &kept["settings"]["pulseDeck"];
     assert_eq!(deck["worldTimeZoneIDs"], json!(["Europe/Berlin", "America/Los_Angeles", "Asia/Tokyo"]));
     assert!(deck.get("clockTimeZoneID").is_none_or(|id| id.is_null()), "{deck}");
@@ -6425,7 +6562,8 @@ fn the_fans_card_sets_a_speed_by_hand_and_automatic_cooling_takes_the_fans_over(
         ));
     });
     let tick = |window: &mut Driven, what: &str, done: &dyn Fn(&baboon_app::Shell) -> bool| {
-        for _ in 0..400 {
+        let started = std::time::Instant::now();
+        while started.elapsed() < std::time::Duration::from_secs(45) {
             window.run(baboon_app::Act::Tick);
             if window.read(done) {
                 return;
@@ -6456,11 +6594,26 @@ fn the_fans_card_sets_a_speed_by_hand_and_automatic_cooling_takes_the_fans_over(
     });
 
     // Manual: the switch moves on the click, the fan's own speed is what is asked for first.
-    window.run(baboon_app::Act::Pulse(PulseAct::Fans(FanAct::Manual { fan: 0, on: true })));
-    assert_eq!(window.read(|shell| shell.pulse.fan_card.pending.get(&0).copied()), Some(true));
+    let moved = window
+        .window
+        .update(&mut window.cx, |shell, window, cx| {
+            shell.run(baboon_app::Act::Pulse(PulseAct::Fans(FanAct::Manual { fan: 0, on: true })), window, cx);
+            shell.pulse.fan_card.pending.get(&0).copied()
+        })
+        .unwrap();
+    assert_eq!(moved, Some(true));
+    window.settle();
     tick(&mut window, "manual control", &|shell| {
         shell.pulse.fan_card.state.manual_targets.get(&0) == Some(&2400) && shell.pulse.fan_card.pending.is_empty()
     });
+    // The helper can answer before the click is over, so that no later change says it has: the
+    // switch still goes by what the helper decided.
+    window.update(|shell, _| {
+        shell.pulse.fan_card.state = shell.pulse.fan_card.worker.as_ref().unwrap().state();
+        shell.pulse.fan_card.pending.insert(0, false);
+    });
+    window.run(baboon_app::Act::Tick);
+    assert!(window.read(|shell| shell.pulse.fan_card.pending.is_empty()), "an answered click is not pending");
     // The slider stands where it is put, in the fan's own range; Set speed asks for it.
     window.run(baboon_app::Act::Pulse(PulseAct::Fans(FanAct::Draft { fan: 0, rpm: 90_000 })));
     assert_eq!(window.read(|shell| shell.pulse.fan_card.drafts.get(&0).copied()), Some(6000));
@@ -6504,7 +6657,7 @@ fn the_fans_card_sets_a_speed_by_hand_and_automatic_cooling_takes_the_fans_over(
     });
     assert!(window.read(|shell| !shell.pulse.fan_card.panel));
     window.settle();
-    let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(base.join("home/state.json")).unwrap()).unwrap();
+    let kept = window.state_file(&base);
     assert_eq!(kept["settings"]["pulseDeck"]["cooling"], json!({ "enabled": false, "startCelsius": 76, "fullCelsius": 81 }));
     window.update(|shell, _| {
         if let Some(mut worker) = shell.pulse.fan_card.worker.take() {
@@ -6629,7 +6782,9 @@ fn the_pulse_deck_reads_while_it_shows_and_pauses_when_it_does_not() {
         path: vec!["pulseDeck".into(), "worldTimeZoneIDs".into()],
         value: json!(["Asia/Tokyo"]),
     }));
-    assert_eq!(window.read(baboon_app::pulse::bar_stats), vec![Stat::Cpu, Stat::Memory, Stat::Temperature]);
+    let mut offered = vec![Stat::Cpu, Stat::Memory, Stat::Temperature];
+    offered.retain(|stat| stat.offered());
+    assert_eq!(window.read(baboon_app::pulse::bar_stats), offered, "a reading this system does not offer stays out of the bar");
     assert_eq!(window.read(|shell| baboon_app::pulse::bar_faces(shell).len()), 2, "the main clock and the pinned city");
     window.run(baboon_app::Act::ShowMainView(MainView::Pods));
     window.run(baboon_app::Act::Tick);
@@ -6652,6 +6807,7 @@ fn the_pulse_deck_reads_while_it_shows_and_pauses_when_it_does_not() {
     window.run(baboon_app::Act::Pulse(PulseAct::ShowSeconds(false)));
     // Nothing holds this Mac awake under test, and the page says so rather than pretending.
     window.run(baboon_app::Act::Pulse(PulseAct::ToggleAwake));
+    #[cfg(target_os = "macos")]
     assert_eq!(
         window.read(|shell| (shell.pulse.awake.requested, shell.pulse.awake.message.clone())),
         (false, Some("Keep Awake is not available here.".to_string()))
@@ -6678,8 +6834,7 @@ fn the_pulse_deck_reads_while_it_shows_and_pauses_when_it_does_not() {
     let paused = reads.load(std::sync::atomic::Ordering::SeqCst);
     std::thread::sleep(std::time::Duration::from_millis(1500));
     assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), paused, "a hidden page reads nothing");
-    let kept = std::fs::read_to_string(base.join("home/state.json")).unwrap();
-    let kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
+    let kept = window.state_file(&base);
     assert_eq!(
         (kept["settings"]["pulseDeck"]["refreshSeconds"].as_i64(), kept["settings"]["pulseDeck"]["showSeconds"].as_bool()),
         (Some(5), Some(false))
@@ -7126,6 +7281,24 @@ fn render(name: &str, width: f32, height: f32, snapshot: Snapshot, prepare: impl
     Driven::open(width, height, snapshot, prepare).picture(name);
 }
 
+/// Where the bar has folded the filter to its glyph, asking for it opens the field: what is
+/// typed next goes into it, not nowhere.
+#[test]
+fn a_folded_filter_opens_to_be_typed_in_and_folds_again() {
+    // A Mac's bar has more room: the window's own buttons are smaller, and no menu button.
+    let width = if cfg!(target_os = "macos") { 780.0 } else { 960.0 };
+    let mut window = Driven::open(width, 820.0, fixture("cursor-dark", ProjectScope::Current), |_| {});
+    let folded =
+        |window: &mut Driven| window.read(|shell| !shell.filter_open && baboon_app::topbar::layout(shell, width).filter_width().is_none());
+    assert!(folded(&mut window), "narrow enough for the glyph alone");
+    window.keys("cmd-f");
+    window.type_text("billing");
+    assert_eq!(window.read(|shell| shell.search.clone()), "billing");
+    window.picture("filter-folded-open");
+    window.keys("escape");
+    assert!(folded(&mut window));
+}
+
 #[test]
 fn typing_in_the_filter_narrows_the_pods_and_escape_clears_it() {
     let mut window = Driven::open(1280.0, 820.0, fixture("cursor-dark", ProjectScope::Current), |_| {});
@@ -7486,11 +7659,14 @@ fn a_session_is_deleted_after_a_question_and_moved_to_the_terminal_app_from_its_
 }
 
 /// Holds nothing awake: it records what it was asked to hold.
+#[cfg(target_os = "macos")]
 struct RecordingAwake(Arc<std::sync::Mutex<Vec<Held>>>);
 
 /// What was asked to be held: the display too or not (none lets go), and for how long.
+#[cfg(target_os = "macos")]
 type Held = (Option<bool>, Option<f64>);
 
+#[cfg(target_os = "macos")]
 impl baboon_core::system::AwakeDriving for RecordingAwake {
     fn replace(&mut self, display: Option<bool>, timeout: Option<f64>) -> Result<(), String> {
         self.0.lock().unwrap().push((display, timeout));
@@ -7502,6 +7678,7 @@ impl baboon_core::system::AwakeDriving for RecordingAwake {
     }
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn the_cup_keeps_the_mac_awake_from_the_top_bar_and_the_panel_with_the_tab_off() {
     use baboon_app::pulse::PulseAct;
@@ -7810,6 +7987,7 @@ fn the_progress_sheet_closes_by_itself_once_done_when_asked_to() {
 /// A release newer than this copy: Check Now finds it, the pane shows its notes and the Update
 /// button, the main pages carry the banner until it is closed, and the menu bar says so too.
 /// An install is refused here — a test is not an app bundle — and the pane says why.
+#[cfg(target_os = "macos")]
 #[test]
 fn a_newer_release_is_found_shown_with_its_notes_and_offered_everywhere() {
     use baboon_app::updates_pane::UpdateAct;
@@ -7881,7 +8059,7 @@ fn an_installed_update_asks_about_unsaved_files_before_it_restarts() {
         shell.updates.known.set(Phase::Restarting);
         shell.restart_into_update(cx);
     });
-    assert_eq!(window.read(|shell| shell.quit_prompt.clone()), Some(vec!["/w/main/notes.txt".to_string()]));
+    assert_eq!(window.read(|shell| shell.quit_prompt.clone()), Some(leaving("/w/main/notes.txt")));
     window.run(baboon_app::Act::Quit(QuitAct::Cancel));
     window.update(|shell, cx| shell.restart_into_update(cx));
     assert!(window.read(|shell| shell.quit_prompt.is_none() && !shell.relaunches), "asked once");
@@ -7890,6 +8068,7 @@ fn an_installed_update_asks_about_unsaved_files_before_it_restarts() {
 
 /// A copy just downloaded: opened from its disk image it offers to move to Applications, and
 /// without git it says so, until each is settled.
+#[cfg(target_os = "macos")]
 #[test]
 fn a_new_copy_says_what_it_still_needs_until_it_has_it() {
     use baboon_app::arrival::{ArrivalAct, Places};
@@ -8775,11 +8954,7 @@ fn several_pods_chosen_on_the_page_are_deleted_as_one() {
     window.run(baboon_app::Act::Sheet(SheetAct::Clear(gone.id)));
 
     // What a delete chose is what the next one starts with: the branches, kept in the settings.
-    let kept = |key: &str| {
-        let state: serde_json::Value = serde_json::from_slice(&std::fs::read(base.join("home/state.json")).unwrap()).unwrap();
-        state["settings"][key].as_bool()
-    };
-    assert_eq!(kept("deleteBranchOnPodDelete"), Some(false));
+    assert_eq!(window.state_file(&base)["settings"]["deleteBranchOnPodDelete"], json!(false));
     window.run(baboon_app::Act::Sheet(SheetAct::DeletePod { project, slug: "two".into() }));
     window.until("what runs in it", |shell| matches!(&shell.sheet, Some(Sheet::DeletePod(sheet)) if sheet.preview.is_some()));
     assert!(window.read(|shell| matches!(&shell.sheet, Some(Sheet::DeletePod(sheet)) if !sheet.branches && !sheet.sessions)));
@@ -8787,7 +8962,8 @@ fn several_pods_chosen_on_the_page_are_deleted_as_one() {
     window.run(baboon_app::Act::Sheet(SheetAct::Submit));
     window.until("the last pod to go", |shell| shell.operations.shown().is_some_and(|progress| progress.is_finished));
     assert_eq!(git(&root.join("api"), &["branch", "--list", "two"]).trim(), "");
-    assert_eq!((kept("deleteBranchOnPodDelete"), kept("deleteSessionsOnPodDelete")), (Some(true), Some(false)));
+    let kept = window.state_file(&base)["settings"].clone();
+    assert_eq!((&kept["deleteBranchOnPodDelete"], &kept["deleteSessionsOnPodDelete"]), (&json!(true), &json!(false)));
     drop(window);
     let _ = std::fs::remove_dir_all(&base);
 }
@@ -8815,16 +8991,11 @@ fn a_narrow_top_bar_folds_its_buttons_into_a_menu_that_names_them_all() {
     assert!(zoomed.density <= layout.density);
     let titles = window
         .read(move |shell| baboon_app::topbar::more_menu(shell, &layout).iter().map(|item| item.title().to_string()).collect::<Vec<_>>());
-    for expected in [
-        "Keep Awake",
-        "Awake Options…",
-        "Next Favourite Theme",
-        "Theme",
-        "Jump to Anything…",
-        "Open a Terminal at the Project",
-        "Settings…",
-    ] {
+    for expected in ["Next Favourite Theme", "Theme", "Jump to Anything…", "Open a Terminal at the Project", "Settings…"] {
         assert!(titles.iter().any(|title| title == expected), "{expected} is in the More menu: {titles:?}");
+    }
+    for title in ["Keep Awake", "Awake Options…"] {
+        assert_eq!(titles.iter().any(|found| found == title), baboon_core::platform::KEEPS_AWAKE, "{title}");
     }
     window.settle();
     window.picture("topbar-folded");
@@ -9367,7 +9538,7 @@ fn settings_open_in_a_window_of_their_own_and_go_with_it() {
     assert!(window.read(|shell| shell.settings.open && shell.settings_window().is_some()));
 
     // ⌘W in it puts it away.
-    let keystroke = gpui::Keystroke::parse("cmd-w").unwrap();
+    let keystroke = gpui::Keystroke::parse(if cfg!(target_os = "macos") { "cmd-w" } else { "ctrl-w" }).unwrap();
     window.cx.update_window(settings, |_, settings, cx| settings.dispatch_keystroke(keystroke, cx)).unwrap();
     window.settle();
     assert!(window.read(|shell| !shell.settings.open && shell.settings_window().is_none()));
@@ -9601,6 +9772,14 @@ fn the_deck_never_leaves_a_lone_summary_card_on_a_second_row() {
         window.update(|shell, cx| shell.pulse_read(cx));
         window.until("a reading", |shell| shell.pulse.deck.as_ref().is_some_and(|deck| !deck.state().history.is_empty()));
         window.settle();
+        // Without the machine's sensors there are only the first two cards.
+        let rows = if baboon_core::platform::READS_SENSORS {
+            rows
+        } else if width < 400.0 {
+            vec![1, 1]
+        } else {
+            vec![2]
+        };
         assert_eq!(window.read(|shell| shell.pulse.summary_rows()), rows, "at {width} points");
         window.picture(&format!("pulse-rows-{}", width as i32));
         let _ = std::fs::remove_dir_all(&base);
@@ -10737,6 +10916,8 @@ fn probe_scrolling_the_pull_requests() {
 
 /// Digits of one width: with `tabular`, "1111" and "8888" take the same room in the
 /// interface's face; without it they do not, which is what made ticking numbers shift.
+// Of the two systems' typefaces only the Mac's has digits of different widths to begin with.
+#[cfg(target_os = "macos")]
 #[test]
 fn tabular_digits_are_all_one_width() {
     let mut window = Driven::open(400.0, 300.0, busy("cursor-dark"), |_| {});

@@ -380,14 +380,14 @@ fn env_row(palette: &Palette, env: Env, deploy: Option<&EnvDeploy>, state: &Repo
             row = row.child(
                 div()
                     .id(SharedString::from(format!("deployed-sha-{}-{}", deploy.map(EnvDeploy::id).unwrap_or_default(), env.raw())))
-                    .font_family("Menlo")
+                    .font_family(crate::terminal::FONT)
                     .cursor_pointer()
                     .hover(|style| style.text_color(palette.accent))
                     .child(short)
                     .on_click(cx.listener(move |this, _, window, cx| this.run(Act::OpenUrl(url.clone()), window, cx))),
             );
         }
-        None => row = row.child(div().font_family("Menlo").text_color(palette.tertiary()).child("not deployed")),
+        None => row = row.child(div().font_family(crate::terminal::FONT).text_color(palette.tertiary()).child("not deployed")),
     }
     if let Some(behind) = deploy.and_then(|deploy| deploy.behind_by) {
         row = row.child(if behind == 0 {
@@ -558,7 +558,7 @@ fn commit_row(
         .pl(pt(12.0))
         .pr(pt(8.0))
         .text_size(pt(12.5))
-        .child(div().flex_none().font_family("Menlo").text_color(palette.secondary()).child(commit.short_sha()));
+        .child(div().flex_none().font_family(crate::terminal::FONT).text_color(palette.secondary()).child(commit.short_sha()));
     for marker in &commit.markers {
         text = text.child(env_badge(palette, marker.env, show_app.then_some(marker.app.as_str()), marker.healthy, marker.deploying));
     }
@@ -602,7 +602,12 @@ fn timeline(palette: &Palette, state: &RepoDeployState, now: f64, cx: &mut Conte
     }
     head = head
         .child(
-            div().pl(pt(12.0)).font_family("Menlo").text_size(pt(11.0)).text_color(palette.tertiary()).child(state.default_branch.clone()),
+            div()
+                .pl(pt(12.0))
+                .font_family(crate::terminal::FONT)
+                .text_size(pt(11.0))
+                .text_color(palette.tertiary())
+                .child(state.default_branch.clone()),
         )
         .child(div().flex_1());
     if !lanes.is_empty() {
@@ -957,7 +962,7 @@ fn pane(shell: &Shell, name: &str, slug: &str, cx: &mut Context<Shell>) -> Div {
                 .flex_none()
                 .items_center()
                 .gap(pt(4.0))
-                .font_family("Menlo")
+                .font_family(crate::terminal::FONT)
                 .text_size(pt(11.0))
                 .text_color(palette.secondary())
                 .cursor_pointer()

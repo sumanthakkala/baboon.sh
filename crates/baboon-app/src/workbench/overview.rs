@@ -24,7 +24,7 @@ const CARD_MAXIMUM: f32 = 600.0;
 const HOW_IT_WORKS: &str = "Agent sessions are read from the logs Claude Code, Codex and Droid keep, and from the database Crush keeps in each project, wherever they were started. A session that is not running can be continued in a terminal inside Baboon.sh, in your terminal app, or in Cursor — always the CLI’s own interactive program, so it bills to your subscription as usual. Closing a terminal here ends what runs in it; the session stays in Past Sessions to continue later. Shells and servers are read from the process table; output of shells opened elsewhere cannot be shown, but a shell opened here shows everything.";
 
 /// A titled part of a card: a small head with a count, then its rows.
-fn section(palette: &Palette, title: &'static str, glyph: &'static str, count: Option<usize>, rows: Vec<AnyElement>) -> Div {
+fn section(palette: &Palette, title: &str, glyph: &'static str, count: Option<usize>, rows: Vec<AnyElement>) -> Div {
     div()
         .flex()
         .flex_col()
@@ -38,7 +38,7 @@ fn section(palette: &Palette, title: &'static str, glyph: &'static str, count: O
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(palette.secondary())
                 .child(icon(glyph).size(pt(12.0)).text_color(palette.secondary()))
-                .child(title)
+                .child(title.to_string())
                 .children(count.filter(|count| *count > 0).map(|count| div().font_weight(FontWeight::MEDIUM).child(count.to_string()))),
         )
         .children(rows)
@@ -206,7 +206,16 @@ fn card(shell: &Shell, index: usize, worktree: &Worktree, cx: &mut Context<Shell
             .items_center()
             .gap(pt(8.0))
             .child(icon(if worktree.is_repository { "branch" } else { "folder" }).size(pt(13.0)).text_color(palette.secondary()))
-            .child(div().flex_1().min_w_0().truncate().font_family("Menlo").text_size(pt(11.5)).text_color(palette.secondary()).child(what))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(crate::terminal::FONT)
+                    .text_size(pt(11.5))
+                    .text_color(palette.secondary())
+                    .child(what),
+            )
             .children(crate::indicators::spend_label(palette, &crate::indicators::spend_in(shell, std::slice::from_ref(&path)), 11.5))
             .child(status_line(shell, status)),
     );
@@ -323,7 +332,7 @@ fn card(shell: &Shell, index: usize, worktree: &Worktree, cx: &mut Context<Shell
             .map(|(row, item)| running_row(shell, format!("card-{index}-item-{row}"), item, now, cx))
             .collect();
         if !rows.is_empty() {
-            body = body.child(section(palette, title, glyph, Some(rows.len()), rows));
+            body = body.child(section(palette, &baboon_core::say::said(title), glyph, Some(rows.len()), rows));
         }
     }
 

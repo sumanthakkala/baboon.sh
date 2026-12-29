@@ -466,7 +466,7 @@ fn titled_card(palette: &Palette, title: &str, subtitle: &str, content: impl Int
                 .items_baseline()
                 .gap(pt(8.0))
                 .child(div().card_title().child(title.to_string()))
-                .child(div().note().text_color(palette.tertiary()).child(subtitle.to_string())),
+                .child(div().note().text_color(palette.tertiary()).child(baboon_core::say::said(subtitle))),
         )
         .child(content)
 }
@@ -914,7 +914,7 @@ fn notice(palette: &Palette, glyph: &'static str, text: &str, tint: Hsla) -> Div
         .note()
         .text_color(palette.secondary())
         .child(div().flex_none().pt(pt(3.0)).child(icon(glyph).size(pt(13.0)).text_color(tint)))
-        .child(div().flex_1().min_w_0().child(text.to_string()))
+        .child(div().flex_1().min_w_0().child(baboon_core::say::said(text)))
 }
 
 fn disclaimer(palette: &Palette, unpriced: bool) -> Div {
@@ -950,7 +950,14 @@ fn header(shell: &Shell, title: &str, subtitle: String, trailing: Option<AnyElem
                 .flex_1()
                 .min_w_0()
                 .child(div().truncate().text_size(pt(20.0)).line_height(pt(25.0)).font_weight(FontWeight::BOLD).child(title.to_string()))
-                .child(div().truncate().text_size(pt(12.0)).line_height(pt(17.0)).text_color(palette.secondary()).child(subtitle)),
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(pt(12.0))
+                        .line_height(pt(17.0))
+                        .text_color(palette.secondary())
+                        .child(baboon_core::say::said(&subtitle)),
+                ),
         )
         .children(trailing)
         .child(windows)
