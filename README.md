@@ -13,7 +13,7 @@ An open-source agentic development environment for macOS and Linux. Native, fast
 </p>
 
 <p align="center"><a href="https://sumanthakkala.github.io/baboon.sh/demo.mp4"><img src="docs/images/demo.webp" width="860" alt="A pod being made, then opened in Baboon.sh. Click to watch the one-minute demo with sound."></a><br>
-<sub>Click to watch the whole demo, with sound. 51 seconds.</sub></p>
+<sub>Click to watch the whole demo, with sound. 52 seconds.</sub></p>
 
 ## Why
 
