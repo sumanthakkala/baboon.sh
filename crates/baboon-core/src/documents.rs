@@ -247,8 +247,13 @@ pub const IMAGE_LIMIT: usize = 20 * 1024 * 1024;
 
 /// Reads and caches file previews. Owned by whoever reads for the panes; call off the UI thread.
 pub struct FilePreviewStore {
-    cache: CostLimitedCache<String, (FileStamp, FilePreview)>,
+    /// Each with the file's stamp, and when it was read.
+    cache: CostLimitedCache<String, (FileStamp, f64, FilePreview)>,
 }
+
+/// Linux times a file by its clock's ticks, up to 10 ms each: what is read this soon after a write
+/// may be written again without the stamp showing it, so it is not kept as an answer.
+const SETTLED_SECONDS: f64 = 0.05;
 
 impl Default for FilePreviewStore {
     fn default() -> Self {
@@ -264,10 +269,14 @@ impl FilePreviewStore {
             return FilePreview::of(PreviewKind::Missing("The file is not there any more.".into()), None);
         };
         if !force {
-            if let Some((_, preview)) = self.cache.value(&path.to_string()).filter(|(previous, _)| *previous == stamp) {
+            let same = |(previous, read_at, _): &(FileStamp, f64, FilePreview)| {
+                *previous == stamp && (read_at - stamp.modified).abs() > SETTLED_SECONDS
+            };
+            if let Some((.., preview)) = self.cache.value(&path.to_string()).filter(same) {
                 return preview;
             }
         }
+        let read_at = crate::time::now_seconds();
         let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
         let ext = extension(&name);
         let is_image = IMAGE_EXTENSIONS.contains(&ext);
@@ -309,7 +318,7 @@ impl FilePreviewStore {
         let cost = preview.text.len()
             + preview.markdown_runs.iter().map(|run| run.text.len()).sum::<usize>()
             + preview.image_data.as_ref().map(Vec::len).unwrap_or(0);
-        self.cache.insert((stamp, preview.clone()), path.to_string(), cost);
+        self.cache.insert((stamp, read_at, preview.clone()), path.to_string(), cost);
         preview
     }
 
@@ -552,6 +561,29 @@ mod tests {
         let latin = store.load(&format!("{root}/latin.txt"), false);
         assert_eq!((latin.text.as_str(), latin.is_valid_utf8), ("caf\u{FFFD}", false), "shown, and never to be saved back");
         assert!(store.cached_bytes() > 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_file_written_twice_in_one_tick_of_the_clock_shows_what_was_written_last() {
+        let root = scratch("tick");
+        let mut store = FilePreviewStore::default();
+        let file = format!("{root}/notes.txt");
+        let written = |text: &str, at: std::time::SystemTime| {
+            std::fs::write(&file, text).unwrap();
+            std::fs::File::options().write(true).open(&file).unwrap().set_modified(at).unwrap();
+        };
+        let now = std::time::SystemTime::now();
+        written("old text", now);
+        assert_eq!(store.load(&file, false).text, "old text");
+        written("new text", now);
+        assert_eq!(store.load(&file, false).text, "new text", "the same file, size and time");
+        // One that has long been as it is comes from the cache.
+        let before = now - std::time::Duration::from_secs(3600);
+        written("one", before);
+        assert_eq!(store.load(&file, false).text, "one");
+        written("two", before);
+        assert_eq!(store.load(&file, false).text, "one");
         let _ = std::fs::remove_dir_all(&root);
     }
 

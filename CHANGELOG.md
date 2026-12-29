@@ -18,6 +18,7 @@ how something works; the state file from an earlier version is always read.
 - **Free space** on the Pulse Deck is counted the way Settings and the Finder count it.
 - **The speed test's dial** moves while a test runs; it stayed empty.
 - **A fan's switch** always shows what the helper decided, however quickly it answers.
+- **A file rewritten twice in the same instant** shows what was written last.
 - **Keep Awake** says in Settings why it could not start.
 - **`baboon workbench <folder> --changes`** and `--graph` open that folder's page, not the page of
   the pod's first repository.
