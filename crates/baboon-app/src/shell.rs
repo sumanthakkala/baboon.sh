@@ -487,7 +487,7 @@ pub struct Shell {
     pub search: String,
     pub palette: Palette,
     pub(crate) system_dark: bool,
-    pub(crate) store: Option<Store>,
+    pub store: Option<Store>,
     /// Projects whose pods are shown past two rows.
     pub unfolded: HashSet<Uuid>,
     /// What is folded or unfolded in the Workbench's sidebar, by a key per head.

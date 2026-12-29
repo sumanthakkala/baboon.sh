@@ -528,10 +528,11 @@ fn postgres_dumps_and_restores_beside_an_existing_database() {
 
     let Some(tools) = postgres::tool_directories()
         .into_iter()
+        // The client's package has an initdb as well, and no server for it to start.
+        .filter(|tools| ["initdb", "postgres"].iter().all(|name| crate::shell::is_executable(Path::new(&format!("{}/{name}", tools.path)))))
         .max_by_key(|tools| tools.major)
-        .filter(|tools| crate::shell::is_executable(Path::new(&format!("{}/initdb", tools.path))))
     else {
-        eprintln!("skipped: no initdb on this Mac");
+        eprintln!("skipped: no Postgres server on this Mac");
         return;
     };
     // A short path: the server's socket lives here, and a socket's path is at most 104 bytes.

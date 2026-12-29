@@ -62,12 +62,12 @@ icon: ## Redraw resources/AppIcon.icns and the menu bar glyph from shapes (crate
 	$(CARGO) run -q -p baboon-art
 
 test: ## Every test of the workspace
-	$(CARGO) test --workspace
+	$(CARGO) test --workspace --no-fail-fast
 
 check: ## What a change has to pass: formatting, lints and tests
 	$(CARGO) fmt --check
 	$(CARGO) clippy --workspace --all-targets -- -D warnings
-	$(CARGO) test --workspace
+	$(CARGO) test --workspace --no-fail-fast
 
 notices: ## Rewrite the list of Rust dependencies in THIRD_PARTY_NOTICES.md
 	python3 scripts/third-party-notices.py table THIRD_PARTY_NOTICES.md

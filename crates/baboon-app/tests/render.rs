@@ -314,6 +314,19 @@ impl Driven {
         read(&mut api)
     }
 
+    /// The state file once everything asked of the engine so far is done. A settle does not wait
+    /// for the engine's thread, and on a slow machine that is where a change still is.
+    fn state_file(&mut self, base: &std::path::Path) -> serde_json::Value {
+        self.settle();
+        self.window
+            .update(&mut self.cx, |shell, _, _| shell.store.clone())
+            .unwrap()
+            .expect("a live window")
+            .drain(std::time::Duration::from_secs(45));
+        self.settle();
+        serde_json::from_slice(&std::fs::read(base.join("home/state.json")).unwrap()).unwrap()
+    }
+
     /// Changes the window's view with the app at hand, for what a test sets up after opening.
     fn update<T>(&mut self, change: impl FnOnce(&mut Shell, &mut gpui::Context<Shell>) -> T) -> T {
         let result = self.window.update(&mut self.cx, |shell, _, cx| change(shell, cx)).unwrap();
@@ -4523,7 +4536,7 @@ fn the_tickets_pane_keeps_a_key_only_once_its_service_has_said_whose_it_is() {
     window.run(baboon_app::Act::Tickets(TicketsAct::Save(Tracker::Jira)));
     window.until("the site to be kept", |shell| shell.settings.tickets.jira == Check::Connected("Some One".into()));
     assert_eq!(window.update(|_, cx| jira_site.read(cx).text().to_string()), site.url, "as normalised: an issue's path cut off");
-    let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(base.join("home/state.json")).unwrap()).unwrap();
+    let kept = window.state_file(&base);
     assert_eq!(kept["settings"]["jira"], json!({ "baseURL": site.url, "auth": "server", "email": "" }));
     assert!(
         !String::from_utf8_lossy(&std::fs::read(base.join("home/state.json")).unwrap()).contains("pat2"),
@@ -4658,16 +4671,13 @@ fn settings_keep_the_commit_instruction_and_say_how_to_hook_the_command_up() {
     });
     window.settle();
     window.picture("settings-commits");
-    let kept = |base: &std::path::Path| -> serde_json::Value {
-        serde_json::from_slice(&std::fs::read(base.join("home/state.json")).unwrap()).unwrap()
-    };
-    window.until("the state file", |shell| shell.settings.values["commitMessagePrompt"] == json!("Write it in one line."));
+    window.until("the instruction written", |shell| shell.settings.values["commitMessagePrompt"] == json!("Write it in one line."));
     window.settle();
     // The Changes page's button follows the choice: the agent named is the one chosen here.
     window.until("the window to know the choice", |shell| {
         shell.snapshot.commit.tool == Some(Tool::ClaudeCode) && shell.snapshot.commit.offered
     });
-    let settings = kept(&base)["settings"].clone();
+    let settings = window.state_file(&base)["settings"].clone();
     assert_eq!(
         (settings["commitMessagePrompt"].clone(), settings["commitMessageTool"].clone()),
         (json!("Write it in one line."), json!("claudeCode"))
@@ -4675,8 +4685,7 @@ fn settings_keep_the_commit_instruction_and_say_how_to_hook_the_command_up() {
     // Restored, the field is empty and the app's own instruction is what is asked.
     window.run(baboon_app::Act::Setup(SetupAct::RestorePrompt));
     assert_eq!(window.update(|shell, cx| shell.settings.setup.prompt.as_ref().unwrap().read(cx).text().to_string()), "");
-    window.settle();
-    assert_eq!(kept(&base)["settings"]["commitMessagePrompt"], json!(""));
+    assert_eq!(window.state_file(&base)["settings"]["commitMessagePrompt"], json!(""));
 
     // The Agents pane: five ways in, each naming the command beside this app.
     window.run(baboon_app::Act::Settings(SettingsAct::Show(Tab::Agents)));
@@ -5055,7 +5064,7 @@ fn settings_find_a_setting_by_name_and_write_it_where_the_state_file_keeps_it() 
     // Going to a page puts the settings away; what was set is in the state file under its old keys.
     window.run(baboon_app::Act::ShowMainView(MainView::Repos));
     assert!(window.read(|shell| !shell.settings.open));
-    let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(base.join("home/state.json")).unwrap()).unwrap();
+    let kept = window.state_file(&base);
     let settings = &kept["settings"];
     assert_eq!(settings["headroom"]["minimumFreeDiskGB"], json!(30));
     assert_eq!((settings["pulseDeck"]["enabled"].clone(), settings["pulseDeck"]["showSeconds"].clone()), (json!(true), json!(false)));
@@ -5138,7 +5147,7 @@ fn a_review_starts_an_agent_in_the_pull_requests_worktree_and_keeps_reviewing_un
     // Started: the sheet goes, the window is in the worktree's tab on the agent's terminal, a loop is kept.
     window.run(baboon_app::Act::Review(ReviewAct::Start));
     window.until("the review to start", |shell| shell.review.is_none() && shell.selection.workbench.is_some());
-    let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(base.join("home/state.json")).unwrap()).unwrap();
+    let kept = window.state_file(&base);
     let loops = kept["settings"]["review"]["loops"].as_array().cloned().unwrap_or_default();
     assert_eq!(loops.len(), 1);
     assert_eq!((loops[0]["id"].clone(), loops[0]["status"].clone()), (json!("acme/api#7"), json!("running")));
@@ -5185,7 +5194,7 @@ fn a_review_starts_an_agent_in_the_pull_requests_worktree_and_keeps_reviewing_un
     window.until("the quick review", |shell| shell.reviewer_question.is_none() && shell.selection.workbench.is_some());
     // Remembered: the next one from the menu asks nothing.
     assert_eq!(window.read(|shell| shell.pulls.board.reviewer), ReviewerAction::Leave);
-    let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(base.join("home/state.json")).unwrap()).unwrap();
+    let kept = window.state_file(&base);
     assert_eq!(kept["settings"]["review"]["reviewerAction"], json!("leave"));
     // The tab shows the terminal the skill was started in; closed, nothing of the test is left running.
     let shown: Vec<String> = window.read(|shell| {
@@ -6438,7 +6447,7 @@ fn the_clock_card_shows_each_places_day_and_sky_and_its_sheet_chooses_the_zones(
     window.run(baboon_app::Act::Pulse(PulseAct::Zones(false)));
     assert!(window.read(|shell| shell.pulse.zones.is_none()));
     window.settle();
-    let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(base.join("home/state.json")).unwrap()).unwrap();
+    let kept = window.state_file(&base);
     let deck = &kept["settings"]["pulseDeck"];
     assert_eq!(deck["worldTimeZoneIDs"], json!(["Europe/Berlin", "America/Los_Angeles", "Asia/Tokyo"]));
     assert!(deck.get("clockTimeZoneID").is_none_or(|id| id.is_null()), "{deck}");
@@ -6635,7 +6644,7 @@ fn the_fans_card_sets_a_speed_by_hand_and_automatic_cooling_takes_the_fans_over(
     });
     assert!(window.read(|shell| !shell.pulse.fan_card.panel));
     window.settle();
-    let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(base.join("home/state.json")).unwrap()).unwrap();
+    let kept = window.state_file(&base);
     assert_eq!(kept["settings"]["pulseDeck"]["cooling"], json!({ "enabled": false, "startCelsius": 76, "fullCelsius": 81 }));
     window.update(|shell, _| {
         if let Some(mut worker) = shell.pulse.fan_card.worker.take() {
@@ -6812,8 +6821,7 @@ fn the_pulse_deck_reads_while_it_shows_and_pauses_when_it_does_not() {
     let paused = reads.load(std::sync::atomic::Ordering::SeqCst);
     std::thread::sleep(std::time::Duration::from_millis(1500));
     assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), paused, "a hidden page reads nothing");
-    let kept = std::fs::read_to_string(base.join("home/state.json")).unwrap();
-    let kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
+    let kept = window.state_file(&base);
     assert_eq!(
         (kept["settings"]["pulseDeck"]["refreshSeconds"].as_i64(), kept["settings"]["pulseDeck"]["showSeconds"].as_bool()),
         (Some(5), Some(false))
@@ -8933,11 +8941,7 @@ fn several_pods_chosen_on_the_page_are_deleted_as_one() {
     window.run(baboon_app::Act::Sheet(SheetAct::Clear(gone.id)));
 
     // What a delete chose is what the next one starts with: the branches, kept in the settings.
-    let kept = |key: &str| {
-        let state: serde_json::Value = serde_json::from_slice(&std::fs::read(base.join("home/state.json")).unwrap()).unwrap();
-        state["settings"][key].as_bool()
-    };
-    assert_eq!(kept("deleteBranchOnPodDelete"), Some(false));
+    assert_eq!(window.state_file(&base)["settings"]["deleteBranchOnPodDelete"], json!(false));
     window.run(baboon_app::Act::Sheet(SheetAct::DeletePod { project, slug: "two".into() }));
     window.until("what runs in it", |shell| matches!(&shell.sheet, Some(Sheet::DeletePod(sheet)) if sheet.preview.is_some()));
     assert!(window.read(|shell| matches!(&shell.sheet, Some(Sheet::DeletePod(sheet)) if !sheet.branches && !sheet.sessions)));
@@ -8945,7 +8949,8 @@ fn several_pods_chosen_on_the_page_are_deleted_as_one() {
     window.run(baboon_app::Act::Sheet(SheetAct::Submit));
     window.until("the last pod to go", |shell| shell.operations.shown().is_some_and(|progress| progress.is_finished));
     assert_eq!(git(&root.join("api"), &["branch", "--list", "two"]).trim(), "");
-    assert_eq!((kept("deleteBranchOnPodDelete"), kept("deleteSessionsOnPodDelete")), (Some(true), Some(false)));
+    let kept = window.state_file(&base)["settings"].clone();
+    assert_eq!((&kept["deleteBranchOnPodDelete"], &kept["deleteSessionsOnPodDelete"]), (&json!(true), &json!(false)));
     drop(window);
     let _ = std::fs::remove_dir_all(&base);
 }
