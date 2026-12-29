@@ -569,13 +569,22 @@ mod tests {
         std::thread::sleep(Duration::from_millis(milliseconds));
     }
 
+    /// Waits for what a busy machine may take its time over.
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let started = std::time::Instant::now();
+        while !done() {
+            assert!(started.elapsed() < Duration::from_secs(30), "waited for {what}");
+            pause(5);
+        }
+    }
+
     #[test]
     fn monitoring_shares_one_reader_and_discards_results_after_hiding() {
         let (deck, probe) = deck();
         assert!(!deck.monitoring(), "enabling alone does not start sampling");
         deck.set_visible(true, "window", 1, false);
         deck.set_visible(true, "menu", 2, false);
-        pause(180);
+        until("the first reading", || probe.published.load(Ordering::SeqCst) == 1);
         assert_eq!(probe.count.load(Ordering::SeqCst), 1, "two surfaces share the first read");
         let state = deck.state();
         assert_eq!(
@@ -586,6 +595,7 @@ mod tests {
         assert!(deck.monitoring());
         deck.set_visible(false, "menu", 2, false);
         assert!(!deck.monitoring());
+        until("the baselines to go", || probe.resets.load(Ordering::SeqCst) == 2);
         pause(1100);
         assert_eq!(probe.count.load(Ordering::SeqCst), 1, "hidden pages do no sampling");
         assert_eq!(probe.resets.load(Ordering::SeqCst), 2, "baselines forgotten on the way in and on the way out");
@@ -605,9 +615,11 @@ mod tests {
     fn expanding_temperatures_wakes_a_slow_sampler_at_once() {
         let (deck, probe) = deck();
         deck.set_visible(true, "window", 5, false);
-        pause(180);
+        until("the first reading", || deck.state().history.len() == 1);
+        let expanded = std::time::Instant::now();
         deck.set_visible(true, "window", 5, true);
-        pause(180);
+        until("the second reading", || deck.state().history.len() == 2);
+        assert!(expanded.elapsed() < Duration::from_secs(4), "at once, not at the next turn");
         assert_eq!(*lock(&probe.details), [false, true], "expansion wakes the existing worker instead of waiting five seconds");
         assert_eq!(deck.state().history.len(), 2, "waking does not discard chart history");
         assert_eq!(probe.resets.load(Ordering::SeqCst), 1, "nor the reader's baselines");
@@ -619,11 +631,11 @@ mod tests {
         let (deck, probe) = deck();
         deck.set_visible(true, "window", 1, false);
         deck.set_visible(true, "menu", 1, false);
-        pause(180);
+        until("the first reading", || lock(&probe.details).len() == 1 && deck.state().history.len() == 1);
         deck.set_visible(true, "window", 1, true);
-        pause(180);
+        until("the detailed reading", || lock(&probe.details).len() == 2);
         deck.set_visible(false, "window", 1, true);
-        pause(1100);
+        until("the menu's reading", || lock(&probe.details).len() == 3);
         assert_eq!(*lock(&probe.details), [false, true, false], "the remaining menu consumer does not keep hidden detailed sensor work");
         deck.shutdown();
     }
