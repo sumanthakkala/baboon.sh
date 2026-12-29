@@ -6572,8 +6572,15 @@ fn the_fans_card_sets_a_speed_by_hand_and_automatic_cooling_takes_the_fans_over(
     });
 
     // Manual: the switch moves on the click, the fan's own speed is what is asked for first.
-    window.run(baboon_app::Act::Pulse(PulseAct::Fans(FanAct::Manual { fan: 0, on: true })));
-    assert_eq!(window.read(|shell| shell.pulse.fan_card.pending.get(&0).copied()), Some(true));
+    let moved = window
+        .window
+        .update(&mut window.cx, |shell, window, cx| {
+            shell.run(baboon_app::Act::Pulse(PulseAct::Fans(FanAct::Manual { fan: 0, on: true })), window, cx);
+            shell.pulse.fan_card.pending.get(&0).copied()
+        })
+        .unwrap();
+    assert_eq!(moved, Some(true));
+    window.settle();
     tick(&mut window, "manual control", &|shell| {
         shell.pulse.fan_card.state.manual_targets.get(&0) == Some(&2400) && shell.pulse.fan_card.pending.is_empty()
     });

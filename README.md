@@ -137,7 +137,8 @@ You need git, and macOS 14 or later (Apple silicon or Intel) or Linux (x86_64 or
 
 **From a terminal.** This downloads the latest release, checks it and installs it. On Ubuntu and
 Debian it installs a package and asks for your password; on other Linux systems it installs into
-`~/.local`. Run it again to update on Linux.
+`~/.local`. Run it again to update on Linux. If a library is missing it names it: Fedora 45 needs
+`sudo dnf install openssl3-libs` first.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/sumanthakkala/baboon.sh/main/scripts/install.sh | sh
