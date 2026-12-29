@@ -49,6 +49,8 @@ pub struct SettingsView {
     pub tab: Option<Tab>,
     /// The engine's settings object, as last kept.
     pub values: Value,
+    /// Counts the changes made here: see `Shell::settings_answered`.
+    changes: u64,
     pub data_folder: String,
     pub search: Option<Entity<TextInput>>,
     pub query: String,
@@ -345,7 +347,26 @@ fn owned(path: &[&str]) -> Vec<String> {
 }
 
 impl Shell {
+    /// A setting was changed in this window. What it gives goes with the question to the engine.
+    pub(crate) fn settings_changed(&mut self) -> u64 {
+        self.settings.changes += 1;
+        self.settings.changes
+    }
+
+    pub(crate) fn settings_changes(&self) -> u64 {
+        self.settings.changes
+    }
+
+    /// The engine's copy, as it was after the change it was asked with. One from before a later
+    /// change would undo that on screen; the later one's own answer is on its way.
+    pub(crate) fn settings_answered(&mut self, asked_at: u64, values: Value) {
+        if self.settings.changes == asked_at {
+            self.settings.values = values;
+        }
+    }
+
     fn read_settings(&mut self, cx: &mut Context<Self>) {
+        let asked_at = self.settings_changes();
         self.ask_then(
             cx,
             |api| {
@@ -354,8 +375,8 @@ impl Shell {
                     api.engine.data_dir().to_string_lossy().into_owned(),
                 )
             },
-            |shell, (values, folder), cx| {
-                shell.settings.values = values;
+            move |shell, (values, folder), cx| {
+                shell.settings_answered(asked_at, values);
                 shell.settings.data_folder = folder;
                 if shell.settings.tab == Some(Tab::Reviews) {
                     shell.sync_review_pane(cx);
@@ -498,6 +519,7 @@ impl Shell {
                 if let Some(awake) = self.settings.values.get("awake") {
                     self.pulse.awake_settings = baboon_core::pulse::AwakeSettings::from_json(awake);
                 }
+                let asked_at = self.settings_changed();
                 self.ask_then(
                     cx,
                     move |api| {
@@ -505,8 +527,8 @@ impl Shell {
                         api.engine.set_setting(&keys, value);
                         api.engine.state.extra.get("settings").cloned().unwrap_or_else(|| json!({}))
                     },
-                    |shell, values, cx| {
-                        shell.settings.values = values;
+                    move |shell, values, cx| {
+                        shell.settings_answered(asked_at, values);
                         cx.notify();
                     },
                 );

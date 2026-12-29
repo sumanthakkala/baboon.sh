@@ -19,6 +19,7 @@ how something works; the state file from an earlier version is always read.
 - **The speed test's dial** moves while a test runs; it stayed empty.
 - **A fan's switch** always shows what the helper decided, however quickly it answers.
 - **A file rewritten twice in the same instant** shows what was written last.
+- **Two settings changed quickly**, one after the other, both stay as they were set on screen.
 - **Keep Awake** says in Settings why it could not start.
 - **`baboon workbench <folder> --changes`** and `--graph` open that folder's page, not the page of
   the pod's first repository.

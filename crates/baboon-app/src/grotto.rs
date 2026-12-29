@@ -529,6 +529,7 @@ impl Shell {
                         cx.drop_image(image, Some(window));
                     }
                 }
+                self.grotto.board.messages.retain(|message| message.id != id);
                 self.grotto_change(cx, move |api| {
                     if let Some(stash) = api.engine.stash.as_mut() {
                         stash.delete(&id);
@@ -575,7 +576,9 @@ impl Shell {
                 }
             }),
             GrottoAct::Detach(id) => {
-                // The square it was drawn as goes with it.
+                // Gone from here at once, and the square it was drawn as with it: drawn again
+                // before the stash answers, it would be read again.
+                self.grotto.board.draft.retain(|attachment| attachment.id != id);
                 let dropped = self.grotto.thumbs.borrow_mut().forget(&id);
                 if let Some(image) = dropped {
                     cx.drop_image(image, None);

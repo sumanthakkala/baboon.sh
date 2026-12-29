@@ -306,24 +306,26 @@ impl Driven {
         driven
     }
 
-    /// Reads the engine behind a live window, once the window has nothing left to do.
-    fn ask<R>(&mut self, read: impl FnOnce(&mut baboon_server::api::Api) -> R) -> R {
+    /// Waits until everything asked of the engine so far is done. A settle does not wait for the
+    /// engine's thread, and on a slow machine that is where a change still is.
+    fn drain(&mut self) {
         self.settle();
+        let store = self.window.update(&mut self.cx, |shell, _, _| shell.store.clone()).unwrap();
+        store.expect("a live window").drain(std::time::Duration::from_secs(45));
+        self.settle();
+    }
+
+    /// Reads the engine behind a live window, once neither has anything left to do.
+    fn ask<R>(&mut self, read: impl FnOnce(&mut baboon_server::api::Api) -> R) -> R {
+        self.drain();
         let engine = self.engine.clone().expect("a live window");
         let mut api = engine.lock().unwrap();
         read(&mut api)
     }
 
-    /// The state file once everything asked of the engine so far is done. A settle does not wait
-    /// for the engine's thread, and on a slow machine that is where a change still is.
+    /// The state file once everything asked of the engine so far is done.
     fn state_file(&mut self, base: &std::path::Path) -> serde_json::Value {
-        self.settle();
-        self.window
-            .update(&mut self.cx, |shell, _, _| shell.store.clone())
-            .unwrap()
-            .expect("a live window")
-            .drain(std::time::Duration::from_secs(45));
-        self.settle();
+        self.drain();
         serde_json::from_slice(&std::fs::read(base.join("home/state.json")).unwrap()).unwrap()
     }
 
@@ -4686,6 +4688,17 @@ fn settings_keep_the_commit_instruction_and_say_how_to_hook_the_command_up() {
     window.run(baboon_app::Act::Setup(SetupAct::RestorePrompt));
     assert_eq!(window.update(|shell, cx| shell.settings.setup.prompt.as_ref().unwrap().read(cx).text().to_string()), "");
     assert_eq!(window.state_file(&base)["settings"]["commitMessagePrompt"], json!(""));
+
+    // Two changes, and an answer to the first that comes after the second was made: the second
+    // stays as it was written.
+    let engine = window.engine.clone().unwrap();
+    let held = engine.lock().unwrap();
+    window.run(baboon_app::Act::Settings(SettingsAct::Set { path: vec!["commitMessageTool".into()], value: json!("codex") }));
+    window.run(baboon_app::Act::Setup(SetupAct::StartFromDefault));
+    drop(held);
+    window.drain();
+    let shown = |shell: &Shell| (shell.settings.values["commitMessagePrompt"].clone(), shell.settings.values["commitMessageTool"].clone());
+    window.until("both kept", |shell| shown(shell) == (json!(standard_instruction(&[])), json!("codex")));
 
     // The Agents pane: five ways in, each naming the command beside this app.
     window.run(baboon_app::Act::Settings(SettingsAct::Show(Tab::Agents)));
