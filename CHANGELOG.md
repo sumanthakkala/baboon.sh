@@ -17,6 +17,8 @@ how something works; the state file from an earlier version is always read.
 - **The top bar** has no box around its tabs: the page showing stands on the theme's accent, the one
   under the pointer on clear glass. Tabs and docked apps answer over the bar's whole height, with no
   gaps between them, and the docked apps' icons are larger.
+- **A docked app no longer stays on top** after a pod, another tab or Settings is opened over the
+  Docked Apps page: this window comes to the front at once.
 - **A test notification**, in Settings → Notifications. Allowing notifications after refusing them no
   longer needs the app restarted.
 - **Submenus** no longer show the menu under them through their text, and open to the left when there

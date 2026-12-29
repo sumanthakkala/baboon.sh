@@ -407,8 +407,9 @@ impl Shell {
         let status = self.docked.statuses.entry(id.clone()).or_default();
         status.pid = Some(pid);
         self.docked.running.insert(id.clone());
-        // It takes the typing when it is the one picked: that is what picking it means.
-        if activate {
+        // It takes the typing when it is the one picked: that is what picking it means. Not once
+        // the tab was left while it was starting.
+        if activate && self.docked.wanted().is_some_and(|wanted| wanted.id() == id) {
             if let Some(windowing) = &self.docked.windowing {
                 windowing.hand_activation(pid);
             }
@@ -428,7 +429,10 @@ impl Shell {
         }
         self.docked.set(&id, Phase::Docked);
         self.docked_place(true, cx);
-        self.docked_later(cx, |shell, window, cx| shell.docked_reorder(None, window, cx));
+        self.docked_later(cx, |shell, window, cx| match shell.docked.wanted() {
+            Some(_) => shell.docked_reorder(None, window, cx),
+            None => shell.docked_cover(window, cx),
+        });
         true
     }
 
@@ -561,7 +565,9 @@ impl Shell {
                     let found: Vec<(String, Option<u32>)> = wanted
                         .into_iter()
                         .map(|(id, pid, number, near)| {
-                            let number = number.or_else(|| {
+                            // A window known before and gone since is looked for again.
+                            let known = number.filter(|number| list.iter().any(|window| window.number == *number));
+                            let number = known.or_else(|| {
                                 let near = near.or_else(|| desktop.frame(pid))?;
                                 control::number_near(&list, pid, near)
                             });
@@ -585,14 +591,20 @@ impl Shell {
         .detach();
     }
 
-    /// This window over every docked window: ordered above the topmost of them.
+    /// This window over every window of the docked apps, not only the one docked of each: ordered
+    /// above the topmost of them.
     fn docked_cover(&self, _window: &mut Window, cx: &mut Context<Self>) {
         if self.docked.windowing.is_none() {
             return;
         }
-        self.docked_with_list(None, cx, |shell, numbers, list, window, _| {
-            if let (Some(top), Some(windowing)) = (control::front_to_back(&list, &numbers).first(), &shell.docked.windowing) {
-                windowing.order(window, Order::Above(*top));
+        self.docked_with_list(None, cx, |shell, _, list, window, _| {
+            // The page is back since: beneath them is where this window belongs.
+            if shell.docked.wanted().is_some() && !window.is_fullscreen() {
+                return;
+            }
+            let pids: HashSet<i32> = shell.docked.apps.values().map(|docked| docked.pid).collect();
+            if let (Some(top), Some(windowing)) = (control::topmost_of(&list, &pids), &shell.docked.windowing) {
+                windowing.order(window, Order::Above(top));
             }
         });
     }

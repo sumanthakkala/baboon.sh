@@ -5895,6 +5895,31 @@ fn docked_apps_follow_what_the_apps_do_and_keep_this_window_beneath_them() {
     window.run(baboon_app::Act::ShowMainView(MainView::Pods));
     window.until("covering", |_| last_order().starts_with("order Above"));
     assert!(window.read(|shell| shell.docked.status("test.mail").phase == Phase::Idle));
+
+    // A pod's tab opened from the page leaves it as surely, at once and with no tick; closed
+    // again, the page is back and so are the docked windows. A docked app's other window, in
+    // front of the one docked, is covered with it.
+    let mail = world.lock().unwrap().pids["Mail"];
+    world.lock().unwrap().windows = vec![on_screen(41, mail), on_screen(40, mail), on_screen(1, me)];
+    window.run(baboon_app::Act::ShowMainView(MainView::DockedApps));
+    window.until("beneath again", |_| last_order().starts_with("order Below"));
+    let pod = baboon_core::panes::Target::Worktree { path: base.join("proj/api").to_string_lossy().into_owned() };
+    window.run(baboon_app::Act::SelectTab(pod.clone()));
+    window.until("the pod over the docked windows", |_| last_order() == "order Above(41)");
+    window.run(baboon_app::Act::CloseTab(pod));
+    window.until("the page back", |_| last_order().starts_with("order Below"));
+
+    // Settings over the page cover them too, and a tick does not bring them back over it.
+    window.update(|shell, cx| {
+        shell.settings_windowed = false;
+        shell.settings.open = true;
+        cx.notify();
+    });
+    window.until("Settings over the docked windows", |_| last_order() == "order Above(41)");
+    let orders = said("order");
+    window.run(baboon_app::Act::Tick);
+    window.settle();
+    assert_eq!(said("order"), orders, "a tick leaves the order alone: {}", last_order());
     drop(active);
     let _ = std::fs::remove_dir_all(&base);
 }

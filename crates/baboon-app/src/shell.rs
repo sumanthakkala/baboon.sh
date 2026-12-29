@@ -862,7 +862,7 @@ impl Shell {
             self.show_grotto(window, cx);
         }
         self.pulse_visible(view == MainView::PulseDeck, cx);
-        self.docked_visible(view == MainView::DockedApps, window, cx);
+        self.docked_visible(self.on_docked_page(), window, cx);
         if view == MainView::SiliconBurn && self.burn.is_old() {
             self.refresh_burn(false, cx);
         }
@@ -1771,9 +1771,7 @@ impl Shell {
                 }
                 self.reviews_tick(cx);
                 // Locked, a docked window another hand moved is put back at the next look.
-                let on_docked =
-                    self.selection.workbench.is_none() && !self.settings_cover() && self.selection.main_view == MainView::DockedApps;
-                self.docked_visible(on_docked, window, cx);
+                self.docked_visible(self.on_docked_page(), window, cx);
                 if self.selection.workbench.is_none() {
                     self.page_shown(self.selection.main_view, window, cx);
                 }

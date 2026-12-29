@@ -316,6 +316,13 @@ impl Shell {
         }
     }
 
+    /// Whether the page is what the window shows: no pod's tab open, no Settings over it.
+    pub(crate) fn on_docked_page(&self) -> bool {
+        self.selection.workbench.is_none()
+            && !self.settings_cover()
+            && self.selection.main_view == baboon_core::window::MainView::DockedApps
+    }
+
     /// The page is on screen, or left it; at every tick while it shows, which apps run is
     /// looked at again (notifications carry the news first; this is the net under them).
     pub fn docked_visible(&mut self, visible: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -337,6 +344,20 @@ impl Shell {
     /// The window moved, resized or changed what is over the area: the windows follow, and
     /// this window goes over them or back under.
     pub(crate) fn docked_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // However the page was reached or left (a tab, a pod opened, a key, Settings), the docked
+        // windows follow with the frame that shows it: the tick is seconds away, and does not
+        // come at all while another app is active.
+        if self.docked.showing != self.on_docked_page() {
+            if let Some(handle) = window.window_handle().downcast::<Shell>() {
+                self.docked.window = Some(handle);
+                self.docked_later(cx, |shell, window, cx| {
+                    let on_page = shell.on_docked_page();
+                    if shell.docked.showing != on_page {
+                        shell.docked_visible(on_page, window, cx);
+                    }
+                });
+            }
+        }
         let bounds = window.bounds();
         // Where the window is in the coordinates the docked windows are placed in: AppKit's
         // answer where there is one (GPUI's bounds are its display's, off on a second display).

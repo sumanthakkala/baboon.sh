@@ -22,6 +22,11 @@ pub fn front_to_back(list: &[OnScreen], numbers: &[u32]) -> Vec<u32> {
     list.iter().filter(|window| numbers.contains(&window.number)).map(|window| window.number).collect()
 }
 
+/// The frontmost ordinary window of any of these processes.
+pub fn topmost_of(list: &[OnScreen], pids: &HashSet<i32>) -> Option<u32> {
+    list.iter().find(|window| window.layer == 0 && pids.contains(&window.pid)).map(|window| window.number)
+}
+
 /// Whether `number` is drawn above `other` right now; false when either is not on screen.
 pub fn is_above(list: &[OnScreen], number: u32, other: u32) -> bool {
     let at = |wanted: u32| list.iter().position(|window| window.number == wanted);
@@ -174,6 +179,7 @@ mod tests {
         // Front to back: a menu (layer 25), a third app's window, the docked one, ours.
         let list = [window(9, 300, 25, 0.0), window(7, 200, 0, 0.0), window(5, 100, 0, 40.0), window(3, 1, 0, 0.0)];
         assert_eq!(front_to_back(&list, &[3, 5, 11]), [5, 3]);
+        assert_eq!(topmost_of(&list, &[100, 300].into()), Some(5), "a menu on its own layer does not count");
         assert!(is_above(&list, 5, 3));
         assert!(!is_above(&list, 3, 5));
         assert!(!is_above(&list, 11, 3), "a window not on screen is above nothing");
